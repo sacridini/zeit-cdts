@@ -41,7 +41,7 @@
 
     ---
 
-    Spatial filters, CCDC classification, water masks.
+    Spatial and segment filters, active sampling, classification, AOA, water masks.
 
 -   :material-check-decagram-outline:{ .lg .middle } **[Validation](validation.md)**
 
@@ -171,12 +171,14 @@
 | [`apply_majority_filter`](post-processing.md#apply_majority_filter) / [`apply_bayesian_filter`](post-processing.md#apply_bayesian_filter) | Smooth class maps |
 | [`mmu_sieve`](post-processing.md#mmu_sieve) | Merge patches below a minimum size into their neighbours |
 | [`smooth_probs`](post-processing.md#smooth_probs) | Bayesian smoothing of class probabilities (sits_smooth) |
+| [`smooth_segments`](post-processing.md#smooth_segments) / [`segment_variance`](post-processing.md#segment_variance) / [`label_segments`](post-processing.md#label_segments) | Segment-based Bayesian smoothing, logit variance and object labelling (mean, median, majority, entropy) |
 | [`desawtooth_classes`](post-processing.md#desawtooth_classes) | Remove short excursions from class series (A B A → A A A) |
 | [`pixel_area`](post-processing.md#pixel_area) / [`rasterize`](post-processing.md#rasterize) / [`polygonize`](post-processing.md#polygonize) | The area of each pixel (geodesic), a layer burned on a grid, a map's patches as polygons |
 | [`zonal_stats`](post-processing.md#zonal_stats) / [`zonal_areas`](post-processing.md#zonal_areas) | Statistics, class areas and transitions of maps in each zone of a layer |
 | [`train_classifier`](post-processing.md#train_classifier) / [`classify`](post-processing.md#classify) | Train at sample points, classify any cube, metrics or CCDC models |
 | [`aoa`](post-processing.md#aoa) / [`train_di`](post-processing.md#train_di) | Area of applicability of a model: dissimilarity index to the training data (CAST) |
 | [`error_profile`](post-processing.md#error_profile) | A model's error against the DI and the map of the error to expect (CAST's errorProfiles) |
+| [`sample_uncertainty`](post-processing.md#sample_uncertainty) / [`sample_confidence`](post-processing.md#sample_confidence) | 2-D spatial active sampling with Chebyshev spacing: uncertain/DI targets and per-class confident cores |
 | [`spatial_folds`](post-processing.md#spatial_folds) / [`autocorrelation_range`](post-processing.md#autocorrelation_range) | Spatial cross-validation folds: blocks, buffer, clusters (blockCV); the range of a map's autocorrelation |
 | [`extract_water_mask`](post-processing.md#extract_water_mask) | Water mask from CCDC |
 | **Validation** | |

@@ -1,6 +1,6 @@
 # Post-processing
 
-<p class="lead">Clean up maps, classify CCDC results and derive masks.</p>
+<p class="lead">Clean up maps, smooth and label OBIA segments, sample informative pixels, classify CCDC results and derive masks.</p>
 
 ## Spatial filters
 
@@ -150,6 +150,99 @@ Temporal consistency of yearly (or any) classifications: in each pixel's series,
 | `n_jobs` | `int` | `-1` | Threads. |
 
 </div>
+
+## Segment post-processing
+
+Object-based image analysis (OBIA) post-processing on per-pixel class probabilities and a 2-D integer segment map (e.g. `seg.labels` from [`snic`](time-series.md#snic) or [`fields`](time-series.md#fields)). Negative segment IDs mark unsegmented pixels.
+
+### `smooth_segments` { .api }
+
+<!-- sig: zeit.spatial.smooth_segments -->
+```python
+zeit.spatial.smooth_segments(
+    probs, segments, *, neigh_fraction=0.5, smoothness=20.0,
+    n_jobs=-1,
+)
+```
+
+Segment-based Bayesian smoothing of class probabilities, after Camara et al. (2024, Remote Sensing 16(23):4572): the object-based counterpart to [`smooth_probs`](#smooth_probs). Within each segment (`segments >= 0`), valid pixels (finite probabilities in every class) are clipped to `[1e-4, 1 - 1e-4]` and transformed to logits `x = log(p / (1 - p))`. For each class independently, the highest `t = clip(ceil(neigh_fraction * n), 1, n)` logits in the segment give a mean `m` and sample variance `s²` (dividing by `t - 1`). When `t < 2` or `s² < 1e-4`, the posterior logit equals `m`; otherwise `x' = (s² x + smoothness * m) / (s² + smoothness)`, mapped back through `1 / (1 + exp(-x'))`. Unsegmented pixels (`segments < 0`) and pixels with any non-finite probability stay `NaN`. Also exported as `zeit.smooth_segments`.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `probs` | `DataArray`, `ndarray` or path | required | `(class, y, x)` probabilities in `[0, 1]`, e.g. `zeit.classify(..., probability=True).probability`. |
+| `segments` | `DataArray`, `ndarray` or path | required | 2-D `(y, x)` integer segment IDs (negative values mark unsegmented pixels; finite integer floats are accepted with `NaN` mapped to `-1`). |
+| `neigh_fraction` | `float` | `0.5` | Fraction in `(0, 1]` of each segment's highest logits used for `m` and `s²`. |
+| `smoothness` | `float` or list | `20.0` | Prior logit variance, one positive finite number or one per class: higher smooths more. |
+| `n_jobs` | `int` | `-1` | Threads. |
+
+</div>
+
+**Returns** the smoothed probabilities, of `probs`'s kind (`DataArray` keeping dims, coords, attrs, CRS and floating dtype; `ndarray`; or `DataArray` from a path). As with [`smooth_probs`](#smooth_probs), classes no longer sum to one.
+
+```python
+seg = zeit.snic(cube, spacing=10, compactness=0.5)
+land_cover = zeit.classify(cube, rf, probability=True)
+probs = zeit.smooth_segments(land_cover.probability, seg.labels, smoothness=20.0)
+```
+
+### `segment_variance` { .api }
+
+<!-- sig: zeit.spatial.segment_variance -->
+```python
+zeit.spatial.segment_variance(
+    probs, segments, *, neigh_fraction=0.5, n_jobs=-1,
+)
+```
+
+Per-segment sample variance `s²` of the highest `neigh_fraction` class logits (`log(p / (1 - p))`, probabilities clipped to `[1e-4, 1 - 1e-4]`) in each segment — the variance term used by [`smooth_segments`](#smooth_segments), useful as a diagnostic for segment heterogeneity and for tuning `smoothness` (`w = s² / (s² + smoothness)`). Every valid pixel in a segment gets that segment's `s²` per class (`0.0` when fewer than 2 top logits exist or all top logits are equal; `NaN` for unsegmented pixels or pixels with any non-finite probability). Also exported as `zeit.segment_variance`.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `probs` | `DataArray`, `ndarray` or path | required | `(class, y, x)` probabilities in `[0, 1]`. |
+| `segments` | `DataArray`, `ndarray` or path | required | 2-D `(y, x)` integer segment IDs (negative values mark unsegmented pixels). |
+| `neigh_fraction` | `float` | `0.5` | Fraction in `(0, 1]` of each segment's highest logits used. |
+| `n_jobs` | `int` | `-1` | Threads. |
+
+</div>
+
+**Returns** `(class, y, x)` logit variances of `probs`'s kind (`DataArray` keeping dims, coords, attrs, CRS and floating dtype; or `ndarray`).
+
+```python
+var = zeit.segment_variance(land_cover.probability, seg.labels, neigh_fraction=0.5)
+```
+
+### `label_segments` { .api }
+
+<!-- sig: zeit.spatial.label_segments -->
+```python
+zeit.spatial.label_segments(
+    probs, segments, *, method="mean", n_jobs=-1,
+)
+```
+
+Assigns one winning class label, aggregated probability (or vote share), and normalized Shannon entropy to each segment (`segments >= 0`) from its valid pixels (finite probabilities in all classes). `"mean"` averages each class's probability across valid pixels in the segment; `"median"` takes the per-class median; `"majority"` counts each valid pixel's `argmax` class vote (`votes / n`). Exact ties pick the first class along the `class` axis. Normalized Shannon entropy is `-sum(p * log(p)) / log(n_classes)` over the normalized segment distribution, in `[0, 1]` (`0.0` for a single class). Pixels in segments with at least one valid pixel receive the segment's output; unsegmented pixels (`segments < 0`) and segments with no valid pixels get `-1` in `classes` and `NaN` in `probability` and `entropy`. Also exported as `zeit.label_segments`.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `probs` | `DataArray`, `ndarray` or path | required | `(class, y, x)` probabilities in `[0, 1]` (raw or from [`smooth_segments`](#smooth_segments)). |
+| `segments` | `DataArray`, `ndarray` or path | required | 2-D `(y, x)` integer segment IDs (negative values mark unsegmented pixels). |
+| `method` | `str` | `"mean"` | Aggregation method within each segment: `"mean"`, `"median"`, or `"majority"`. |
+| `n_jobs` | `int` | `-1` | Threads. |
+
+</div>
+
+**Returns** an `xarray.Dataset` when `probs` is a `DataArray` or raster path (keeping spatial coordinates and CRS) with variables `classes (y, x)` (`int32`, 0-based class index, nodata `-1`), `probability (y, x)` (floating dtype of `probs`), and `entropy (y, x)` (floating dtype of `probs`, normalized Shannon entropy in `[0, 1]`), or the 3-tuple `(classes, probability, entropy)` of 2-D `(y, x)` numpy arrays when `probs` is a plain `ndarray`.
+
+```python
+obia = zeit.label_segments(probs, seg.labels, method="mean")
+zeit.save_raster(obia, "results/obia")     # classes.tif, probability.tif, entropy.tif
+```
 
 ## Zones and vectors
 
@@ -472,6 +565,76 @@ profile = zeit.error_profile(rf)                                   # accuracy ag
 applicable = zeit.aoa(stack, model=rf)
 expected = profile.predict(applicable)                              # the accuracy to expect, inside the AOA
 profile.plot()
+```
+
+## Active sampling
+
+Deterministic 2-D spatial sampling with greedy Chebyshev non-maximum suppression (`max(|r1 - r2|, |c1 - c2|) >= window` pixels), for selecting spatially spaced uncertain targets, out-of-AOA points, or high-confidence training cores.
+
+### `sample_uncertainty` { .api }
+
+<!-- sig: zeit.spatial.sample_uncertainty -->
+```python
+zeit.spatial.sample_uncertainty(
+    score, n=100, *, window=10, min_value=-inf, max_value=inf,
+    mask=None, mode="maximum", n_jobs=-1,
+)
+```
+
+Active spatial sampling of a 2-D score map (such as classification entropy, margin uncertainty, or [`aoa`](#aoa) dissimilarity index `DI`). Keeps finite pixels whose score lies in `[min_value, max_value]` (and that are eligible in `mask`, if provided), orders candidates deterministically (highest first for `"maximum"` and `"confidence"`, lowest first for `"minimum"`, breaking ties by `(row, col)`), and greedily selects up to `n` pixels spaced apart by at least Chebyshev distance `window` pixels (`max(|r1 - r2|, |c1 - c2|) >= window`). In `"confidence"` mode with `window >= 3`, a 2-D `window × window` median filter (ignoring non-finite and masked-out pixels) is applied first to suppress isolated spikes. Also exported as `zeit.sample_uncertainty`.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `score` | `DataArray`, `ndarray` or path | required | 2-D `(y, x)` score map. |
+| `n` | `int` | `100` | Maximum number of points to select (`>= 0`). |
+| `window` | `int` | `10` | Minimum Chebyshev spacing in pixels (`>= 1`); also the `window × window` median filter size in `"confidence"` mode when `window >= 3`. |
+| `min_value` | `float` | `-inf` | Lower inclusive bound on eligible scores. |
+| `max_value` | `float` | `inf` | Upper inclusive bound on eligible scores. |
+| `mask` | `DataArray`, `ndarray`, path or `None` | `None` | Optional 2-D `(y, x)` eligibility mask (bool or numeric; nonzero/`True` and non-NoData = eligible), e.g. `applicable.AOA`. |
+| `mode` | `str` | `"maximum"` | `"maximum"` (highest scores), `"minimum"` (lowest scores), or `"confidence"` (median-filtered highest scores). |
+| `n_jobs` | `int` | `-1` | Threads (used by the median filter in `"confidence"` mode). |
+
+</div>
+
+**Returns** a `dict` of 1-D numpy arrays in selection order: `"row"` (`int64`), `"col"` (`int64`), `"value"` (`float64`, median-filtered in `"confidence"` mode when `window >= 3`), plus `"x"` and `"y"` when `score` is a `DataArray` or raster path with 1-D spatial coordinates.
+
+```python
+uncertain = zeit.sample_uncertainty(obia.entropy, n=100, window=10, mask=applicable.AOA)
+outside = zeit.sample_uncertainty(applicable.DI, n=50, window=10, min_value=applicable.attrs["threshold"])
+```
+
+### `sample_confidence` { .api }
+
+<!-- sig: zeit.spatial.sample_confidence -->
+```python
+zeit.spatial.sample_confidence(
+    probs, n=20, *, window=10, min_value=0.5, max_value=inf,
+    mask=None, n_jobs=-1,
+)
+```
+
+Per-class active spatial sampling of high-confidence pixels from `(class, y, x)` class probabilities. Independently for each class, applies [`sample_uncertainty`](#sample_uncertainty) in `"confidence"` mode: denoises with a `window × window` median filter when `window >= 3` to reject isolated high-probability border pixels, keeps eligible pixels whose filtered value lies in `[min_value, max_value]`, and greedily selects up to `n` pixels spaced at least Chebyshev distance `window` pixels apart. Spacing is enforced within each class independently. Also exported as `zeit.sample_confidence`.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `probs` | `DataArray`, `ndarray` or path | required | 3-D `(class, y, x)` probabilities or confidence scores. |
+| `n` | `int` | `20` | Maximum number of points to select per class (`>= 0`). |
+| `window` | `int` | `10` | Minimum Chebyshev spacing in pixels (`>= 1`) and `window × window` median filter size when `window >= 3`. |
+| `min_value` | `float` | `0.5` | Lower inclusive bound on median-filtered confidence. |
+| `max_value` | `float` | `inf` | Upper inclusive bound on median-filtered confidence. |
+| `mask` | `DataArray`, `ndarray`, path or `None` | `None` | Optional 2-D `(y, x)` eligibility mask (bool or numeric; nonzero/`True` and non-NoData = eligible). |
+| `n_jobs` | `int` | `-1` | Threads. |
+
+</div>
+
+**Returns** a `dict` of 1-D numpy arrays (ordered by class `0..n_classes-1`, highest confidence first within each class): `"class"` (`int64`, 0-based class index), `"row"` (`int64`), `"col"` (`int64`), `"value"` (`float64`, median-filtered confidence), plus `"x"` and `"y"` when `probs` has 1-D spatial coordinates, and `"label"` when the first dimension has 1-D coordinates (such as class names from [`classify`](#classify)).
+
+```python
+confident = zeit.sample_confidence(land_cover.probability, n=20, window=10, min_value=0.8, mask=applicable.AOA)
 ```
 
 ## Spatial cross-validation

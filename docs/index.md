@@ -150,7 +150,7 @@ Every image below was produced by Zeit itself. Click one to open its tutorial.
 
 <a class="tile" href="tutorials/postprocessing/">
   <img src="assets/figures/thumbs/postprocessing.webp" alt="" loading="lazy">
-  <span class="tile-body"><span class="tile-kicker">After classifying</span><span class="tile-title">Clean maps and know where they hold</span><span class="tile-text">Bayesian smoothing, a minimum mapping unit, and the area of applicability: where the model's samples say nothing.</span></span>
+  <span class="tile-body"><span class="tile-kicker">After classifying</span><span class="tile-title">Clean maps and know where they hold</span><span class="tile-text">Pixel and segment smoothing, minimum mapping unit, active sampling, and the area of applicability: where the model's samples say nothing.</span></span>
 </a>
 
 </div>

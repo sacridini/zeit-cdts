@@ -1,6 +1,6 @@
 # Post-processing & Area of Applicability
 
-<p class="lead">A classifier labels each pixel on its own. The map it gives is speckled with isolated pixels of the wrong class, its yearly maps flicker from one class to another and back, and it is applied to places unlike any it was trained on. Zeit cleans the map in space (Bayesian smoothing of the probabilities, a minimum mapping unit) and in time (removing one-year excursions), and maps where the model can be trusted at all: its area of applicability.</p>
+<p class="lead">A classifier labels each pixel on its own. The map it gives is speckled with isolated pixels of the wrong class, its yearly maps flicker from one class to another and back, and it is applied to places unlike any it was trained on. Zeit cleans the map in space (Bayesian smoothing on pixel windows or OBIA segments, a minimum mapping unit) and in time (removing one-year excursions), maps where the model can be trusted (its area of applicability), and samples informative pixels for active learning.</p>
 
 <div class="glance" markdown>
 <div><span class="k">Answers</span><span class="v">How do I clean a classified map, and where is it more than an extrapolation?</span></div>
@@ -69,6 +69,10 @@ Where the neighbourhood varies a lot (an edge between classes), `w` is near 1 an
 **Temporal consistency.** In each pixel's series of yearly classes, a run of at most `max_length` years of one class between two runs of the same other class takes that class: forest, pasture, forest becomes forest, forest, forest. A real change (forest, then pasture for good) is not between two runs of the same class, so it stays.
 
 **Area of applicability.** A model is validated on its training data, and its validation says nothing about places whose predictors are unlike them. Meyer & Pebesma (2021) measure that with a **dissimilarity index** (DI). The predictors are scaled by the training data's means and standard deviations and weighted by their importance in the model. A pixel's DI is its distance to the nearest training point, divided by the mean distance between training points. The **threshold** comes from the training data themselves: each training point's DI to the nearest point of *another* cross-validation fold, and the upper whisker of those (75% quantile + 1.5 IQR, at most their largest). Pixels at or below the threshold are inside the area of applicability (AOA); those above are extrapolations. `zeit.aoa` is CAST's `aoa` (R), with the same DI.
+
+**Object-based post-processing (OBIA).** Instead of smoothing over a square window around each pixel, `smooth_segments` applies the same Bayesian logit shrinkage within each polygon or superpixel of a segment map (`snic`, `fields`), keeping field boundaries sharp. `segment_variance` exposes the per-segment logit variance `s²` used in the shrinkage weight, and `label_segments` aggregates each segment into one class label (`"mean"`, `"median"`, or `"majority"`), its winning probability, and its normalized Shannon entropy.
+
+**Active spatial sampling.** To expand training samples or collect clean pseudo-labels without clustering points in one hotspot, `sample_uncertainty` and `sample_confidence` pick the highest- or lowest-scoring pixels with greedy Chebyshev non-maximum suppression (`max(|r1 - r2|, |c1 - c2|) >= window` pixels), optionally restricted by a 2-D mask such as `applicable.AOA`. In `"confidence"` mode (and throughout `sample_confidence`), a `window × window` median filter runs first so isolated high-probability pixels along patch borders are ignored.
 
 ## Step by step
 
@@ -219,6 +223,49 @@ profile.save("results/error_profile.json")
 
 The error profile sorts the cross-validated samples within the AOA's threshold by their DI, measures the accuracy (the RMSE for values) in a moving window of 5, and fits a curve that only falls as the DI grows (only grows, for an error). Applied to the map's DI, it says where inside the AOA the map is likely weaker. It is not the map's accuracy: that comes from a probability sample ([Accuracy & Area](accuracy.md); Wadoux et al. 2021). A model of any kind can have one: give `train=`, `observed=`, `predicted=` (its predictions out of fold) and `folds=`.
 
+### 7. Segment-based smoothing and labelling (OBIA)
+
+When a scene consists of fields or stands, smoothing within segments avoids blurring across edges:
+
+```python
+seg = zeit.snic(ndvi, spacing=10, compactness=0.5)
+
+probs_seg = zeit.smooth_segments(
+    land_cover.probability, seg.labels, neigh_fraction=0.5, smoothness=20.0,
+)
+var = zeit.segment_variance(land_cover.probability, seg.labels, neigh_fraction=0.5)
+obia = zeit.label_segments(probs_seg, seg.labels, method="mean")
+
+# 1-based class codes matching land_cover.label (0 = unsegmented / invalid)
+obia_label = (obia.classes + 1).where(obia.classes >= 0, 0)
+```
+
+`segment_variance` returns `(class, y, x)` logit sample variances `s²` for the top `neigh_fraction` pixels of each segment, showing which segments are internally heterogeneous and guiding `smoothness` (`w = s² / (s² + smoothness)`). `label_segments` returns an `xr.Dataset` with `classes` (0-based class index, `-1` where unsegmented or all pixels are invalid), `probability` (winning class's aggregated probability or vote share), and normalized Shannon `entropy` in `[0, 1]`.
+
+### 8. Sample uncertain and confident pixels
+
+Use `sample_uncertainty` to pick spatially spaced pixels for active labelling (inside the AOA by entropy, or outside the AOA by dissimilarity `DI`), and `sample_confidence` to harvest reliable per-class cores away from patch edges:
+
+```python
+# Highest segment entropy inside the AOA (AOA == 1 is eligible; 0 and NoData 255 are skipped)
+uncertain = zeit.sample_uncertainty(
+    obia.entropy, n=50, window=10, mask=applicable.AOA, mode="maximum",
+)
+
+# Extrapolation hotspots above the AOA threshold
+outside = zeit.sample_uncertainty(
+    applicable.DI, n=50, window=10, min_value=applicable.attrs["threshold"],
+)
+
+# High-confidence cores per class inside the AOA (10 x 10 median-denoised first)
+confident = zeit.sample_confidence(
+    land_cover.probability, n=20, window=10, min_value=0.8, mask=applicable.AOA,
+)
+confident["x"], confident["y"], confident["label"]   # map coordinates and class names
+```
+
+Because `sample_confidence` applies a `window × window` median filter (when `window >= 3`) before thresholding and non-maximum suppression, isolated high-probability pixels on borders are skipped. Every pair of selected points (overall for `sample_uncertainty`, or within each class for `sample_confidence`) is separated by at least `window` pixels in Chebyshev distance (`max(|r1 - r2|, |c1 - c2|) >= window`).
+
 ## Reading the results
 
 `aoa` returns, for a map, an `xarray.Dataset` georeferenced as the data:
@@ -249,7 +296,7 @@ For a table of points (predictors in columns), `aoa` returns a `DataFrame` of `D
 !!! tip "Checked against bayesEO and CAST, and faster"
     `zeit.smooth_probs`, written from the paper, agrees with bayesEO's `bayes_smooth` to about 2e-3, with the same class everywhere in the tests. `zeit.aoa` gives CAST 1.0.4's DI to 1e-13. With 2000 training points and 100,000 pixels, CAST takes 1.2 s with 8 predictors and 5.8 s with 64; Zeit 0.45 s and 1 s on one thread, 0.04 s and 0.3 s on 19. The nearest training points are found in a k-d tree up to 9 predictors and by a matrix product beyond, the distances exact either way. With the Mahalanobis distance, 500 training points and 10,000 new ones, CAST takes 20.8 s; Zeit 0.015 s on one thread, the same DI to 1e-13. kNNDM's W statistic is CAST's on CAST's own folds; on 5000 clustered points CAST's `knndm` takes 40 s and Zeit's 0.57 s, its folds matching as well (W 0.267 against 0.269). The error profile's windows are CAST's `errorProfiles`' to 1e-14 (but where five points of one class are all predicted right: accuracy 1 here, 0 in CAST), its curve within 1.2% of `scam`'s. See [Against the Original Implementations](../benchmarks/vs-originals.md).
 
-The full parameters are in the API reference: [`smooth_probs`](../api/post-processing.md#smooth_probs), [`mmu_sieve`](../api/post-processing.md#mmu_sieve), [`apply_majority_filter`](../api/post-processing.md#apply_majority_filter), [`desawtooth_classes`](../api/post-processing.md#desawtooth_classes), [`aoa`](../api/post-processing.md#aoa), [`train_di`](../api/post-processing.md#train_di), [`error_profile`](../api/post-processing.md#error_profile), [`spatial_folds`](../api/post-processing.md#spatial_folds) and [`autocorrelation_range`](../api/post-processing.md#autocorrelation_range). To assess the cleaned map and estimate areas from it, see [Accuracy & Area](accuracy.md).
+The full parameters are in the API reference: [`smooth_probs`](../api/post-processing.md#smooth_probs), [`smooth_segments`](../api/post-processing.md#smooth_segments), [`segment_variance`](../api/post-processing.md#segment_variance), [`label_segments`](../api/post-processing.md#label_segments), [`mmu_sieve`](../api/post-processing.md#mmu_sieve), [`apply_majority_filter`](../api/post-processing.md#apply_majority_filter), [`desawtooth_classes`](../api/post-processing.md#desawtooth_classes), [`aoa`](../api/post-processing.md#aoa), [`train_di`](../api/post-processing.md#train_di), [`error_profile`](../api/post-processing.md#error_profile), [`sample_uncertainty`](../api/post-processing.md#sample_uncertainty), [`sample_confidence`](../api/post-processing.md#sample_confidence), [`spatial_folds`](../api/post-processing.md#spatial_folds) and [`autocorrelation_range`](../api/post-processing.md#autocorrelation_range). To assess the cleaned map and estimate areas from it, see [Accuracy & Area](accuracy.md).
 
 ## References
 
