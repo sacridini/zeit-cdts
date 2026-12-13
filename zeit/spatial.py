@@ -41,6 +41,62 @@ def _as_map(data: Any):
     return np.asarray(data), (lambda values, dims=None, keep_attrs=True: values), None
 
 
+def _segments_array(segments: Any) -> np.ndarray:
+    """Validate and convert a 2-D segment ID map to contiguous int32."""
+    seg_values, _, _ = _as_map(segments)
+    if seg_values.ndim != 2:
+        raise ValueError(f"segments must be a 2-D array (y, x), got shape {seg_values.shape}")
+    if np.issubdtype(seg_values.dtype, np.integer):
+        if seg_values.size:
+            info = np.iinfo(np.int32)
+            if seg_values.min() < info.min or seg_values.max() > info.max:
+                raise ValueError("segment IDs must fit in 32-bit signed integers")
+        return np.ascontiguousarray(seg_values, dtype=np.int32)
+    if np.issubdtype(seg_values.dtype, np.floating):
+        if np.isinf(seg_values).any():
+            raise ValueError("segments cannot contain infinite values")
+        finite = np.isfinite(seg_values)
+        vals = seg_values[finite]
+        if vals.size:
+            if np.any(np.floor(vals) != vals):
+                raise ValueError("segments must contain integer segment IDs")
+            info = np.iinfo(np.int32)
+            if vals.min() < info.min or vals.max() > info.max:
+                raise ValueError("segment IDs must fit in 32-bit signed integers")
+        return np.ascontiguousarray(np.where(finite, seg_values, -1), dtype=np.int32)
+    raise ValueError(f"segments must be an integer array, got dtype {seg_values.dtype}")
+
+
+def _prepare_probs_segments(probs: Any, segments: Any, caller: str):
+    """Validate 3-D class probabilities (class, y, x) and matching 2-D segments (y, x)."""
+    values, rebuild, da = _as_map(probs)
+    if values.ndim != 3:
+        raise ValueError(f"{caller} takes probabilities (class, y, x), got shape {values.shape}")
+    if values.shape[0] == 0:
+        raise ValueError(f"{caller} requires at least 1 class, got shape {values.shape}")
+    finite = values[np.isfinite(values)]
+    if finite.size and (finite.max() > 1 or finite.min() < 0):
+        raise ValueError("probabilities must be in [0, 1] (divide integer ones by their scale, "
+                         "e.g. 10000 for sits')")
+    segs = _segments_array(segments)
+    if segs.shape != values.shape[1:]:
+        raise ValueError(
+            f"segments shape {segs.shape} does not match probs spatial shape {values.shape[1:]}"
+        )
+    return values, rebuild, da, segs
+
+
+def _validate_smoothness(smoothness: Any, n_classes: int) -> np.ndarray:
+    smooth = np.atleast_1d(np.asarray(smoothness, dtype=np.float64))
+    if smooth.size == 1:
+        smooth = np.repeat(smooth, n_classes)
+    if smooth.shape != (n_classes,):
+        raise ValueError(f"one smoothness per class: {smooth.size} for {n_classes} classes")
+    if not np.all(np.isfinite(smooth) & (smooth > 0)):
+        raise ValueError("smoothness must be positive and finite")
+    return np.ascontiguousarray(smooth)
+
+
 def apply_mmu_filter(data: Any, mmu_pixels: int = 11, *, nodata: Any = "auto") -> Any:
     """Minimum Mapping Unit: remove patches smaller than ``mmu_pixels`` pixels.
 
@@ -183,6 +239,129 @@ def smooth_probs(probs: Any, window_size: int = 9, neigh_fraction: float = 0.5,
     if np.issubdtype(values.dtype, np.floating):
         out = out.astype(values.dtype)
     return rebuild(out)
+
+
+def _validate_neigh_fraction(neigh_fraction: float) -> float:
+    frac = float(neigh_fraction)
+    if not (0.0 < frac <= 1.0):
+        raise ValueError(f"neigh_fraction must be in (0, 1], got {neigh_fraction}")
+    return frac
+
+
+def smooth_segments(
+    probs: Any,
+    segments: Any,
+    *,
+    neigh_fraction: float = 0.5,
+    smoothness: Any = 20.0,
+    n_jobs: int = -1,
+) -> Any:
+    """Segment-based Bayesian smoothing of class probabilities (Camara et al. 2024).
+
+    Like :func:`smooth_probs`, each class's logit is shrunk toward the mean of the
+    highest ``neigh_fraction`` logits within each segment, weighted by that subset's
+    variance against ``smoothness``. Unsegmented pixels (``segments < 0``) or pixels
+    with any non-finite probability stay ``NaN``.
+
+    probs: ``(class, y, x)`` probabilities in [0, 1], a ``DataArray``, numpy array or
+        raster path.
+    segments: ``(y, x)`` integer segment IDs (negative values mark unsegmented pixels),
+        a ``DataArray``, numpy array or raster path.
+    neigh_fraction: fraction in (0, 1] of each segment's highest logits used.
+    smoothness: prior logit variance, one positive number or one per class.
+    """
+    from ._core import postproc
+
+    values, rebuild, _, segs = _prepare_probs_segments(probs, segments, "smooth_segments")
+    smooth = _validate_smoothness(smoothness, values.shape[0])
+    frac = _validate_neigh_fraction(neigh_fraction)
+    out = postproc.smooth_segments(
+        values.astype(np.float64), segs, smooth, frac, resolve(n_jobs)
+    )
+    if np.issubdtype(values.dtype, np.floating):
+        out = out.astype(values.dtype)
+    return rebuild(out)
+
+
+def segment_variance(
+    probs: Any,
+    segments: Any,
+    *,
+    neigh_fraction: float = 0.5,
+    n_jobs: int = -1,
+) -> Any:
+    """Per-segment logit variance of class probabilities for the top ``neigh_fraction``
+    logits in each segment.
+
+    probs: ``(class, y, x)`` probabilities in [0, 1], a ``DataArray``, numpy array or
+        raster path.
+    segments: ``(y, x)`` integer segment IDs (negative values mark unsegmented pixels),
+        a ``DataArray``, numpy array or raster path.
+    neigh_fraction: fraction in (0, 1] of each segment's highest logits used.
+
+    Returns an array or ``DataArray`` of shape ``(class, y, x)`` with the segment logit
+    variance at every valid pixel (``0.0`` when fewer than 2 top logits exist, ``NaN``
+    for unsegmented or invalid pixels).
+    """
+    from ._core import postproc
+
+    values, rebuild, _, segs = _prepare_probs_segments(probs, segments, "segment_variance")
+    frac = _validate_neigh_fraction(neigh_fraction)
+    out = postproc.segment_variance(values.astype(np.float64), segs, frac, resolve(n_jobs))
+    if np.issubdtype(values.dtype, np.floating):
+        out = out.astype(values.dtype)
+    return rebuild(out)
+
+
+def label_segments(
+    probs: Any,
+    segments: Any,
+    *,
+    method: str = "mean",
+    n_jobs: int = -1,
+) -> Any:
+    """Assign a class label, probability, and normalized Shannon entropy to each segment.
+
+    probs: ``(class, y, x)`` probabilities in [0, 1], a ``DataArray``, numpy array or
+        raster path.
+    segments: ``(y, x)`` integer segment IDs (negative values mark unsegmented pixels),
+        a ``DataArray``, numpy array or raster path.
+    method: ``"mean"``, ``"median"``, or ``"majority"``.
+
+    Returns an ``xarray.Dataset`` with ``classes`` (``int32``, nodata ``-1``),
+    ``probability``, and ``entropy`` when ``probs`` is a ``DataArray`` or raster path,
+    or the tuple ``(classes, probability, entropy)`` for plain numpy arrays.
+    """
+    from ._core import postproc
+
+    if not isinstance(method, str) or method.lower() not in ("mean", "median", "majority"):
+        raise ValueError(f"method must be 'mean', 'median', or 'majority', got {method!r}")
+    values, _, da, segs = _prepare_probs_segments(probs, segments, "label_segments")
+    classes, probability, entropy = postproc.label_segments(
+        values.astype(np.float64), segs, method.lower(), resolve(n_jobs)
+    )
+    if np.issubdtype(values.dtype, np.floating):
+        probability = probability.astype(values.dtype)
+        entropy = entropy.astype(values.dtype)
+    if da is None:
+        return classes, probability, entropy
+
+    import xarray as xr
+
+    spatial_dims = da.dims[1:]
+    coords = {c: v for c, v in da.coords.items() if set(v.dims) <= set(spatial_dims)}
+    ds = xr.Dataset(
+        {
+            "classes": (spatial_dims, classes),
+            "probability": (spatial_dims, probability),
+            "entropy": (spatial_dims, entropy),
+        },
+        coords=coords,
+    )
+    if da.rio.crs is not None:
+        ds = ds.rio.write_crs(da.rio.crs)
+    ds["classes"] = ds["classes"].rio.write_nodata(-1, encoded=False)
+    return ds
 
 
 def desawtooth_classes(data: Any, max_length: int = 1, *, nodata: Any = "auto", n_jobs: int = -1) -> Any:

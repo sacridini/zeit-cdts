@@ -26,6 +26,7 @@
 //! Layout `(class, row, column)`, index `(k * nrows + r) * ncols + c`.
 
 use crate::parallel;
+use rayon::prelude::*;
 
 /// How many of the window's pixels, `fraction * n`, are used as the neighbourhood.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +52,12 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { eps: EPS, sample_variance: true, count_rule: CountRule::Ceil, reflect101: false }
+        Options {
+            eps: EPS,
+            sample_variance: true,
+            count_rule: CountRule::Ceil,
+            reflect101: false,
+        }
     }
 }
 
@@ -121,7 +127,11 @@ pub fn smooth_probs_with(
     opts: &Options,
 ) -> Vec<f64> {
     let n_pix = nrows * ncols;
-    assert_eq!(probs.len(), n_classes * n_pix, "probs must be n_classes x nrows x ncols");
+    assert_eq!(
+        probs.len(),
+        n_classes * n_pix,
+        "probs must be n_classes x nrows x ncols"
+    );
     assert_eq!(smoothness.len(), n_classes, "one smoothness per class");
     if n_pix == 0 || n_classes == 0 {
         return vec![f64::NAN; probs.len()];
@@ -129,7 +139,9 @@ pub fn smooth_probs_with(
     let half = (window / 2) as isize;
 
     // The logits and the pixels with every class present.
-    let valid: Vec<bool> = (0..n_pix).map(|i| (0..n_classes).all(|k| !probs[k * n_pix + i].is_nan())).collect();
+    let valid: Vec<bool> = (0..n_pix)
+        .map(|i| (0..n_classes).all(|k| !probs[k * n_pix + i].is_nan()))
+        .collect();
     let logits: Vec<f64> = probs
         .iter()
         .map(|&p| {
@@ -189,7 +201,11 @@ pub fn smooth_probs_with(
                     let sg = smoothness[k];
                     let x = logits[k * n_pix + i];
                     let s2 = if s2 < TINY { 0.0 } else { s2 };
-                    let mu = if s2 + sg <= 0.0 { x } else { (s2 * x + sg * m) / (s2 + sg) };
+                    let mu = if s2 + sg <= 0.0 {
+                        x
+                    } else {
+                        (s2 * x + sg * m) / (s2 + sg)
+                    };
                     *o = 1.0 / (1.0 + (-mu).exp());
                 }
             }
@@ -228,6 +244,231 @@ fn top_mean_var(v: &mut [f64], t: usize, sample: bool) -> (f64, f64) {
     let ss: f64 = top.iter().map(|x| (x - mean) * (x - mean)).sum();
     let div = if sample { t as f64 - 1.0 } else { t as f64 };
     (mean, if div > 0.0 { ss / div } else { 0.0 })
+}
+
+/// Number of top logits `t` taken from `n >= 1` valid pixels of a segment, clamped to `1..=n`.
+fn segment_neighbours(fraction: f64, n: usize, opts: &Options) -> usize {
+    let x = fraction * n as f64;
+    let t = match opts.count_rule {
+        CountRule::Floor => x.floor(),
+        CountRule::Round => x.round(),
+        CountRule::Ceil => x.ceil(),
+    } as usize;
+    t.clamp(1, n)
+}
+
+/// Sorts `(seg_id, pixel_idx)` pairs deterministically and returns contiguous per-segment ranges.
+pub(crate) fn segment_groups(pairs: &mut [(i32, usize)]) -> Vec<std::ops::Range<usize>> {
+    pairs.sort_unstable();
+    let mut groups = Vec::new();
+    let mut start = 0;
+    while start < pairs.len() {
+        let seg = pairs[start].0;
+        let mut end = start + 1;
+        while end < pairs.len() && pairs[end].0 == seg {
+            end += 1;
+        }
+        groups.push(start..end);
+        start = end;
+    }
+    groups
+}
+
+/// Runs `f` over every range in `groups`, sequentially for 1 thread or on `parallel::pool`.
+pub(crate) fn for_each_range<S, I, F>(groups: &[std::ops::Range<usize>], n_jobs: i32, init: I, f: F)
+where
+    S: Send,
+    I: Fn() -> S + Sync + Send,
+    F: Fn(&mut S, &std::ops::Range<usize>) + Sync + Send,
+{
+    if groups.is_empty() {
+        return;
+    }
+    let threads = parallel::threads(n_jobs);
+    if threads == 1 {
+        let mut state = init();
+        for range in groups {
+            f(&mut state, range);
+        }
+    } else {
+        parallel::pool(threads).install(|| {
+            groups.par_iter().for_each_init(&init, |state, range| f(state, range));
+        });
+    }
+}
+
+fn group_valid_segments(
+    probs: &[f64],
+    segments: &[i32],
+    n_classes: usize,
+) -> (Vec<(i32, usize)>, Vec<std::ops::Range<usize>>) {
+    let n_pixels = segments.len();
+    let mut pairs: Vec<(i32, usize)> = segments
+        .iter()
+        .enumerate()
+        .filter(|&(i, &seg)| seg >= 0 && (0..n_classes).all(|k| probs[k * n_pixels + i].is_finite()))
+        .map(|(i, &seg)| (seg, i))
+        .collect();
+    let groups = segment_groups(&mut pairs);
+    (pairs, groups)
+}
+
+fn segment_top_stats(sorted: &mut [f64], t: usize, sample_variance: bool) -> (f64, f64) {
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    let top = &sorted[..t];
+    let mean = top.iter().sum::<f64>() / t as f64;
+    let var = if t >= 2 {
+        let ss: f64 = top.iter().map(|&x| (x - mean) * (x - mean)).sum();
+        let div = if sample_variance { (t - 1) as f64 } else { t as f64 };
+        ss / div
+    } else {
+        0.0
+    };
+    (mean, var)
+}
+
+/// Segment-based Bayesian smoothing of class probabilities `(class, pixel)` with default
+/// [`Options`]. Pixels with `segments[i] < 0` or any non-finite probability stay `NaN`.
+pub fn smooth_segments(
+    probs: &[f64],
+    segments: &[i32],
+    n_classes: usize,
+    smoothness: &[f64],
+    neigh_fraction: f64,
+    n_jobs: i32,
+) -> Vec<f64> {
+    smooth_segments_with(
+        probs,
+        segments,
+        n_classes,
+        smoothness,
+        neigh_fraction,
+        n_jobs,
+        &Options::default(),
+    )
+}
+
+/// [`smooth_segments`] with explicit [`Options`].
+pub fn smooth_segments_with(
+    probs: &[f64],
+    segments: &[i32],
+    n_classes: usize,
+    smoothness: &[f64],
+    neigh_fraction: f64,
+    n_jobs: i32,
+    opts: &Options,
+) -> Vec<f64> {
+    assert!(n_classes > 0, "n_classes must be positive");
+    let n_pixels = segments.len();
+    assert_eq!(probs.len(), n_classes * n_pixels, "probs must be n_classes x n_pixels");
+    assert_eq!(smoothness.len(), n_classes, "one smoothness per class");
+    assert!(
+        neigh_fraction > 0.0 && neigh_fraction <= 1.0,
+        "neigh_fraction must be in (0, 1], got {neigh_fraction}"
+    );
+    if n_pixels == 0 {
+        return Vec::new();
+    }
+
+    let mut out = vec![f64::NAN; probs.len()];
+    let (pairs, groups) = group_valid_segments(probs, segments, n_classes);
+    let shared = parallel::Shared::new(&mut out);
+
+    for_each_range(
+        &groups,
+        n_jobs,
+        || (Vec::<f64>::new(), Vec::<f64>::new()),
+        |(logits, sorted), range| {
+            let seg_pixels = &pairs[range.clone()];
+            let t = segment_neighbours(neigh_fraction, seg_pixels.len(), opts);
+            for (k, &sg) in smoothness.iter().enumerate() {
+                logits.clear();
+                logits.extend(seg_pixels.iter().map(|&(_, idx)| {
+                    let q = probs[k * n_pixels + idx].clamp(opts.eps, 1.0 - opts.eps);
+                    (q / (1.0 - q)).ln()
+                }));
+                sorted.clear();
+                sorted.extend_from_slice(logits);
+                let (m, s2) = segment_top_stats(sorted, t, opts.sample_variance);
+                for (&(_, idx), &x) in seg_pixels.iter().zip(logits.iter()) {
+                    let post = if s2 < 1e-4 || t < 2 {
+                        m
+                    } else {
+                        (s2 * x + sg * m) / (s2 + sg)
+                    };
+                    let val = 1.0 / (1.0 + (-post).exp());
+                    let pos = k * n_pixels + idx;
+                    // SAFETY: each valid pixel index belongs to exactly one segment group,
+                    // so `k * n_pixels + idx` is unique across all groups and classes.
+                    unsafe {
+                        shared.slice_mut(pos..pos + 1)[0] = val;
+                    }
+                }
+            }
+        },
+    );
+
+    out
+}
+
+/// Per-segment logit variance of the top `neigh_fraction` logits per class with default
+/// [`Options`]. Pixels with `segments[i] < 0` or any non-finite probability stay `NaN`.
+pub fn segment_variance(
+    probs: &[f64],
+    segments: &[i32],
+    n_classes: usize,
+    neigh_fraction: f64,
+    n_jobs: i32,
+) -> Vec<f64> {
+    segment_variance_with(probs, segments, n_classes, neigh_fraction, n_jobs, &Options::default())
+}
+
+/// [`segment_variance`] with explicit [`Options`].
+pub fn segment_variance_with(
+    probs: &[f64],
+    segments: &[i32],
+    n_classes: usize,
+    neigh_fraction: f64,
+    n_jobs: i32,
+    opts: &Options,
+) -> Vec<f64> {
+    assert!(n_classes > 0, "n_classes must be positive");
+    let n_pixels = segments.len();
+    assert_eq!(probs.len(), n_classes * n_pixels, "probs must be n_classes x n_pixels");
+    assert!(
+        neigh_fraction > 0.0 && neigh_fraction <= 1.0,
+        "neigh_fraction must be in (0, 1], got {neigh_fraction}"
+    );
+    if n_pixels == 0 {
+        return Vec::new();
+    }
+
+    let mut out = vec![f64::NAN; probs.len()];
+    let (pairs, groups) = group_valid_segments(probs, segments, n_classes);
+    let shared = parallel::Shared::new(&mut out);
+
+    for_each_range(&groups, n_jobs, Vec::new, |vals, range| {
+        let seg_pixels = &pairs[range.clone()];
+        let t = segment_neighbours(neigh_fraction, seg_pixels.len(), opts);
+        for k in 0..n_classes {
+            vals.clear();
+            vals.extend(seg_pixels.iter().map(|&(_, idx)| {
+                let q = probs[k * n_pixels + idx].clamp(opts.eps, 1.0 - opts.eps);
+                (q / (1.0 - q)).ln()
+            }));
+            let (_, s2) = segment_top_stats(vals, t, opts.sample_variance);
+            for &(_, idx) in seg_pixels {
+                let pos = k * n_pixels + idx;
+                // SAFETY: each valid pixel index belongs to exactly one segment group,
+                // so `k * n_pixels + idx` is unique across all groups and classes.
+                unsafe {
+                    shared.slice_mut(pos..pos + 1)[0] = s2;
+                }
+            }
+        }
+    });
+
+    out
 }
 
 #[cfg(test)]
@@ -278,7 +519,11 @@ mod tests {
                 let m = top.iter().sum::<f64>() / t as f64;
                 let s2 = top.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (t as f64 - 1.0);
                 let s2 = if s2 < TINY { 0.0 } else { s2 };
-                let mu = if s2 + smooth[k] <= 0.0 { lg(i) } else { (s2 * lg(i) + smooth[k] * m) / (s2 + smooth[k]) };
+                let mu = if s2 + smooth[k] <= 0.0 {
+                    lg(i)
+                } else {
+                    (s2 * lg(i) + smooth[k] * m) / (s2 + smooth[k])
+                };
                 1.0 / (1.0 + (-mu).exp())
             })
             .collect()
@@ -298,7 +543,9 @@ mod tests {
     }
 
     fn argmax(v: &[f64], nk: usize, n_pix: usize, i: usize) -> usize {
-        (0..nk).max_by(|&a, &b| v[a * n_pix + i].total_cmp(&v[b * n_pix + i])).unwrap()
+        (0..nk)
+            .max_by(|&a, &b| v[a * n_pix + i].total_cmp(&v[b * n_pix + i]))
+            .unwrap()
     }
 
     /// A pseudo-random value in [0, 1) from an integer.
@@ -360,7 +607,11 @@ mod tests {
             assert_eq!(argmax(&out, 2, nr * nc, i), 0, "ripple {ripple}");
             assert!(out[i] > 0.5, "ripple {ripple}: {}", out[i]);
             // Between the original and the background.
-            assert!(out[i] > p[i] && out[i] < 0.9 + ripple + 1e-9,"ripple {ripple}: {}", out[i]);
+            assert!(
+                out[i] > p[i] && out[i] < 0.9 + ripple + 1e-9,
+                "ripple {ripple}: {}",
+                out[i]
+            );
             // Far from the noise: unchanged.
             for (r, c) in [(0, 0), (20, 20), (2, 18), (18, 3)] {
                 let j = r * nc + c;
@@ -396,7 +647,10 @@ mod tests {
                     }
                 }
                 for k in 0..nk {
-                    let mut v: Vec<f64> = pos.iter().map(|&j| (p[k * n_pix + j] / (1.0 - p[k * n_pix + j])).ln()).collect();
+                    let mut v: Vec<f64> = pos
+                        .iter()
+                        .map(|&j| (p[k * n_pix + j] / (1.0 - p[k * n_pix + j])).ln())
+                        .collect();
                     v.sort_by(|a, b| b.total_cmp(a));
                     let t = 5; // ceil(0.5 * 9)
                     let m = v[..t].iter().sum::<f64>() / t as f64;
@@ -515,7 +769,9 @@ mod tests {
         assert_eq!(out.iter().filter(|v| !v.is_nan()).count(), 2);
         // All NaN.
         let all = vec![f64::NAN; nk * n_pix];
-        assert!(smooth_probs(&all, nk, nr, nc, 5, &[20.0; 2], 0.5, 2).iter().all(|v| v.is_nan()));
+        assert!(smooth_probs(&all, nk, nr, nc, 5, &[20.0; 2], 0.5, 2)
+            .iter()
+            .all(|v| v.is_nan()));
     }
 
     #[test]
@@ -526,7 +782,10 @@ mod tests {
         let one = smooth_probs(&p, nk, nr, nc, 5, &[10.0, 20.0, 40.0], 0.5, 1);
         for jobs in [2, 8] {
             let many = smooth_probs(&p, nk, nr, nc, 5, &[10.0, 20.0, 40.0], 0.5, jobs);
-            assert_eq!(one.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), many.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+            assert_eq!(
+                one.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                many.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
         }
         // Layout (class, row, column): a pixel against the naive version.
         let n_pix = nr * nc;
@@ -561,5 +820,158 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn segment_smoothing_and_variance_by_hand() {
+        // 4 pixels in segment 0, 2 classes; neigh_fraction = 0.5 -> t = 2
+        let probs = [
+            0.2, 0.9, 0.7, 0.8, // class 0
+            0.8, 0.1, 0.3, 0.2, // class 1
+        ];
+        let segments = [0, 0, 0, 0];
+        let smooth = [20.0, 20.0];
+        let out = smooth_segments(&probs, &segments, 2, &smooth, 0.5, 1);
+        let var = segment_variance(&probs, &segments, 2, 0.5, 1);
+
+        let logit = |p: f64| {
+            let q = p.clamp(EPS, 1.0 - EPS);
+            (q / (1.0 - q)).ln()
+        };
+        let logistic = |x: f64| 1.0 / (1.0 + (-x).exp());
+
+        // Class 0 top 2: 0.9, 0.8
+        let l0_a = logit(0.9);
+        let l0_b = logit(0.8);
+        let m0 = 0.5 * (l0_a + l0_b);
+        let s2_0 = (l0_a - m0).powi(2) + (l0_b - m0).powi(2); // divided by (2 - 1) = 1
+        assert!((var[0] - s2_0).abs() < 1e-12);
+        for i in 0..4 {
+            assert!((var[i] - s2_0).abs() < 1e-12);
+            let xi = logit(probs[i]);
+            let post = (s2_0 * xi + 20.0 * m0) / (s2_0 + 20.0);
+            assert!((out[i] - logistic(post)).abs() < 1e-12);
+        }
+
+        // Class 1 top 2: 0.8, 0.3
+        let l1_a = logit(0.8);
+        let l1_b = logit(0.3);
+        let m1 = 0.5 * (l1_a + l1_b);
+        let s2_1 = (l1_a - m1).powi(2) + (l1_b - m1).powi(2);
+        for i in 0..4 {
+            assert!((var[4 + i] - s2_1).abs() < 1e-12);
+            let xi = logit(probs[4 + i]);
+            let post = (s2_1 * xi + 20.0 * m1) / (s2_1 + 20.0);
+            assert!((out[4 + i] - logistic(post)).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn segment_single_pixel_small_t_and_low_variance() {
+        // Segment 0: single pixel (t=1, s2=0.0, post=m=logit(p))
+        // Segment 1: 2 pixels with neigh_fraction=0.3 -> ceil(0.6)=1 -> t=1, s2=0.0, post=m
+        // Segment 2: 3 constant pixels -> s2=0.0 < 1e-4 -> post=m
+        let probs = [
+            0.0, 0.2, 0.8, 0.6, 0.6, 0.6, // class 0
+            1.0, 0.8, 0.2, 0.4, 0.4, 0.4, // class 1
+        ];
+        let segments = [0, 1, 1, 2, 2, 2];
+        let out = smooth_segments(&probs, &segments, 2, &[20.0, 20.0], 0.3, 1);
+        let var = segment_variance(&probs, &segments, 2, 0.3, 1);
+
+        assert!((out[0] - EPS).abs() < 1e-12);
+        assert!((out[6] - (1.0 - EPS)).abs() < 1e-12);
+        assert_eq!(var[0], 0.0);
+        assert_eq!(var[6], 0.0);
+
+        // Segment 1: t=1 takes highest logit (0.8 for class 0, 0.8 for class 1)
+        assert!((out[1] - 0.8).abs() < 1e-12);
+        assert!((out[2] - 0.8).abs() < 1e-12);
+        assert!((out[7] - 0.8).abs() < 1e-12);
+        assert!((out[8] - 0.8).abs() < 1e-12);
+        assert_eq!(var[1], 0.0);
+        assert_eq!(var[2], 0.0);
+
+        // Segment 2: constant 0.6 / 0.4 -> s2 = 0.0, smoothed = 0.6 / 0.4
+        for i in 3..6 {
+            assert!((out[i] - 0.6).abs() < 1e-12);
+            assert!((out[6 + i] - 0.4).abs() < 1e-12);
+            assert_eq!(var[i], 0.0);
+        }
+
+        // Tiny variance (< 1e-4) snaps to m even with smoothness = 0.0
+        let tiny_probs = [0.5, 0.5001, 0.5, 0.5, 0.4999, 0.5];
+        let tiny_seg = [0, 0, 0];
+        let tiny_out = smooth_segments(&tiny_probs, &tiny_seg, 2, &[0.0, 0.0], 1.0, 1);
+        let tiny_var = segment_variance(&tiny_probs, &tiny_seg, 2, 1.0, 1);
+        assert!(tiny_var[0] > 0.0 && tiny_var[0] < 1e-4);
+        assert!((tiny_out[0] - tiny_out[1]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn segment_invalid_pixels_and_options() {
+        let probs = [
+            0.2,
+            0.9,
+            f64::NAN,
+            0.7,
+            f64::INFINITY, // class 0
+            0.8,
+            0.1,
+            0.3,
+            0.3,
+            0.2, // class 1
+        ];
+        // Pixel 0 unsegmented (-1), pixels 2 & 4 invalid, pixels 1 & 3 valid in segment 5
+        let segments = [-1, 5, 5, 5, 5];
+        let out = smooth_segments(&probs, &segments, 2, &[10.0, 10.0], 1.0, 1);
+        let var = segment_variance(&probs, &segments, 2, 1.0, 1);
+        for bad in [0, 2, 4] {
+            assert!(out[bad].is_nan() && out[5 + bad].is_nan());
+            assert!(var[bad].is_nan() && var[5 + bad].is_nan());
+        }
+        // Check against valid-only 2-pixel input
+        let clean_out = smooth_segments(&[0.9, 0.7, 0.1, 0.3], &[5, 5], 2, &[10.0, 10.0], 1.0, 1);
+        let clean_var = segment_variance(&[0.9, 0.7, 0.1, 0.3], &[5, 5], 2, 1.0, 1);
+        assert!((out[1] - clean_out[0]).abs() < 1e-12);
+        assert!((out[3] - clean_out[1]).abs() < 1e-12);
+        assert!((var[1] - clean_var[0]).abs() < 1e-12);
+
+        // Options: Floor vs Ceil, population vs sample variance
+        let opts_pop = Options {
+            count_rule: CountRule::Floor,
+            sample_variance: false,
+            ..Options::default()
+        };
+        // 3 pixels, frac=0.9 -> floor(2.7) = 2
+        let p3 = [0.8, 0.7, 0.2, 0.2, 0.3, 0.8];
+        let v_pop = segment_variance_with(&p3, &[0, 0, 0], 2, 0.9, 1, &opts_pop);
+        let v_samp = segment_variance(&p3, &[0, 0, 0], 2, 0.6, 1); // ceil(1.8) = 2
+        assert!((v_samp[0] - 2.0 * v_pop[0]).abs() < 1e-12);
+
+        // Empty input
+        assert!(smooth_segments(&[], &[], 2, &[10.0, 10.0], 0.5, 1).is_empty());
+        assert!(segment_variance(&[], &[], 2, 0.5, 1).is_empty());
+    }
+
+    #[test]
+    fn segment_parallel_determinism() {
+        let (nk, n_pix) = (3, 500);
+        let probs: Vec<f64> = (0..nk * n_pix).map(|i| 0.02 + 0.96 * hash(i as u64 + 17)).collect();
+        let segments: Vec<i32> = (0..n_pix)
+            .map(|i| if i % 13 == 0 { -1 } else { ((i * 7) % 23) as i32 })
+            .collect();
+        let one = smooth_segments(&probs, &segments, nk, &[10.0, 20.0, 30.0], 0.4, 1);
+        let many = smooth_segments(&probs, &segments, nk, &[10.0, 20.0, 30.0], 0.4, 4);
+        assert_eq!(
+            one.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            many.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        let var_one = segment_variance(&probs, &segments, nk, 0.4, 1);
+        let var_many = segment_variance(&probs, &segments, nk, 0.4, 4);
+        assert_eq!(
+            var_one.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            var_many.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
     }
 }

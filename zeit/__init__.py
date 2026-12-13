@@ -28,7 +28,16 @@ from ._accuracy import sampling_design, stratified_sample, accuracy, transitions
 from ._ccdc import predict_synthetic_image
 from ._twdtw_api import twdtw
 
-from .spatial import apply_mmu_filter, apply_majority_filter, desawtooth_classes, mmu_sieve, smooth_probs
+from .spatial import (
+    apply_mmu_filter,
+    apply_majority_filter,
+    desawtooth_classes,
+    label_segments,
+    mmu_sieve,
+    segment_variance,
+    smooth_probs,
+    smooth_segments,
+)
 from ._aoa import TrainDI, aoa, train_di
 from ._folds import SpatialFolds, autocorrelation_range, spatial_folds
 from ._profile import ErrorProfile, error_profile
@@ -133,7 +142,8 @@ __all__ = [
     "extract_events", "agreement", "predict_synthetic_image",
     "sampling_design", "stratified_sample", "accuracy", "transitions",
     "train_classifier", "classify",
-    "apply_mmu_filter", "apply_majority_filter", "mmu_sieve", "smooth_probs", "desawtooth_classes",
+    "apply_mmu_filter", "apply_majority_filter", "mmu_sieve", "smooth_probs",
+    "smooth_segments", "segment_variance", "label_segments", "desawtooth_classes",
     "aoa", "train_di", "TrainDI",
     "spatial_folds", "SpatialFolds", "autocorrelation_range",
     "error_profile", "ErrorProfile",
