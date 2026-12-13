@@ -423,3 +423,181 @@ def apply_bayesian_filter(probs: Any, window_size: int = 3) -> Any:
     if first in da.coords:
         winner = np.asarray(da.coords[first].values)[winner]
     return rebuild(winner, dims=da.dims[1:], keep_attrs=False)
+
+
+def _to_float64_map(values: np.ndarray, da) -> np.ndarray:
+    """Convert array to contiguous float64, turning stored DataArray NoData into NaN."""
+    arr = np.asarray(values, dtype=np.float64)
+    if da is not None and hasattr(da, "rio") and da.rio.nodata is not None:
+        nodata = da.rio.nodata
+        if not (isinstance(nodata, float) and np.isnan(nodata)):
+            arr = np.where(values == nodata, np.nan, arr)
+    return np.ascontiguousarray(arr, dtype=np.float64)
+
+
+def _prepare_sample_mask(mask: Any, shape):
+    """Validate and convert an optional 2-D eligibility mask (nonzero/True = eligible) to uint8."""
+    if mask is None:
+        return None
+    m_vals, _, m_da = _as_map(mask)
+    if m_vals.ndim != 2:
+        raise ValueError(f"mask must be a 2-D array (y, x), got shape {m_vals.shape}")
+    if m_vals.shape != shape:
+        raise ValueError(f"mask shape {m_vals.shape} does not match spatial shape {shape}")
+    if np.issubdtype(m_vals.dtype, np.bool_) or np.issubdtype(m_vals.dtype, np.integer):
+        eligible = m_vals != 0
+    elif np.issubdtype(m_vals.dtype, np.floating):
+        eligible = np.isfinite(m_vals) & (m_vals != 0)
+    else:
+        raise ValueError(f"mask must be a boolean or numeric array, got dtype {m_vals.dtype}")
+    if m_da is not None and hasattr(m_da, "rio") and m_da.rio.nodata is not None:
+        nodata = m_da.rio.nodata
+        if not (isinstance(nodata, float) and np.isnan(nodata)):
+            eligible = eligible & (m_vals != nodata)
+    return np.ascontiguousarray(eligible, dtype=np.uint8)
+
+
+def _validate_sample_args(n: int, window: int, min_value: float, max_value: float, mode: str):
+    n_int = int(n)
+    window_int = int(window)
+    if n_int < 0:
+        raise ValueError(f"n must be non-negative, got {n}")
+    if window_int < 1:
+        raise ValueError(f"window must be >= 1, got {window}")
+    min_val = float(min_value)
+    max_val = float(max_value)
+    if np.isnan(min_val) or np.isnan(max_val) or min_val > max_val:
+        raise ValueError(
+            f"min_value ({min_value}) and max_value ({max_value}) must be non-NaN with min_value <= max_value"
+        )
+    if not isinstance(mode, str) or mode.lower() not in ("maximum", "minimum", "confidence"):
+        raise ValueError(f"mode must be 'maximum', 'minimum', or 'confidence', got {mode!r}")
+    return n_int, window_int, min_val, max_val, mode.lower()
+
+
+def _spatial_coords(da, rows: np.ndarray, cols: np.ndarray) -> dict:
+    """Extract 1-D spatial coordinate arrays indexed by (rows, cols) from a DataArray if present."""
+    if da is None or da.ndim < 2:
+        return {}
+    y_dim, x_dim = da.dims[-2], da.dims[-1]
+    y_key = "y" if ("y" in da.coords and da.coords["y"].dims == (y_dim,)) else (
+        y_dim if (y_dim in da.coords and da.coords[y_dim].dims == (y_dim,)) else None
+    )
+    x_key = "x" if ("x" in da.coords and da.coords["x"].dims == (x_dim,)) else (
+        x_dim if (x_dim in da.coords and da.coords[x_dim].dims == (x_dim,)) else None
+    )
+    coords = {}
+    if x_key is not None and da.coords[x_key].ndim == 1:
+        coords["x"] = np.asarray(da.coords[x_key].values)[cols]
+    if y_key is not None and da.coords[y_key].ndim == 1:
+        coords["y"] = np.asarray(da.coords[y_key].values)[rows]
+    return coords
+
+
+def sample_uncertainty(
+    score: Any,
+    n: int = 100,
+    *,
+    window: int = 10,
+    min_value: float = float("-inf"),
+    max_value: float = float("inf"),
+    mask: Any = None,
+    mode: str = "maximum",
+    n_jobs: int = -1,
+) -> dict:
+    """Active spatial sampling of a 2-D score map (uncertainty, entropy, DI) with spatial
+    non-maximum suppression.
+
+    Selects up to ``n`` finite pixels within ``[min_value, max_value]`` (and nonzero in
+    ``mask`` if provided) separated by at least Chebyshev distance ``window`` pixels
+    (``max(|r1 - r2|, |c1 - c2|) >= window``).
+
+    score: 2-D ``(y, x)`` numpy array, ``xr.DataArray``, or raster path.
+    n: maximum number of samples to return.
+    window: minimum Chebyshev pixel spacing (``>= 1``). In ``"confidence"`` mode with
+        ``window >= 3``, a 2-D ``window x window`` median filter is applied first.
+    min_value, max_value: inclusive bounds on eligible scores.
+    mask: optional 2-D mask (bool/int array, ``xr.DataArray``, or path; nonzero/True = eligible).
+    mode: ``"maximum"`` (highest scores), ``"minimum"`` (lowest scores), or ``"confidence"``.
+
+    Returns a dict with 1-D arrays ``"row"``, ``"col"``, ``"value"`` (and ``"x"``, ``"y"``
+    when ``score`` is a ``DataArray`` or raster path with spatial coordinates).
+    """
+    from ._core import active_sample
+
+    n_int, window_int, min_val, max_val, mode_str = _validate_sample_args(
+        n, window, min_value, max_value, mode
+    )
+    values, _, da = _as_map(score)
+    if values.ndim != 2:
+        raise ValueError(f"sample_uncertainty takes a 2-D map (y, x), got shape {values.shape}")
+    score_f64 = _to_float64_map(values, da)
+    mask_u8 = _prepare_sample_mask(mask, values.shape)
+    rows, cols, sampled = active_sample.sample_grid(
+        score_f64,
+        n_int,
+        window_int,
+        min_val,
+        max_val,
+        mode_str,
+        mask_u8,
+        resolve(n_jobs),
+    )
+    out = {"row": rows, "col": cols, "value": sampled}
+    out.update(_spatial_coords(da, rows, cols))
+    return out
+
+
+def sample_confidence(
+    probs: Any,
+    n: int = 20,
+    *,
+    window: int = 10,
+    min_value: float = 0.5,
+    max_value: float = float("inf"),
+    mask: Any = None,
+    n_jobs: int = -1,
+) -> dict:
+    """Active per-class high-confidence spatial sampling with median-filter denoising and
+    spatial non-maximum suppression.
+
+    probs: 3-D ``(class, y, x)`` probabilities or scores as a numpy array, ``xr.DataArray``,
+        or raster path.
+    n: maximum number of samples per class.
+    window: median filter size (when ``>= 3``) and minimum Chebyshev spacing in pixels.
+    min_value, max_value: inclusive bounds on filtered confidence values.
+    mask: optional 2-D eligibility mask (bool/int array, ``xr.DataArray``, or path).
+
+    Returns a dict with 1-D arrays ``"class"``, ``"row"``, ``"col"``, ``"value"`` (plus
+    ``"x"``, ``"y"`` when ``probs`` is a ``DataArray``/path with spatial coordinates, and
+    ``"label"`` when the class dimension has coordinates).
+    """
+    from ._core import active_sample
+
+    n_int, window_int, min_val, max_val, _ = _validate_sample_args(
+        n, window, min_value, max_value, "confidence"
+    )
+    values, _, da = _as_map(probs)
+    if values.ndim != 3:
+        raise ValueError(f"sample_confidence takes probabilities (class, y, x), got shape {values.shape}")
+    if values.shape[0] == 0:
+        raise ValueError(f"sample_confidence requires at least 1 class, got shape {values.shape}")
+    probs_f64 = _to_float64_map(values, da)
+    mask_u8 = _prepare_sample_mask(mask, values.shape[1:])
+    classes, rows, cols, sampled = active_sample.sample_per_class(
+        probs_f64,
+        n_int,
+        window_int,
+        min_val,
+        max_val,
+        "confidence",
+        mask_u8,
+        resolve(n_jobs),
+    )
+    out = {"class": classes, "row": rows, "col": cols, "value": sampled}
+    out.update(_spatial_coords(da, rows, cols))
+    if da is not None:
+        first = da.dims[0]
+        if first in da.coords and da.coords[first].ndim == 1:
+            out["label"] = np.asarray(da.coords[first].values)[classes]
+    return out
