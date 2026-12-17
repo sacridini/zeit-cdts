@@ -4034,6 +4034,45 @@ O Zeit passa a morar no repositório do Janus como a sua API Python: `pip instal
   antigo ganha um aviso com o link novo.
 - Nada vai para PyPI, GHCR ou tag sem confirmação do usuário.
 
+## Fase 28: máscara de neve e harmonização entre Landsats nos compostos (pedido de 2026-12-17)
+
+Pedido ao montar séries anuais no padrão do LT-GEE (medoid de verão, 1985–2025) para pontos no
+planalto tibetano com `build_annual_composites`: duas coisas que o LT-GEE faz e o Zeit não deixa
+fazer nos compostos. Nenhuma muda o padrão atual; as duas são opções.
+
+**28a, máscara de neve (e de água) opcional:**
+- Hoje a máscara do Landsat (24e) tira fill, dilated cloud, cirrus, nuvem e sombra, e deixa neve e
+  água claras; o SCL do Sentinel-2 e o Fmask do HLS também. O LT-GEE mascara
+  `maskThese = ['cloud', 'shadow', 'snow']` por padrão (e aceita `'water'`). Em montanha, neve
+  e gelo entram no medoid e o LandTrendr lê como perda ou ganho.
+- Proposta: `mask=` em `build_time_series`, `build_annual_composites` e
+  `build_spectral_temporal_metrics`, um conjunto de `"cloud"`, `"shadow"`, `"cirrus"`, `"snow"` e
+  `"water"` (padrão: o de hoje, sem `"snow"` nem `"water"`). Os bits por produto: QA_PIXEL bit 5
+  (neve) e 7 (água); SCL classe 11 (neve) e 6 (água); Fmask do HLS bit 4 (neve/gelo) e 5 (água).
+  Isso também vale para o `apply_cloud_mask` do `zeit.gee.harmonization` e para o `n_clear`, que
+  passa a contar só o que sobrou da máscara pedida.
+- Testes: QA sintético com cada bit, o `n_clear` e o padrão sem mudança nenhuma.
+
+**28b, harmonização OLI ↔ ETM+ (Roy et al. 2016) antes do composto:**
+- O LT-GEE aplica Roy et al. (2016) ao OLI (Landsat 8/9) para levá-lo ao ETM+ antes do medoid.
+  Na 1.4 (16c) o Zeit tirou o ajuste sem fonte do GEE e passou a usar o Collection 2 como vem,
+  o que o FAQ do Earth Engine recomenda. Continua sendo o padrão, mas falta a opção de reproduzir
+  o LT-GEE.
+- Proposta: `harmonize=None | "oli_to_etm" | "etm_to_oli"` (com `fit="rma"|"ols"`) em
+  `build_time_series` e `build_annual_composites`, e no `get_harmonized_collection` do GEE.
+  O ajuste é aplicado em cada cena, na reflectância (depois do scale/offset), antes do medoid,
+  porque a cena escolhida depende dele. O sensor vem da coordenada `platform`. A direção
+  ETM+ → OLI já existe em `_bandpass.ROY_2016` (`bandpass_adjust(etm=)`); falta a inversa.
+- Só coeficientes lidos da fonte (a regra da Fase 16): Roy et al. (2016), Tabela 2, e conferir
+  qual reta e qual direção o `ee-LandTrendr.js` (`harmonizationRoy`) usa de fato, para que
+  `harmonize="oli_to_etm"` dê o mesmo que o LT-GEE.
+- `attrs` grava o que foi feito (`mask`, `harmonized`), e um cubo já harmonizado é recusado de
+  novo, como no `bandpass_adjust`.
+- Testes: coeficientes contra a tabela publicada, a ida e volta OLI → ETM+ → OLI, só as datas do
+  sensor certo ajustadas e o medoid escolhendo sobre os valores ajustados.
+
+Se a Fase 27 vier antes, entra no `janus-eo`.
+
 ## Para depois
 
 - Fase 19: `zeit.ai.predict` com fp16 na GPU (2,4× no Siamese, medido) vale para todos os
