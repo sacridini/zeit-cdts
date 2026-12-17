@@ -20,7 +20,7 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build wheels
         uses: pypa/cibuildwheel@v4.2.1
@@ -28,7 +28,7 @@ jobs:
           # Sem 32 bits (i686/win32), PyPy, os builds free-threaded (cp314t), que o módulo
           # não declara suportar, e o Python 3.15 até o numba e o torch terem wheels
           # para ele; o cibuildwheel 4 já não constrói o Python 3.8.
-          CIBW_SKIP: "pp* *i686 *win32 cp3??t-* cp315-*"
+          CIBW_SKIP: "*i686 *win32 cp3??t-* cp315-*"
           # Cada wheel construído é instalado num ambiente limpo e testado com a suíte
           # inteira, num Python por sistema (os outros são testados a partir do código
           # no workflow Tests). O musllinux fica de fora: o torch não tem wheels para ele.
@@ -42,7 +42,7 @@ jobs:
           CIBW_BEFORE_TEST_LINUX: "pip install torch --index-url https://download.pytorch.org/whl/cpu"
 
       - name: Upload wheels
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cibw-wheels-${{ matrix.os }}-${{ strategy.job-index }}
           path: ./wheelhouse/*.whl
@@ -51,13 +51,13 @@ jobs:
     name: Build source distribution
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build sdist
         run: pipx run build --sdist
 
       - name: Upload sdist
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cibw-sdist
           path: dist/*.tar.gz
@@ -76,7 +76,7 @@ jobs:
       id-token: write # Permite usar o PyPI "Trusted Publisher" (mais seguro que senha)
       
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: cibw-*
           path: dist
