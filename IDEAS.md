@@ -4038,7 +4038,9 @@ O Zeit passa a morar no repositório do Janus como a sua API Python: `pip instal
 
 Pedido ao montar séries anuais no padrão do LT-GEE (medoid de verão, 1985–2025) para pontos no
 planalto tibetano com `build_annual_composites`: duas coisas que o LT-GEE faz e o Zeit não deixa
-fazer nos compostos. Nenhuma muda o padrão atual; as duas são opções.
+fazer nos compostos. Nenhuma muda o padrão atual; as duas são opções. Em 2026-12-17 entraram mais
+duas, sobre a mesma máscara, vindas da comparação com o FORCE (Fase 29): o buffer em volta da
+nuvem e da sombra (28c) e o filtro de ruído do FORCE nas séries do STAC (28d).
 
 **28a, máscara de neve (e de água) opcional:**
 - Hoje a máscara do Landsat (24e) tira fill, dilated cloud, cirrus, nuvem e sombra, e deixa neve e
@@ -4070,6 +4072,80 @@ fazer nos compostos. Nenhuma muda o padrão atual; as duas são opções.
   novo, como no `bandpass_adjust`.
 - Testes: coeficientes contra a tabela publicada, a ida e volta OLI → ETM+ → OLI, só as datas do
   sensor certo ajustadas e o medoid escolhendo sobre os valores ajustados.
+
+**28c, buffer configurável em volta da nuvem e da sombra:**
+- **O problema.** Hoje a máscara não tem buffer nenhum.
+  - No Landsat isso pesa pouco: o QA_PIXEL já traz a nuvem dilatada do USGS (bit 1).
+  - No Sentinel-2, o SCL do Sen2Cor deixa passar bordas de nuvem e névoa. Isso atinge as classes
+    3, 8, 9 e 10 e também a 7 ("não classificado"), que fica como clara e muitas vezes é borda de
+    nuvem.
+  - O FORCE põe 300 m em volta da nuvem, 90 m da sombra e 30 m da neve (`CLOUD_BUFFER`,
+    `SHADOW_BUFFER`, `SNOW_BUFFER` e `CIRRUS_BUFFER` nos `.prm` de Level 2).
+- **Proposta.** `buffer=` ao lado do `mask=` da 28a, em `build_time_series`,
+  `build_annual_composites` e `build_spectral_temporal_metrics`:
+  - um número em metros para todas as classes mascaradas, ou um dicionário por classe
+    (`{"cloud": 300, "shadow": 90, "cirrus": 0, "snow": 30}`, os nomes do `mask=`);
+  - padrão `None` (sem buffer), que é o de hoje.
+- **Os pixels de cada classe por produto:**
+  - SCL: nuvem 8 e 9, cirro 10, sombra 3, neve 11;
+  - QA_PIXEL: nuvem bit 3, cirro bit 2, sombra bit 4, neve bit 5;
+  - Fmask do HLS: cirro bit 0, nuvem bit 1, sombra bit 3, neve bit 4. O bit 2 do HLS ("adjacente")
+    já é um buffer: documentar que os dois se somam.
+- **A conta.** Cada classe pedida é dilatada pelo seu raio em pixels da grade de saída
+  (`round(metros / resolution)`) e entra na máscara.
+  - O formato do elemento estruturante (disco ou quadrado) segue o do FORCE: conferir no fonte da
+    3.11 (o `buffer_` usado pelo `cloud-ll.c` e pelo `l2ps`) antes de escrever.
+  - A dilatação no core fica em Rust, uma só para esta etapa e para a 29i (os buffers do
+    `level2`).
+- **As bordas dos blocos.** Os compostos e as STM leem e reduzem um bloco espacial por vez, e a
+  dilatação precisa de uma margem de `raio` pixels lida do bloco vizinho. Sem ela, nuvem na borda
+  de um bloco não estende o buffer para o outro. Ler a QA com essa margem (ou usar o
+  `map_overlap` no cubo lazy) e cortar depois. Isso também é um teste.
+- **O resto.** `n_clear` conta o que sobra depois do buffer, e o `attrs` grava o `buffer`. No GEE,
+  o `apply_cloud_mask` faz o mesmo por `focal_max` no servidor, se for barato.
+- **Testes:**
+  - QA sintético com uma nuvem de um pixel e o raio esperado para cada classe e cada produto;
+  - a nuvem na borda de um bloco dilatada para o vizinho, igual ao cubo inteiro;
+  - o padrão `None` sem mudança nenhuma;
+  - o mesmo raio do FORCE contra a máscara de um `force-l2ps` na mesma cena, se a 29i já tiver o
+    ambiente de referência.
+
+**28d, o filtro de ruído do FORCE nas séries do STAC:**
+- **A ideia.** A 29a porta o `screen_noise` do FORCE como uma função genérica: uma série com uma
+  máscara de válidos entra, uma máscara nova sai. Nada nela é do ARD do FORCE, então serve
+  também às séries do Planetary Computer, do Earth Search e do HLS. É a limpeza de nuvem residual
+  que o SCL deixa passar, como alternativa ou complemento do `zeit.tmask`.
+- **Depende da 29a** (a função e o core) e vem depois da 28c, porque a ordem é a do FORCE:
+  máscara da coleção (com o buffer) → filtro de ruído → índices → estatística.
+- **Proposta.** `noise=None | (above, below)` (o FORCE usa `(3, 1)`) em `build_time_series`,
+  `build_annual_composites` e `build_spectral_temporal_metrics`.
+  - O filtro roda dentro do construtor, sobre o bloco cru, enquanto os valores debaixo da máscara
+    ainda existem. É o que permite a **restauração** (`below`): ela devolve observações que a
+    máscara tirou e que estão dentro do ruído. Com a máscara já aplicada (NaN), só a remoção
+    funcionaria.
+  - O bloco já tem a série inteira de cada pixel (os compostos e as STM reduzem um bloco espacial
+    com todas as datas). No `build_time_series` lazy, o mesmo vale com os blocos de tempo inteiro.
+- **O que muda em relação ao ARD.**
+  - **A banda azul tem de ser lida** (B02, SR_B2, a do HLS), mesmo que os índices pedidos não a
+    usem. É mais uma banda pela rede; dizer isso na documentação do `noise=`.
+  - **A escala.** O padrão `arithmetic="force"` da 29a reproduz a divisão inteira do FORCE sobre
+    reflectância × 10000 em int16. Os brutos do STAC não estão nessa escala: o Sentinel-2 L2A vem
+    com o offset do baseline 04.00, e o Landsat C2 com `0,0000275 · DN − 0,2`. Converter para
+    reflectância × 10000 inteira antes do filtro, com o scale e o offset de cada coleção que o
+    construtor já conhece. `screen_noise` ganha `scale=` para cubos em float (0 a 1 → × 10000).
+  - **Os limiares** 3 e 1 foram escolhidos sobre a reflectância do FORCE. Sobre a do Sen2Cor ou
+    do LaSRC o ruído é outro, então documentar que são um ponto de partida e não um valor validado.
+- **O resto.** `n_clear` conta depois do filtro. `attrs["noise"]` grava os limiares e o total de
+  removidas e restauradas.
+- **Testes:**
+  - o construtor com `noise=` igual a `screen_noise` chamado à mão sobre os mesmos dados crus e a
+    mesma máscara;
+  - a restauração funcionando dentro do construtor, num caso sintético com uma observação
+    mascarada coerente que volta;
+  - o padrão `None` sem mudança nenhuma.
+- **Aceite.** Numa área pequena do Sentinel-2 L2A do Planetary Computer: quanto o filtro remove e
+  restaura, e a STM com e sem ele ao lado do `tmask`. Não há referência externa para esse caso; a
+  igualdade com o FORCE fica na 29a, sobre o ARD.
 
 Se a Fase 27 vier antes, entra no `janus-eo`.
 
@@ -4179,13 +4255,17 @@ entrada ARD ou QAI, não quando a entrada já é um índice. O que o fonte faz:
     sobre ele. Por isso o padrão reproduz o FORCE literalmente, com a divisão inteira e o `/2`.
   - `arithmetic="float"` dá a inclinação em float e a média `(D + E)/2`, para quem quiser o filtro
     "limpo". A diferença fica documentada.
-- **API.** `zeit.screen_noise(data, valid, *, above=3, below=1, band="BLUE", dates=None,
-  arithmetic="force", chunks=None, n_jobs=-1)`.
+- **API.** `zeit.screen_noise(data, valid, *, above=3, below=1, band="blue", scale=None,
+  dates=None, arithmetic="force", chunks=None, n_jobs=-1)`.
   - `data` é a ARD `(time, band, y, x)` ou uma banda só.
   - `valid` é a máscara da QAI (`qa_mask(qai, "force")`, `True` = usável).
   - Devolve a nova máscara booleana `(time, y, x)`. Nos `attrs` ficam as contagens de removidas e
     restauradas.
   - Core em `rust/zeit-core/src/tsa/noise.rs`.
+  - A função não supõe o ARD do FORCE. A banda é escolhida pelo papel (`"blue"`, `B02`, `SR_B2`),
+    como no `compute_indices`, e `scale=` leva um cubo em float à escala × 10000 que a aritmética
+    do FORCE pressupõe. O uso dentro dos construtores do STAC (Planetary Computer, Earth Search,
+    HLS) é a 28d.
 - **Testes** (`tests/test_tsa_noise.py`):
   - séries feitas à mão: um pico removido, um vale removido, uma observação mascarada e coerente
     restaurada, as duas pontas, os dois limiares em 0 (identidade), `nt < 3`, o mesmo dia
@@ -4352,7 +4432,8 @@ definição (WKT, origem geográfica, tamanho do tile; o que o `force-cube-init`
 destes `.prm`) e o Fmask do Zeit usa os parâmetros do S2.
 
 - Expor `cloud_buffer`, `shadow_buffer` e `snow_buffer` em metros (`CLOUD_BUFFER`,
-  `SHADOW_BUFFER`, `SNOW_BUFFER`; aqui 300, 90 e 30) e `cirrus_buffer`.
+  `SHADOW_BUFFER`, `SNOW_BUFFER`; aqui 300, 90 e 30) e `cirrus_buffer`. A dilatação é a mesma
+  do core que a 28c escreve para os construtores do STAC.
 - Ver no `cloud-ll.c` o que `CLOUD_THRESHOLD = 0.225` e `SHADOW_THRESHOLD = 0.02` controlam, e se
   o Fmask 4.7 do Zeit tem o parâmetro equivalente. Se não tiver, documentar a diferença em vez de
   inventar.
