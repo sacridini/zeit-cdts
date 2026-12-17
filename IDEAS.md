@@ -4073,6 +4073,342 @@ fazer nos compostos. Nenhuma muda o padrão atual; as duas são opções.
 
 Se a Fase 27 vier antes, entra no `janus-eo`.
 
+## Fase 29: os `.prm` do FORCE de ponta a ponta no Zeit (pedido de 2026-12-17)
+
+A pergunta foi se um projeto inteiro feito no FORCE 3.11 roda no Zeit. O projeto estuda cidades
+alemãs (Berlim e Leipzig) e tem seis arquivos de parâmetros:
+
+- um `force-l2ps`: Level 2 com atmosfera, AOD, adjacência, BRDF e ImproPhe 20→10 m, recortado na
+  grade GLANCE7 em tiles de 30 km. Tem `FILE_DEM = NULL`, então na prática não corrige o relevo;
+- cinco TSA sobre o cubo ARD alemão já pronto (EPSG:3035, ETRS89-LAEA, tiles `X0069_Y0042`,
+  lista de tiles num `.til`):
+  - Landsat 8 NIR com a média mensal (FBM), sem interpolação;
+  - Sentinel-2 A/B a 10 m: NDVI, EVI, NBR e TC-BRIGHT/GREEN/WET, depois SAVI, NDWI, NBR e NDMI,
+    com a série bruta (TSS) e a interpolada por RBF a cada 16 dias (TSI);
+  - EVI com RBF e as métricas polares DEM DSS DPS DES LGS VPS VGA VGV IGS, mais PCT, a tendência
+    delas (TRO) e o CAT (CAO);
+  - EVI com RBF e as médias por ano, trimestre e mês (FBY, FBQ, FBM).
+
+  Todos usam o `SCREEN_QAI` padrão, `ABOVE_NOISE = 3` e `BELOW_NOISE = 1`.
+
+Os TSA leem o ARD pronto, não a saída do `l2ps`. Por isso o trabalho se divide em duas partes:
+
+- **parte A:** os TSA, que bastam para quem já tem ARD do FORCE;
+- **parte B:** o Level 2, só se o ARD também tiver de sair do Zeit.
+
+### O que já está no Zeit
+
+Da Fase 23, conferidos contra o FORCE:
+
+- a máscara pela QAI (`qa_rule="force"`, a lista padrão);
+- os índices (`zeit.indices`): o EVI e o SAVI com as mesmas constantes do `index_resistance`
+  (2,5 / 6 / 7,5 / 1 e 1,5 / 1 / 0 / 0,5), o NDWI de McFeeters (verde e NIR) e o NDMI (NIR e
+  SWIR1), como no `indices.json`;
+- o TC de Crist (`tasseled_cap`);
+- a RBF (`interpolate`);
+- as médias por período (`temporal_metrics(by=)`). O FORCE tira os folds da TSI (`fold-hl.c`),
+  e sem interpolação a TSI é a própria série;
+- as 39 métricas polares (`polar_metrics`);
+- a tendência e o CAT (`linear_trend`, `cat`).
+
+Da Fase 25: o Level 2 do Sentinel-2 em lote, com retomada.
+
+Um ponto pede atenção: **todas as comparações da 23a rodaram com o filtro de ruído desligado**
+(`force_tsa.sh:61-63`: `ABOVE_NOISE=0 BELOW_NOISE=0`). Com os `.prm` deste projeto, o filtro muda
+quais observações entram, e tudo o que vem depois muda junto.
+
+### O que falta
+
+- **Parte A:**
+  - o filtro de ruído;
+  - a lista de flags configurável no `qa_mask(..., "force")`;
+  - um leitor do cubo ARD do FORCE;
+  - o PCT;
+  - a saída no formato do FORCE;
+  - um executor do `.prm` de TSA.
+- **Parte B:**
+  - uma grade de datacube genérica, com o recorte em tiles;
+  - os parâmetros de máscara do `level2`;
+  - o Level 2 do Landsat (L1 → BOA).
+
+### Regras da fase
+
+- **Port direto**, como na 23: o código destas etapas (`quality-hl.c`, `polar-hl.c`, `tsa-hl.c`,
+  `cube-cl.c`) é do próprio Frantz (GPL-3.0-or-later). Leva o copyright no cabeçalho e uma linha no
+  `THIRD_PARTY_NOTICES.md`. As definições das grades GLANCE e Equi7 continuam de fora até a
+  licença ser conferida.
+- **O cálculo vai para o core** (`rust/zeit-core/src/tsa/`, com o binding em
+  `rust/zeit-py/src/tsa.rs`), para o Janus ligar direto.
+- **Saída em float32**, como no resto do TSA do Zeit. O int16 truncado do FORCE só aparece no
+  escritor (29e).
+- **As funções que juntam etapas** (29c, 29f) seguem a regra da 25: são feitas só das funções
+  públicas, e o resultado é igual, bit a bit, ao das chamadas uma a uma. Isso é um teste.
+
+### Parte A: o TSA
+
+**29a, o filtro de ruído (`ABOVE_NOISE` / `BELOW_NOISE`).** Port do `screen_noise`
+(`quality-hl.c:156-360`), chamado no `tasks-hl.c:153-166` logo depois do `screen_qai`. Só roda com
+entrada ARD ou QAI, não quando a entrada já é um índice. O que o fonte faz:
+
+- **Os dados.** Roda sobre a banda 0 da ARD, a azul ("use shortest wavelength"), em int16 × 10000,
+  antes de qualquer índice. A máscara que sai vale para todas as bandas e todos os índices.
+- **O tempo.** Usa o `ce` do FORCE: `ano*365 + doy`, sem anos bissextos (`date-cl.c:249-263`).
+- **A remoção, por pixel.**
+  - Cada observação válida que tem uma vizinha válida de cada lado gera um resíduo: o módulo da
+    diferença entre ela e a reta que liga as duas vizinhas. A primeira e a última nunca são o
+    meio.
+  - Nas pontas: no primeiro trio, se `|E − D| > |M − D|` (esquerda, meio e direita), a candidata
+    passa a ser a da esquerda, isto é, a primeira observação. O mesmo vale para a última, à
+    direita.
+  - O ruído é o RMS dos resíduos. Se o maior resíduo dividido pelo ruído passa de `above`, a
+    candidata desse resíduo sai da série. Repete enquanto passar e houver mais de 2 resíduos.
+- **A restauração.**
+  - Volta para a série a observação que a QAI tirou, que não é nodata e que o filtro não removeu,
+    quando o resíduo dela contra as vizinhas válidas, dividido pelo último ruído calculado, fica
+    abaixo de `below`. A primeira e a última nunca voltam.
+  - Isso **devolve observações que a QAI marcou como nuvem, sombra etc.** Logo, o valor debaixo da
+    máscara tem de chegar ao filtro: não pode virar NaN antes. Isso decide o desenho da 29c.
+- **Quando não roda.** `above = below = 0` desliga o filtro, `nt < 3` também. Se o ruído nunca
+  foi calculado, nada é restaurado.
+- **Aritmética.** `dat` é `short` e `ce` é `int`, então a inclinação
+  `(D − E) / (ce_D − ce_E)` é **divisão inteira**, truncada para zero. O resíduo e a soma dos
+  quadrados são `float`, e as pontas usam o `fabs` de inteiros.
+- **Um defeito.** Com `ce_D == ce_E`, o FORCE usa `|M − (D − E)/2|`. O certo seria `(D + E)/2`.
+- **Decisão sobre o padrão.**
+  - O filtro não tem artigo próprio: a referência é o FORCE, e os limiares 3 e 1 foram escolhidos
+    sobre ele. Por isso o padrão reproduz o FORCE literalmente, com a divisão inteira e o `/2`.
+  - `arithmetic="float"` dá a inclinação em float e a média `(D + E)/2`, para quem quiser o filtro
+    "limpo". A diferença fica documentada.
+- **API.** `zeit.screen_noise(data, valid, *, above=3, below=1, band="BLUE", dates=None,
+  arithmetic="force", chunks=None, n_jobs=-1)`.
+  - `data` é a ARD `(time, band, y, x)` ou uma banda só.
+  - `valid` é a máscara da QAI (`qa_mask(qai, "force")`, `True` = usável).
+  - Devolve a nova máscara booleana `(time, y, x)`. Nos `attrs` ficam as contagens de removidas e
+    restauradas.
+  - Core em `rust/zeit-core/src/tsa/noise.rs`.
+- **Testes** (`tests/test_tsa_noise.py`):
+  - séries feitas à mão: um pico removido, um vale removido, uma observação mascarada e coerente
+    restaurada, as duas pontas, os dois limiares em 0 (identidade), `nt < 3`, o mesmo dia
+    (`ce_D == ce_E`), o 31 de dezembro de ano bissexto no `ce` do FORCE e o nodata nunca
+    restaurado;
+  - um port literal em Python do C como oráculo, em séries aleatórias;
+  - **contra o FORCE:** o `force_tsa.sh` com `ABOVE_NOISE=3 BELOW_NOISE=1`, comparando a TSS. A
+    meta é o mesmo conjunto de observações em 100% dos pixels, e depois a TSI, os folds e o POL
+    iguais ou ±1, como na 23a.
+- **Tempo:** medir contra o estágio de cálculo do FORCE com 1 e 6 threads, como na 23a.
+
+**29b, as flags da QAI configuráveis.** `qa_mask(qai, "force", flags=None)`. `None` mantém a
+lista padrão de hoje (0x31F). Uma lista usa os nomes do `SCREEN_QAI`, na lógica do
+`use_this_pixel` (`quality-hl.c:42-66`):
+
+- NODATA, CLOUD_BUFFER, CLOUD_OPAQUE, CLOUD_CIRRUS, CLOUD_SHADOW, SNOW, WATER;
+- AOD_FILL, AOD_HIGH, AOD_INT;
+- SUBZERO, SATURATION, SUN_LOW;
+- ILLUMIN_NONE, ILLUMIN_POOR, ILLUMIN_LOW, SLOPED, WVP_NONE.
+
+O `load_raster(qa_rule="force")` ganha o mesmo `qa_flags=`. Testes: cada flag num código feito à
+mão, e a lista padrão igual à regra de hoje. Estes `.prm` não precisam disso; entra porque é
+pequeno e porque o executor da 29f tem de aceitar qualquer `SCREEN_QAI`.
+
+**29c, o leitor do cubo ARD do FORCE.** `zeit.load_force_ard(root, *, tiles=None, sensors=None,
+start=None, end=None, doy=None, bands=None, flags=None, above_noise=0, below_noise=0,
+mosaic=True, chunks="auto")`.
+
+- **A grade.** Vem do `datacube-definition.prj` da raiz, que o `cube-cl.c` escreve: projeção WKT,
+  `ORIGIN_GEO_X/Y`, `ORIGIN_MAP_X/Y`, `TILE_SIZE_X/Y`. A grade é lida, não suposta.
+- **Os tiles.** Uma lista (`["X0069_Y0042", ...]`), um caminho de `.til` (a primeira linha é a
+  contagem) ou as faixas `X_TILE_RANGE`/`Y_TILE_RANGE`. Com `mosaic=True`, os tiles vizinhos
+  formam um cubo só na mesma grade, sem reamostrar. Senão, sai um cubo por tile.
+- **Os arquivos.** O FORCE busca `<AAAAMMDD>_LEVEL2_<SENSOR>_BOA.tif` com a `QAI.tif` ao lado
+  (`read-ard-hl.c:363-367`, por substring). As bandas por sensor vêm do `sensors.json` do FORCE:
+  - LND04 a LND09: BLUE GREEN RED NIR SWIR1 SWIR2;
+  - SEN2A/B: BLUE GREEN RED REDEDGE1 REDEDGE2 REDEDGE3 BROADNIR NIR SWIR1 SWIR2.
+
+  Sensores com bandas diferentes no mesmo cubo ficam com as bandas comuns. As tabelas são geradas
+  do fonte e conferidas por checksum, como as da 23c.
+- **As datas.** Duas observações do mesmo dia (sensores diferentes) ficam como duas, como no
+  FORCE. Antes de começar, conferir que `interpolate`, `temporal_metrics` e `polar_metrics`
+  aceitam datas repetidas ("must not decrease" sugere que sim).
+- **A ordem**, que o filtro da 29a impõe: lê a BOA crua → `qa_mask` com as `flags` →
+  `screen_noise` sobre a azul crua → só então NaN onde a máscara final reprova.
+- **O retorno.** Cubo lazy `(time, band, y, x)` em float32, reflectância × 10000. O sensor fica
+  como coordenada do `time`. Nos `attrs` ficam a grade, os tiles e as contagens do filtro.
+- **Testes:**
+  - o cubo sintético do `force_tsa_cube.py` (Sentinel-2A e `--sensor LND08`);
+  - o `.til`, as faixas de tile e o mosaico de 2 × 2 tiles igual aos tiles lidos um a um;
+  - o filtro dentro do leitor igual a `screen_noise` chamado à mão;
+  - SEN2A + SEN2B no mesmo dia.
+
+**29d, o PCT.** `zeit.polar_coordinates(tsi, *, dates=None, band=None, chunks=None,
+n_jobs=-1)`. Devolve `(component=["x", "y"], time, y, x)`, os produtos PCX e PCY do FORCE.
+
+- A conta (`polar-hl.c:395-420`):
+  - os buracos da TSI se preenchem pela reta entre os vizinhos válidos (constante nas pontas);
+  - os negativos viram 0;
+  - `r = doy/365 · 2π`, com o doy da data da TSI;
+  - `x = v·cos r`, `y = v·sin r` (`polar_coords`, linhas 67-79).
+- O `polar.rs` já calcula isso por dentro: é expor, não refazer.
+- O FORCE escreve `(short)`. No Zeit sai em float, e o truncamento fica para a 29e.
+- Testes: contra o PCX/PCY do FORCE no cubo sintético (`OUTPUT_PCT=TRUE`), igual ou ±1.
+
+**29e, a saída no formato do FORCE.** `zeit.save_force_tsa(product, root, *, tile, index,
+sensors, date_range, doy_range, name)`.
+
+- Escreve `<root>/X####_Y####/<AAAAMMDD>-<AAAAMMDD>_<DDD>-<DDD>_HL_TSA_<ALVO>_<ÍNDICE>_<PRODUTO>.tif`
+  (`tsa-hl.c:866-870`).
+- `<ALVO>` é o nome que o FORCE dá ao conjunto de sensores (`sen.target`, `sensor-hl.c`; conferir
+  o nome para SEN2A+SEN2B e para Landsat).
+- Os produtos: TSS, TSI, FBY/FBQ/FBM/FBW/FBD, `<MÉTRICA>-POL`, `<MÉTRICA>-TRO`, `<MÉTRICA>-CAO`,
+  PCX, PCY e os demais que a 23a já calcula.
+- Int16 truncado como o FORCE (`(short)`), nodata -9999, e as descrições das bandas (datas, anos,
+  métricas) como as dele.
+- Serve a quem tem scripts que leem a saída do FORCE pelo nome. O padrão do Zeit continua o
+  `save_raster` em float.
+- Teste: ler um produto do FORCE e o do Zeit pelo mesmo nome e comparar os valores e as
+  descrições das bandas.
+
+**29f, o executor do `.prm` de TSA.** `zeit.force_tsa(prm, *, n_jobs=8)` e `zeit force-tsa
+arquivo.prm` no CLI. Dá para rodar os cinco arquivos como estão. A cola é difícil, como na 25:
+
+- um tile de 30 km a 10 m são 3000 × 3000 pixels × centenas de datas × 10 bandas;
+- são dezenas de produtos;
+- os lotes levam horas, então a retomada tem de existir.
+
+O desenho:
+
+- **A leitura.** Lê o bloco `++PARAM_TSA_START++ ... ++PARAM_TSA_END++`.
+- **O que recusa.** Todo parâmetro com valor fora do padrão e sem suporte é **recusado antes de
+  começar**, com a lista do que falta. Exemplos: `FILE_PYTHON`, `REDUCE_PSF`, `USE_L2_IMPROPHE`,
+  `OUTPUT_NRT` e o SMA com `FILE_ENDMEM`. `NTHREAD_*` vira `n_jobs`. Nenhum parâmetro é ignorado em
+  silêncio.
+- **As chaves antigas.** Estes `.prm` são de uma versão anterior à 3.11. Catorze chaves deles não
+  existem no `param-hl.c` da 3.11.00:
+  - `BLOCK_SIZE`;
+  - `LSP` e os `LSP_*`;
+  - `STANDARDIZE_LSP`;
+  - `OUTPUT_LSP`, `OUTPUT_SPL`, `OUTPUT_TRP`, `OUTPUT_CAP`.
+
+  Foram conferidas uma a uma contra o fonte em 2026-12-17. O executor as aceita só desligadas
+  (`OUTPUT_* = FALSE`), com um aviso que diz que são de uma versão antiga e não têm efeito. Uma
+  delas ligada é recusada: o LSP do SPLITS não está na 3.11 nem no Zeit.
+- **O que aceita.**
+  - `DIR_LOWER`, `DIR_HIGHER`, `FILE_TILE`, `X/Y_TILE_RANGE`, `SENSORS`, `SPECTRAL_ADJUST`
+    (`spectral_adjust`), `SCREEN_QAI`, `ABOVE/BELOW_NOISE`, `DATE_RANGE`, `DOY_RANGE` e `INDEX`
+    (índices, TC, banda);
+  - `STANDARDIZE_*`, `OUTPUT_TSS`, `INTERPOLATE` e os parâmetros dele, `INT_DAY`, `OUTPUT_TSI`,
+    `OUTPUT_STM`/`STM`, `FOLD_TYPE` e `OUTPUT_FB*`;
+  - `OUTPUT_TR*`/`OUTPUT_CA*`, os `POL_*`, `OUTPUT_PCT`/`POL`/`TRO`/`CAO`, `TREND_*` e
+    `CHANGE_PENALTY`.
+- **A execução.** Por tile e por bloco, como no FORCE: leitor (29c) → índice → TSS → interpolação
+  → TSI → folds/STM → POL/PCT → tendência/CAT → escritor (29e). Um marcador por tile, como no
+  `run_tiles` e no `level2_series`, e um tile que falha não para o lote.
+- **Testes:**
+  - o executor igual às chamadas uma a uma num tile sintético;
+  - cada parâmetro sem suporte recusado com o nome;
+  - a retomada depois de uma falha no meio.
+
+**29g, o aceite da parte A.**
+
+- **O ambiente.** O env `force-ref` não está mais no WSL: `~/force-ref-work` não existe, conferido
+  em 2026-12-17. Refazer pela receita da 23 (conda, OpenCV 4 e GDAL 3.9 presos) e lembrar das duas
+  armadilhas de lá (`OMP_NUM_THREADS` e o shim de tempo).
+- **Os cinco `.prm`.** Com os caminhos trocados e um tile, rodam no `force-higher-level` sobre o
+  cubo sintético do `force_tsa_cube.py` (Sentinel-2A e LND08). As mesmas `.prm` rodam no
+  `zeit.force_tsa`.
+- **A comparação, produto a produto:**
+  - TSS com o mesmo conjunto de observações;
+  - TSI, folds, POL, PCT, TRO e CAO iguais ou ±1 no int16;
+  - as diferenças de propósito da 23a explicadas pixel a pixel.
+- **Conferir** que `linear_trend` e `cat` leem o `(metric, year, y, x)` do `polar_metrics` com
+  `dim="year"`.
+- **Se der**, um tile real do Sentinel-2: ARD feita pelo `force-level2` em algumas cenas, para não
+  depender só do sintético.
+- **No site**, uma seção "De um `.prm` do FORCE ao Zeit" no tutorial `force_tsa.md`: cada
+  parâmetro com a função e o argumento que o fazem, e a linha na página de validação.
+
+### Parte B: o Level 2 (só se o ARD também sair do Zeit)
+
+**29h, a grade de datacube e o recorte em tiles.** `zeit.datacube_grid(definition)` lê ou monta a
+definição (WKT, origem geográfica, tamanho do tile; o que o `force-cube-init` faz).
+
+- `zeit.to_force_cube(scene, root, *, grid, resampling="cubic", max_cloud_tile=None)` reprojeta a
+  cena (`DO_REPROJ`, `RESAMPLING = CC`, pelo `like=`), corta nos tiles que ela toca (`DO_TILE`) e
+  grava `X####_Y####/<data>_LEVEL2_<SENSOR>_BOA.tif` e a `QAI.tif`.
+- Também entram:
+  - o `MAX_CLOUD_COVER_TILE`: tile com mais nuvem que o limite não é gravado;
+  - o merge de duas cenas do mesmo sensor e dia no mesmo tile, como o FORCE faz;
+  - o quicklook (`OUTPUT_OVV`), se for barato.
+- Uma definição em WKT qualquer, como a alemã em EPSG:3035, não depende de nada de terceiros.
+  **GLANCE7 e Equi7 ficam para depois de conferir a licença** (o motivo está na 23). Quem quiser
+  GLANCE7 escreve a definição à mão.
+- O `level2_series` ganha `cube=` (uma grade) como alternativa ao `like=`.
+- Testes:
+  - a definição igual à do `force-cube-init` para os mesmos parâmetros;
+  - os tiles de uma cena iguais aos do `force-l2ps` com `DO_TILE` (posição, nomes e valores, com o
+    mesmo resampling);
+  - o merge do mesmo dia.
+
+**29i, os parâmetros de máscara do `level2`.** Hoje o buffer de nuvem fica fixo em 300 m (o valor
+destes `.prm`) e o Fmask do Zeit usa os parâmetros do S2.
+
+- Expor `cloud_buffer`, `shadow_buffer` e `snow_buffer` em metros (`CLOUD_BUFFER`,
+  `SHADOW_BUFFER`, `SNOW_BUFFER`; aqui 300, 90 e 30) e `cirrus_buffer`.
+- Ver no `cloud-ll.c` o que `CLOUD_THRESHOLD = 0.225` e `SHADOW_THRESHOLD = 0.02` controlam, e se
+  o Fmask 4.7 do Zeit tem o parâmetro equivalente. Se não tiver, documentar a diferença em vez de
+  inventar.
+- O `MAX_CLOUD_COVER_FRAME` já é o `max_cloud` do `find_l1c`.
+- Testes: cada buffer em máscaras feitas à mão e o padrão sem mudança nenhuma.
+
+**29j, o Level 2 do Landsat (L1 → BOA).** O item "Landsat" da 23g e do "Depois" da 25. É a etapa
+grande. O que já existe ajuda: o `l2.rs` já tem os ramos do Landsat no vapor d'água (da LUT ou de
+uma constante). O que falta:
+
+- o leitor do L1 do Collection 2: `MTL.txt`, a conversão de DN para TOA e para temperatura de
+  brilho, e o `TIER`. Com 1, só L1TP/T1; com 2, também T2; com 3, também RT;
+- os ângulos: o sol pelo `solpos.rs`, a visada como o FORCE a faz no Landsat. As bandas
+  SZA/VZA do C2 são uma opção a comparar;
+- o ramo Landsat do Fmask 4.7, que a porta atual deixou de fora: a temperatura, as
+  probabilidades de temperatura, o teste de nuvem fria e os parâmetros dos sensores
+  L4-L9 (`FmaskParameters.m`);
+- o `IMPULSE_NOISE`, que só vale para o TM e o ETM+ de 8 bits;
+- o vapor d'água: conferir no fonte o que o FORCE faz com `DIR_WVPLUT = NULL` e
+  `WATER_VAPOR = NULL` no Landsat, que é o caso destes `.prm`;
+- o BRDF pelo `nbar` (23c) e o resto da correção pelo core que já existe.
+
+O acesso é o obstáculo de sempre: o L1 do Landsat C2 pede login no USGS, e o Planetary Computer só
+tem o MSS. O `find_l1c`/`download_l1c` do Landsat depende disso; decidir a fonte antes de começar.
+
+O aceite é contra o `force-l2ps` nas mesmas cenas (L8 e L9; L5 e L7 depois), produto a produto, e
+contra o L2 do USGS como referência independente, como na 23g.
+
+### Ordem e tamanho
+
+- **Parte A**, nesta ordem:
+  - 29a e 29b, independentes entre si; a 29a é a que muda os números;
+  - 29c, que depende das duas;
+  - 29d, que é independente;
+  - 29e, depois 29f, depois 29g.
+
+  Com a 29a, a 29c e o PCT, os cinco `.prm` já rodam como chamadas do Zeit. A 29e e a 29f são
+  comodidade e escala.
+- **Parte B** só se pedida: a 29h e a 29i são médias. A 29j é a maior da fase: o leitor, o ramo
+  do Fmask e o aceite. Ela depende da fonte de L1.
+
+### Riscos
+
+- **O filtro na banda azul do int16.** Um cubo float já escalado, ou um cubo vindo do
+  `level2_series` (float × 10000), tem de passar pela mesma truncagem para reproduzir o FORCE.
+  O leitor entrega o valor como o FORCE o lê.
+- **Datas repetidas** (SEN2A e SEN2B no mesmo dia) nas funções do TSA: conferir antes de começar
+  a 29c.
+- **Memória do executor** num tile de 30 km a 10 m: tem de ir por blocos desde o início, não como
+  otimização depois.
+- **A licença das grades GLANCE e Equi7**, que segura o `PROJECTION = GLANCE7` do `l2ps`.
+- **A versão do FORCE.** Os resultados que o projeto já tem saíram de um FORCE anterior à 3.11 (ver
+  as chaves antigas na 29f). A igualdade da 29g é contra a 3.11.00. Se for preciso bater com os
+  produtos antigos, primeiro descobrir a versão usada e o que mudou desde então na RBF, no filtro
+  de ruído e no POL.
+
 ## Para depois
 
 - Fase 19: `zeit.ai.predict` com fp16 na GPU (2,4× no Siamese, medido) vale para todos os
