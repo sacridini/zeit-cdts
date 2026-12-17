@@ -4490,6 +4490,153 @@ contra o L2 do USGS como referência independente, como na 23g.
   produtos antigos, primeiro descobrir a versão usada e o que mudou desde então na RBF, no filtro
   de ruído e no POL.
 
+## Fase 30: Sentinel-2 e HLS no download do GEE, com o Cloud Score+ e a máscara alinhada (pedido de 2026-12-17)
+
+O `zeit.gee` baixa compostos anuais (medoide), a série densa (para o CCDC) e as STM calculadas
+no servidor, mas **só do Landsat**. A pergunta foi se dá para ter o mesmo com o Sentinel-2.
+
+O GEE traz duas vantagens sobre o caminho do STAC:
+
+- as STM são reduzidas no servidor, e só o resultado é baixado;
+- há o **Cloud Score+**, uma máscara de nuvem para o Sentinel-2 bem melhor que o SCL do Sen2Cor,
+  que não existe no Planetary Computer nem no Earth Search.
+
+Nada é implementado agora: a fase fica registrada.
+
+### Onde o Landsat está fixo hoje
+
+- `harmonization.get_harmonized_collection`: L5, L7, L8 e L9 C2 T1 L2, com as bandas do TM e do
+  ETM+ renomeadas para `SR_B2…SR_B7`.
+- `harmonization.apply_cloud_mask`: o `QA_PIXEL`, **só os bits 3 (nuvem) e 4 (sombra)**.
+- `main._compute_indices`: o `_GEE_BANDS` fixo em `SR_B*` e a escala do C2 (`× 2,75e-5 − 0,2`).
+- `main.download_gee_timeseries` e `download_gee_timeseries_drive`: a coleção acima e os nomes
+  `landsat_medoid_<ano>.tif`, `landsat_stm_<ano>.tif` e `landsat_dense_stack.tif`.
+- `roi.resolve_roi`: aceita um tile WRS-2 (`'217/076'`), com a pegada tirada de uma cena C2.
+
+O medoide (`composites.create_annual_medoid`), as STM (`compute_stm`) e o download em blocos ou
+pelo Drive (`downloader`) não dependem do sensor.
+
+### 30a, a máscara do Landsat igual nos dois caminhos
+
+- **O problema.** No GEE o Landsat é mascarado só pelos bits 3 e 4 do `QA_PIXEL`. Os construtores
+  do STAC (`zeit/cube.py:122`) tiram também o fill (0), a nuvem dilatada (1) e o cirro (2). A
+  mesma área e o mesmo período dão séries diferentes nos dois caminhos.
+  - A nuvem dilatada é o buffer do próprio USGS, e é ela que segura as bordas de nuvem.
+  - O cirro só existe no L8 e no L9.
+- **Proposta.** O `apply_cloud_mask` do GEE passa a usar os mesmos bits do STAC. Isso entra junto
+  com o `mask=` da 28a, que já previa valer também para o GEE.
+  - Como muda o resultado de quem já usa, sai com nota na documentação e na versão.
+  - `mask="legacy"` reproduz os bits 3 e 4 de hoje, por uma versão, para quem precisar comparar.
+- **Testes.** O `FakeEE` de `tests/test_gee_harmonization.py` registra o `bitwiseAnd` com a
+  máscara 0x1F (bits 0 a 4) e a igualdade com a regra `landsat_c2` do `qa_mask`, em códigos
+  feitos à mão.
+
+### 30b, o Sentinel-2 (`sensor="sentinel2"`)
+
+- **A API.** `sensor="landsat" | "sentinel2" | "hls"` em `download_gee_timeseries` e
+  `download_gee_timeseries_drive`. O padrão `"landsat"` não muda nada para quem já usa.
+- **A coleção.** `COPERNICUS/S2_SR_HARMONIZED` (L2A). A versão "harmonized" do GEE já tira o
+  deslocamento de +1000 do baseline 04.00 (de 2022), então a escala é `× 1e-4` em toda a série.
+  Conferir no catálogo antes de escrever.
+- **As bandas por papel.**
+  - blue B2, green B3, red B4, swir1 B11, swir2 B12;
+  - nir: **B8A por padrão**, o NIR do FORCE e o que o Tasseled Cap de Crist pede no Sentinel-2
+    (como no `compute_indices(band_map={"nir": "nir08"})`). `nir="B8"` dá o NIR largo a 10 m,
+    para quem quiser a resolução.
+  - `_compute_indices` passa a ler um mapa de bandas e uma escala por sensor
+    (`_GEE_BANDS[sensor]`, `_GEE_SCALE[sensor]`) em vez dos fixos.
+  - Os índices e as bandas aceitos são os mesmos do Landsat (NDVI, EVI, SAVI, kNDVI, NBR, NDMI,
+    NDWI, MNDWI, TC). O NDFI fica recusado no Sentinel-2: os endmembers de Souza (2005) são do
+    Landsat.
+- **As bandas cruas.** Sem `indices`, saem as seis bandas pelos nomes do sensor. A saída usa os
+  nomes de papel (`blue`…`swir2`) nos dois sensores, para que o mesmo código leia as duas.
+- **Os duplicados.** A coleção do Sentinel-2 no GEE tem a mesma tomada em mais de um granule
+  (sobreposição de tiles MGRS) e às vezes em mais de um baseline. Para o `dense`, juntar por data
+  (mosaico do mesmo dia e órbita) antes do `toBands()`, para que uma tomada seja uma banda só. O
+  medoide e as STM, a princípio, não precisam: o duplicado conta duas vezes na mediana e nos
+  percentis, mas é uma tomada repetida, então pesa pouco. Medir numa área de sobreposição de
+  tiles e decidir pelo número. Documentar o que ficar.
+- **A área.** `resolve_roi` aceita um tile MGRS (`'33UUU'`), com a pegada tirada de uma cena
+  `S2_SR_HARMONIZED` filtrada por `MGRS_TILE`, como o WRS-2 faz hoje com uma cena C2. O WRS-2
+  continua só para o Landsat, e o MGRS para o Sentinel-2 e o HLS S30. Um código de um sensor
+  passado ao outro é um erro claro, não uma busca vazia.
+- **A resolução.** `scale=` explícito, com padrão de 10 m no Sentinel-2 e 30 m no Landsat e no
+  HLS. O `downloader` já divide o pedido em blocos e cai para o Drive quando precisa. A 10 m, uma
+  área do tamanho de uma cidade vai pelo Drive: avisar com a estimativa do tamanho antes.
+- **Os arquivos.** `<sensor>_medoid_<ano>.tif`, `<sensor>_stm_<ano>.tif`,
+  `<sensor>_dense_stack.tif` e `<sensor>_dates.csv`. No Landsat ficam os nomes de hoje
+  (`landsat_*`, `ccdc_dates.csv`), para não quebrar scripts.
+
+### 30c, as máscaras do Sentinel-2: Cloud Score+ e SCL (`cloud=`)
+
+- **`cloud="cs_plus"` (padrão no Sentinel-2).** `GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED`, ligado
+  a cada cena pelo `system:index` (`linkCollection`).
+  - Ele dá duas bandas de 0 a 1, "quanto o pixel está limpo": `cs` (pela própria cena) e
+    `cs_cdf` (pela distribuição temporal do pixel).
+  - `cs_band="cs_cdf"` por padrão, e `cs_threshold=0.60`, o valor que o guia do GEE sugere.
+    Conferir os dois no catálogo e no artigo (Pasquarella et al. 2023, CVPR Workshops) antes de
+    fixar.
+  - Com o Cloud Score+, a nuvem e a sombra saem juntas numa nota só: não há classes separadas.
+- **`cloud="scl"`.** As mesmas classes dos construtores do STAC (`SCL_CLEAR = [4, 5, 6, 7, 11]`),
+  para comparar com o Planetary Computer pixel a pixel.
+- **`cloud="both"`.** Pixel limpo pelos dois. Útil porque o SCL marca a neve (11), a água (6) e a
+  saturação (1), que o Cloud Score+ não separa.
+- **O `QA60` fica de fora.** As bandas de nuvem do L1C ficaram vazias em parte de 2022-2024 no
+  GEE. Conferir no catálogo e citar.
+- **O que vem das outras fases.**
+  - O `mask=` da 28a (neve, água) se aplica ao SCL e ao Fmask do HLS. Com o Cloud Score+ sozinho,
+    `"snow"` e `"water"` pedem o SCL junto: o `cloud="cs_plus"` com `mask` que inclua neve vira
+    `"both"`, com um aviso.
+  - O `buffer=` da 28c vira um `focal_max` sobre a máscara de cada classe, no servidor. Com o
+    Cloud Score+, sobre o "não limpo" inteiro. Em metros, pela escala de saída.
+- **Testes.**
+  - Pelo `FakeEE`: o `linkCollection` com o `system:index`, a banda e o limiar certos; as classes
+    do SCL; o `"both"`; o buffer como `focal_max` com o raio em pixels.
+  - Uma comparação real, fora do CI (precisa de conta), numa área pequena: a fração de pixels
+    mascarados por `cs_plus`, `scl` e `both`, e a STM de um ano com cada uma, ao lado da mesma
+    STM do Planetary Computer com o SCL. É o número que diz quanto o Cloud Score+ vale.
+
+### 30d, o HLS (`sensor="hls"`)
+
+- **As coleções.** `NASA/HLS/HLSL30/v002` e `NASA/HLS/HLSS30/v002` (conferir os IDs e os nomes das
+  bandas no catálogo do GEE). Juntas, uma série só a 30 m, com o ajuste de banda e o BRDF do HLS
+  já aplicados. É o mais próximo do que o FORCE faz ao misturar os sensores.
+- **As bandas por papel:**
+  - L30: B2, B3, B4, B5 (nir), B6, B7;
+  - S30: B2, B3, B4, B8A (nir), B11, B12.
+
+  A escala é `× 1e-4` nas duas. Conferir se o GEE já aplica o scale.
+- **A máscara.** O `Fmask` do HLS com os bits que os construtores do STAC já usam
+  (`hls_fmask`: cirro 0, nuvem 1, adjacente 2, sombra 3, neve 4, água 5), e o `mask=` e o
+  `buffer=` da 28 por cima.
+- **O sensor de cada data** fica numa propriedade (`"L30"` ou `"S30"`) e no CSV das datas, para
+  quem quiser separar depois.
+- **Testes:** os mapas de bandas, a união das duas coleções ordenada no tempo e a máscara pelo
+  `FakeEE`.
+
+### O que não entra
+
+- **Landsat e Sentinel-2 nativos misturados** (`sensor=["landsat", "sentinel2"]`). Sem o ajuste de
+  banda, a série mistura reflectâncias diferentes. Quem quer os dois usa o HLS. Se aparecer
+  demanda, o `bandpass_adjust` do Zeit levado ao GEE é outra fase.
+- **O Cloud Score+ nos construtores do STAC.** Não está no Planetary Computer nem no Earth Search.
+
+### Ordem
+
+1. 30a, pequena, é uma correção. Pode ir junto com a 28a.
+2. 30b e 30c, juntas: o Sentinel-2 sem uma máscara boa não serve.
+3. 30d, que reusa o mapa de bandas por sensor da 30b.
+4. A 28c (buffer) e a 28d (filtro de ruído) entram no GEE quando forem feitas no STAC. O filtro de
+   ruído no servidor é outra conversa: ele é iterativo por pixel, o que no GEE é caro. Se for
+   preciso, o caminho é baixar a série densa e filtrar localmente.
+
+### Documentação
+
+- O tutorial `gee-downloads.md` ganha uma seção por sensor, com a escolha da máscara e o aviso de
+  tamanho a 10 m.
+- O `docs/api` ganha `sensor=`, `cloud=`, `cs_band=`, `cs_threshold=` e `nir=`.
+- A mudança da máscara do Landsat (30a) é dita na página da versão.
+
 ## Para depois
 
 - Fase 19: `zeit.ai.predict` com fp16 na GPU (2,4× no Siamese, medido) vale para todos os
