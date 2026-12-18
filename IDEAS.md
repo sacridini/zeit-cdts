@@ -4494,6 +4494,50 @@ sensors, date_range, doy_range, name)`.
 - Teste: ler um produto do FORCE e o do Zeit pelo mesmo nome e comparar os valores e as
   descrições das bandas.
 
+**29e: o que foi feito (2026-12-18, sem release)**
+
+- `zeit.save_force_tsa(product, root, *, name, index, sensors, target, date_range, doy_range,
+  grid, tiles, metric, series, ...)` em `zeit/_force_tsa_io.py`.
+  - Escreve TSS, TSI, STM, os folds FB*, TR*, CA*, POL, TRO, CAO, PCX e PCY nos tiles da grade.
+  - Usa o nome do `tsa-hl.c:866-870`.
+  - O alvo vem do `TARGET_SENSOR`, que o FORCE não deduz: SEN2L, LNDLG e MODIS por padrão, e senão
+    `target=`.
+- **O formato do GeoTIFF:** int16 com nodata -9999, ZSTD com PREDICTOR=2, BIGTIFF e blocos de 256.
+- **O `(short)` do FORCE:**
+  - trunca para zero e dá a volta nos 16 bits, sem saturar; o Zeit avisa quantos valores deram a
+    volta;
+  - SKW e KRT vão × 1000 e são limitados a ±30000;
+  - o RNG e o IQR saem dos valores já truncados;
+  - o RSQ vai × 10000;
+  - o `(short)NaN` vira 0 onde o pixel tem os outros valores.
+- **Descrições e metadados de banda** (domínio `FORCE`) são iguais aos do FORCE.
+- **Contra o `force-higher-level`** (a configuração `noise_writer`, com os 137 arquivos de cada
+  sensor e a parte `writer` do `force_tsa.py`), abrindo cada arquivo pelo mesmo nome:
+  - a estrutura, as descrições e os metadados de banda são iguais em 25 de 25 grupos;
+  - os valores ficam iguais ou ±1;
+  - há duas exceções, explicadas e contadas à parte:
+    - o CAO das 9 métricas de data, que o `in_ce` do FORCE reescala;
+    - o LOSS, onde um offset que difere em 1 muda a divisão.
+- **Achado: o `zeit.interpolate` público anda em dias reais, e o FORCE no calendário de 365 dias.**
+  - No FORCE, o 29 de fevereiro e o 1º de março são o mesmo dia. Depois de um 29 de fevereiro, as
+    datas e os valores da TSI do Zeit se afastam dos do FORCE: só 50 de 114 datas coincidem no
+    cubo de 2018 a 2022.
+  - As comparações da 23a e as daqui usaram o núcleo com o `ce` do FORCE, e por isso não viram
+    isso.
+  - O `polar_metrics` também exige um passo regular em dias reais.
+  - Isso é a 29e½, abaixo.
+
+**29e½, o calendário do FORCE na interpolação e nas métricas polares.**
+- **API:** `interpolate(..., calendar="standard" | "force")` e o mesmo em `polar_metrics` e
+  `polar_coordinates`.
+  - Com `"force"`, os passos são contados no `ce` do FORCE (`ano*365 + doy`, sem 29 de fevereiro).
+  - Os rótulos de data são os que o FORCE escreve.
+  - O padrão `"standard"` não muda nada.
+- **Aceite:** a TSI pública com `calendar="force"` igual (ou ±1, o arredondamento do RBF) à do
+  FORCE em todas as 114 datas. O POL sai sobre essa TSI. A parte `writer` passa a usar a função
+  pública no lugar do núcleo.
+- O executor da 29f usa `calendar="force"`.
+
 **29f, o executor do `.prm` de TSA.** `zeit.force_tsa(prm, *, n_jobs=8)` e `zeit force-tsa
 arquivo.prm` no CLI. Dá para rodar os cinco arquivos como estão. A cola é difícil, como na 25:
 

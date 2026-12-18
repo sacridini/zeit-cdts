@@ -634,6 +634,65 @@ tsi = zeit.interpolate(ndvi, "rbf", step=16)
 one = zeit.load_force_ard("level2", tiles=((69, 70), (42, 42)), sensors=["LND08"], doy=(100, 250), mosaic=False)
 ```
 
+### `save_force_tsa` { .api }
+
+<!-- sig: zeit.save_force_tsa -->
+```python
+zeit.save_force_tsa(
+    product, root, *, name=None, index=None, sensors=None, target=None,
+    date_range=None, doy_range=None, grid=None, tiles=None,
+    metric=None, series=None, overwrite=False, subfolders=False,
+)
+```
+
+Writes a product of Zeit's time series analysis as FORCE's higher-level TSA writes it, so that what reads FORCE's output (`force-mosaic`, `force-pyramid`, QGIS projects, R and Python scripts) reads Zeit's. Exported as `zeit.save_force_tsa`; returns the list of files written. The cube is cut on the tiles of the datacube grid and each tile is `<root>/X0069_Y0042/<AAAAMMDD>-<AAAAMMDD>_<DDD>-<DDD>_HL_TSA_<TARGET>_<INDEX>_<PRODUCT>.tif` (`tsa-hl.c`: the date range, the day-of-year range, the target sensor, the index and the product). Each file is what FORCE's is: 16-bit integers truncated toward zero as C's `(short)` (not rounded), no data -9999, a band description per band, FORCE's band metadata (`Domain`, `Wavelength`, `Wavelength_unit`, `Scale`, `Sensor`, `Date`, in the `FORCE` domain), and the GeoTIFF options (ZSTD, horizontal predictor, 256 x 256 tiles, band interleave, BigTIFF). `datacube-definition.prj` is written in `root` when it is not there (FORCE copies it from the ARD datacube).
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `product` | `DataArray`, `Dataset` or `dict` | required | What Zeit computed. A `{polar metric: result}` dict is for `TRO` and `CAO`. |
+| `root` | `str` or `Path` | required | The output folder (`DIR_HIGHER`). |
+| `name` | `str` | `None` | The FORCE product (table below). `None` is read from the product's `attrs["algorithm"]` for [`temporal_metrics`](time-series.md#temporal_metrics), [`polar_metrics`](time-series.md#polar_metrics), [`polar_coordinates`](time-series.md#polar_coordinates) and [`interpolate`](preprocessing.md#interpolate). |
+| `index` | `str` | `None` | `INDEX`, as the file name has it (`NDVI`, `TC-GREEN`...). Required. |
+| `sensors` | `list[str]` | `None` | The sensors the cube was made of; `None` takes `attrs["sensors"]` of a `load_force_ard` cube. They decide `<TARGET>` and, for TSS and NRT, the `Sensor` of each observation. |
+| `target` | `str` | `None` | `TARGET_SENSOR`, to set it. By default one sensor is its own target; several Sentinel-2 give `SEN2L`; several Landsat `LNDLG`; several MODIS `MODIS`; Landsat with Sentinel-2 `LNDLG`; anything else is an error. |
+| `date_range` | `(start, end)` | `None` | `DATE_RANGE` of the name. By default the first and last date of the data, else required. |
+| `doy_range` | `(first, last)` | `(1, 365)` | `DOY_RANGE` of the name. |
+| `grid` | cube, dict, folder or `.prj` | `None` | The datacube grid: a `load_force_ard` cube (its `attrs`), the dict of the definition, the ARD folder or its `datacube-definition.prj`. By default the product's own `attrs`. Most Zeit functions drop `attrs`, so pass the cube you loaded. |
+| `tiles` | `list[str]` | `None` | Only these tiles (`"X0069_Y0042"`). |
+| `metric` | `str` | `None` | For a fold of several statistics, the one to write. |
+| `series` | `DataArray` | `None` | For the trend of the nine polar date metrics (`DEM`, `DLM`, `DPS`, `DSS`, `DMS`, `DES`, `DEV`, `DAV`, `DLV`), the metric itself: FORCE takes the trend of continuous days and the writer needs the series. |
+| `overwrite` | `bool` | `False` | Existing files raise `FileExistsError`. |
+| `subfolders` | `bool` | `False` | `OUTPUT_SUBFOLDERS`: a folder per product in each tile. |
+
+</div>
+
+| Zeit | `name` | Bands |
+| :--- | :--- | :--- |
+| TSS: the observations of the index, one sensor each (`sensor` coordinate) | `TSS`, `NRT` | `YYYYMMDD_SENSOR` |
+| `interpolate` | `TSI` | `YYYYMMDD` |
+| `temporal_metrics` | `STM` | `MIN Q01 ... Q99 MAX AVG STD RNG IQR SKW KRT NUM` |
+| `temporal_metrics(by=...)` | `FBY`, `FBQ`, `FBM`, `FBW`, `FBD` | `YEAR-2018`, `QUARTER-1`, `MONTH-01`, `WEEK-01`, `DOY-001` |
+| `linear_trend` of a fold | `TRY`, `TRQ`, `TRM`, `TRW`, `TRD` | `MEAN OFFSET SLOPE PCT_GAIN ABS_GAIN RSQ SIG RMSE MAE MAXRES NUM LENGTH` |
+| `cat` of a fold | `CAY`, `CAQ`, `CAM`, `CAW`, `CAD` | `CHANGE LOSS YEAR-OF-CHANGE` and the total, before and after trends |
+| `polar_metrics` | `POL` (a file per metric: `VPS-POL`) | `YEAR-2018`... |
+| `linear_trend`, `cat` of a polar metric | `VPS-TRO`, `VPS-CAO`, or `TRO` and `CAO` with a dict | as TR* and CA* |
+| `polar_coordinates` | `PCX`, `PCY` | `YYYYMMDD` |
+
+The conversions are FORCE's: R-squared times 10000, skewness and kurtosis times 1000 and clamped to 30000, the range and the IQR of the STM as differences of the truncated values, the change's loss from the truncated change and offset, the polar dates in continuous days from 1 January of the first year, and `(short)` of an undefined value (a 0/0) is 0 where the pixel has the rest. A value outside the 16 bits wraps as in C, with one warning that counts them. A pixel with no value is no data (0 in the PCX and PCY, as FORCE writes it). Compute the TSS and the TSI from `index * 10000` to have FORCE's scale.
+
+```python
+cube = zeit.load_force_ard("level2", tiles="tiles.til", sensors=["SEN2A", "SEN2B"], bands=["RED", "NIR"],
+                           above_noise=3, below_noise=1)
+ndvi = zeit.compute_indices(cube / 10000, ["NDVI"]).sel(band="NDVI") * 10000
+fby = zeit.temporal_metrics(tsi, ["mean"], by="year")
+zeit.save_force_tsa(ndvi, "higher", name="TSS", index="NDVI", grid=cube)                     # SEN2L, one file per tile
+zeit.save_force_tsa(fby, "higher", index="NDVI", grid=cube, metric="mean", date_range=("2018-01-01", "2022-12-31"))
+```
+
+Where it differs: the `Sys_*` and `FORCE_version` dataset metadata (FORCE's machine and version) are not written; `Zeit_version` and `Zeit_function` are. `zeit.interpolate` steps in real days and FORCE in its 365-day calendar, so after a 29 February its dates and values are not FORCE's (the [tutorial](../tutorials/force_tsa.md#writing-forces-file-names) has the numbers). The trend of the nine polar dates (`TRO`) needs `series=` to be converted to continuous days as FORCE does; their change (`CAO`) is not converted, so 13 of its bands differ from FORCE's by design (give it the series in continuous days to match).
+
 ### `save_raster` { .api }
 
 <!-- sig: zeit.io.save_raster -->

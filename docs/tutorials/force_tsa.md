@@ -171,6 +171,40 @@ The result is equal, value for value, to calling `qa_mask`, `screen_noise` and `
 | `INDEX` (the bands it needs) | `bands=` and the band the filter reads |
 | `SCREEN_QAI`, `ABOVE_NOISE`, `BELOW_NOISE` | `flags=`, `above_noise=`, `below_noise=` |
 
+## Writing FORCE's file names
+
+[`save_force_tsa`](../api/data.md#save_force_tsa) writes what Zeit computed as FORCE's higher-level TSA does: one folder per tile of the datacube, `<DATE1>-<DATE2>_<DOY1>-<DOY2>_HL_TSA_<TARGET>_<INDEX>_<PRODUCT>.tif`, int16 truncated as C's `(short)` with no data -9999, FORCE's band descriptions and metadata and its ZSTD tiles, and `datacube-definition.prj` in the root. The scripts and tools that read FORCE's output read these.
+
+```python
+cube = zeit.load_force_ard("level2", tiles="tiles.til", sensors=["SEN2A", "SEN2B"], bands=["RED", "NIR"],
+                           above_noise=3, below_noise=1)
+ndvi = zeit.compute_indices(cube / 10000, ["NDVI"]).sel(band="NDVI") * 10000     # FORCE's scale
+tsi = zeit.interpolate(ndvi, "rbf", step=16)
+fby = zeit.temporal_metrics(tsi, ["mean"], by="year")
+
+for product, name in ((ndvi, "TSS"), (tsi, "TSI")):
+    zeit.save_force_tsa(product, "higher", name=name, index="NDVI", grid=cube, date_range=("2018-01-01", "2022-12-31"))
+zeit.save_force_tsa(fby, "higher", index="NDVI", grid=cube, metric="mean", date_range=("2018-01-01", "2022-12-31"))
+zeit.save_force_tsa(zeit.linear_trend(fby.sel(metric="mean")), "higher", name="TRY", index="NDVI", grid=cube,
+                    date_range=("2018-01-01", "2022-12-31"))
+```
+
+`grid=cube` carries the datacube grid and the sensors (the file's `<TARGET>`: `SEN2L` for Sentinel-2A and 2B, `LNDLG` for several Landsat; `target=` sets it) because most Zeit functions drop the cube's `attrs`.
+
+| FORCE output | Zeit | `name` |
+| :--- | :--- | :--- |
+| `OUTPUT_TSS`, `OUTPUT_NRT` | the index of `load_force_ard` | `TSS`, `NRT` |
+| `OUTPUT_TSI` | `interpolate` | `TSI` |
+| `OUTPUT_STM` | `temporal_metrics` | `STM` |
+| `OUTPUT_FBY` ... `OUTPUT_FBD` | `temporal_metrics(by="year" ...)` | `FBY`, `FBQ`, `FBM`, `FBW`, `FBD` |
+| `OUTPUT_TRY` ... `OUTPUT_TRD` | `linear_trend` of a fold | `TRY`, `TRQ`, `TRM`, `TRW`, `TRD` |
+| `OUTPUT_CAY` ... `OUTPUT_CAD` | `cat` of a fold | `CAY`, `CAQ`, `CAM`, `CAW`, `CAD` |
+| `OUTPUT_POL` | `polar_metrics` | `POL` (a file per metric) |
+| `OUTPUT_TRO`, `OUTPUT_CAO` | `linear_trend`, `cat` of a polar metric | `TRO`, `CAO` |
+| `OUTPUT_PCT` | `polar_coordinates` | `PCX`, `PCY` |
+
+**A calendar difference to know.** `zeit.interpolate(step=16)` steps in real days; FORCE steps in its 365-day calendar, where 29 February and 1 March are the same day. Up to the first 29 February the two TSI are the same (95.7% equal and 97.8% within 1 on the Sentinel-2A comparison cube, the RBF's rounding); after it the dates are not the same days and the values are not comparable (2.6% equal), and the polar metrics need the regular real-day step that FORCE's relabelled TSI does not have. The comparison with FORCE below builds the TSI on FORCE's calendar with the core; a series that must equal FORCE's after a leap day needs that, or the cube cut at 29 February.
+
 ## Differences from FORCE
 
 - **Floats, not int16.** FORCE scales its outputs by 10000 and rounds; Zeit returns floats (`rsq` from 0 to 1, `kurtosis` as is). Rounded, the values equal FORCE's to within 1 in all the comparisons below.

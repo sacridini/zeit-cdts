@@ -323,6 +323,25 @@ FORCE's TSI with the filter differs from the one without it in 100% of the pixel
 
 **Two things the comparison taught that are FORCE's, not Zeit's.** (1) The filter reads "band 0, the shortest wavelength" (`b = 0` in `screen_noise`) of the bands FORCE loaded, and FORCE drops the bands the requested indices do not need (`remove_unused_bands`, `index-parse-hl.c`): with `INDEX = NDVI` the band it reads is **red**, not blue, and only with a blue band among the indices (`EVI`, or `BLUE`) is it blue. The comparison runs both (`noise_tss`: `NDVI`, Zeit with `band="red"`; `noise_tss_blue`: `BLUE NDVI`, `band="blue"`), 100% of the pixels in each, 91,537 / 172,437 removed / restored for blue and 98,122 / 183,744 for red; Zeit run on the blue band of the NDVI run keeps the same set in 0.7% of the pixels (Sentinel-2A). (2) FORCE's index (`index_differenced`) is nodata where the sum is 0 or the index is outside -1 and 1; the first row of the Landsat cube has edge cases (zeros, small negatives) that make 4,862 observations nodata that way, which the filter counts as valid observations (it runs before the index), so the TSS of Zeit has to be the same after `.where(keep)` and that rule.
 
+**The writer, against the files of `force-higher-level`.** `force_tsa.sh` with `NOISE=1` runs the `noise_writer` configuration (the RBF TSI, STM, the five folds, the five trends, the five changes, the 39 polar metrics with `POL_ADAPTIVE`, `OUTPUT_TRO`, `OUTPUT_CAO` and `OUTPUT_PCT`; 137 files per sensor) and `force_tsa.py --part writer` writes the same products with [`save_force_tsa`](../api/data.md#save_force_tsa) and opens each of Zeit's files by FORCE's file name. The trend and the change read FORCE's own folds and polar metrics (as the parts `trend` and `polar` do), so what is measured is Zeit's function and the writer, not the propagation of a rounding.
+
+| What is compared | Sentinel-2A | Landsat 8 |
+|:---|:---|:---|
+| Names, folders, shape, type, no data, CRS, geotransform, blocks, compression, interleave and band descriptions | equal in 25 of 25 product groups | equal in 25 of 25 |
+| Band metadata (`Domain`, `Wavelength`, `Wavelength_unit`, `Scale`, `Sensor`, `Date`) | equal in every band | equal in every band |
+| `datacube-definition.prj` | identical | identical |
+| TSS, FBD, FBW, PCX, PCY | 100% within 1 (TSS 100% equal) | 100% within 1 |
+| TSI, STM, FBY, FBQ, FBM | 98.8-99.98% equal, 100% within 1 | 98.8-99.99% equal, 100% within 1 |
+| TRY..TRD, CAY..CAD | 98.7-99.97% equal, 100% within 1 | 98.2-99.96% equal, 99.999-100% within 1; 12 LOSS values beyond 1 (a total offset that differs by 1) |
+| TRO (the 39 metrics) | 97.8% equal, 100% within 1 | 98.1% equal, 100% within 1 |
+| CAO | 99.3% equal, 100% within 1 (58 LOSS values from an offset that differs by 1) | 99.4% equal, 99.99% within 1 |
+| POL, over Zeit's own TSI | 99.968% equal, 41 values of 1,950,000 beyond 1 (max 2) | 87.98% equal: 233,720 edge-case values (zeros and negatives: no season) in which FORCE writes 0 and Zeit no data |
+| POL, over FORCE's own TSI | 0 values beyond 1 of 1,560,000 | 0 of 1,324,408 |
+
+After this comparison the writer gives `(short)` of an undefined value as FORCE does (0 where the pixel has its other values: the R-squared of a constant series, the standard deviation, skewness and kurtosis of one value), which removed the earlier disagreements of those bands. What remains and is known: the **bands the continuous days rescale** in the change of the nine polar dates (`CAO` of `DEM DLM DPS DSS DMS DES DEV DAV DLV`: the total and after trends' offset, slope, gains and test, and the loss that reads them; 13 of the 39 bands of 9 of the 39 files) are not FORCE's, because FORCE's `in_ce` rescales the slope and the offset of the series after the change is found; the script leaves them out and says how many. The `POL` of Landsat 8 differs only where the season is undefined (as in the `polar` part).
+
+**The calendar of `zeit.interpolate`.** The public interpolation steps in real days, FORCE in its 365-day calendar (29 February and 1 March are one day), so from the first 29 February (2020) its dates are not FORCE's: of the 114 TSI bands, 50 are labelled as FORCE labels them, and the 64 after 29 February 2020 are 2.6% equal and 7.6% within 1 (Sentinel-2A; Landsat 8 6.1% and 17.5%), while the 50 before are 95.7% and 97.8% (95.1% and 97.4%). The writer comparison therefore builds the TSI with the core on FORCE's calendar and labels it as FORCE does; `zeit.interpolate` on that calendar is left for the next phase.
+
 **Timings.** The 500 x 500 pixel cube of the TSA timing (250,000 pixels, 325 dates; 90.1% of the observations pass the QAI; the filter removes 709,247 and restores 1,513,086). FORCE's compute stage with the filter on (`noise_on`) less the same run with it off (`baseline`), the minimum of 5 runs each, with `force_time_ms.c` as above; Zeit's `screen_noise` on the raw band and the QAI mask in memory, the best of 3 after a warm-up. Seconds.
 
 | | FORCE (filter on less off) | Zeit, `screen_noise` | Gain | Zeit, the core's call alone |

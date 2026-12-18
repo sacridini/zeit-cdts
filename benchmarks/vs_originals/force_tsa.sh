@@ -28,10 +28,10 @@ export OMP_NUM_THREADS=${OMP:-$NCOMP} GDAL_NUM_THREADS=1
 ONLY=${ONLY:-}
 # NOISE=1: the noise filter's comparison (force_tsa.py --part noise). The cube is made with --noise-cases (spikes and dips the
 # QAI lets through, coherent observations it masks), the configurations are the noise_* ones below (ABOVE_NOISE=3
-# BELOW_NOISE=1 and the same with the filter off), and the cube itself (ard/) goes to $DEST too: the Zeit side starts from the
+# BELOW_NOISE=1 and the same with the filter off), plus noise_writer (every output the writer saves: force_tsa.py --part writer), and the cube itself (ard/) goes to $DEST too: the Zeit side starts from the
 # raw BOA and the QAI. Use a workdir and a DEST of their own (per SENSOR).
 NOISE=${NOISE:-}
-[ -n "$NOISE" ] && [ -z "$ONLY" ] && ONLY="noise_off noise_tss noise_tss_blue noise_rbf noise_rbf_off"
+[ -n "$NOISE" ] && [ -z "$ONLY" ] && ONLY="noise_off noise_tss noise_tss_blue noise_rbf noise_rbf_off noise_writer"
 
 STM="MIN Q01 Q10 Q25 Q50 Q75 Q90 Q99 MAX AVG STD RNG IQR SKW KRT NUM"
 CSO="NUM MIN MAX RNG IQR AVG STD SKW KRT Q25 Q50 Q75"
@@ -204,6 +204,14 @@ if [ -n "$NOISE" ]; then
         run TSA "${pair%%:*}" "${NZ[@]}" "${flt[@]}" "${RBF[@]}" OUTPUT_TSI=TRUE FOLD_TYPE=AVG OUTPUT_FBY=TRUE OUTPUT_FBM=TRUE \
             POL_ADAPTIVE=TRUE POL="$POL_ALL" OUTPUT_POL=TRUE
     done
+    # Every product the writer of Zeit (zeit.save_force_tsa, force_tsa.py --part writer) knows, in one run: the TSS and the TSI, the
+    # STM (all 16 statistics), the five folds with the trend and the change of each, the 39 polar metrics with their trend and
+    # change, and the polar coordinates.
+    run TSA noise_writer "${NZ[@]}" "${ON[@]}" "${RBF[@]}" OUTPUT_TSI=TRUE OUTPUT_STM=TRUE STM="$STM" FOLD_TYPE=AVG \
+        OUTPUT_FBY=TRUE OUTPUT_FBQ=TRUE OUTPUT_FBM=TRUE OUTPUT_FBW=TRUE OUTPUT_FBD=TRUE \
+        OUTPUT_TRY=TRUE OUTPUT_TRQ=TRUE OUTPUT_TRM=TRUE OUTPUT_TRW=TRUE OUTPUT_TRD=TRUE \
+        OUTPUT_CAY=TRUE OUTPUT_CAQ=TRUE OUTPUT_CAM=TRUE OUTPUT_CAW=TRUE OUTPUT_CAD=TRUE \
+        POL_ADAPTIVE=TRUE POL="$POL_ALL" OUTPUT_POL=TRUE OUTPUT_TRO=TRUE OUTPUT_CAO=TRUE OUTPUT_PCT=TRUE
 fi
 
 # Copy the small outputs (the cube's BOA and QAI stay here, but with NOISE=1).

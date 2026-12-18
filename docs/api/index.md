@@ -95,6 +95,7 @@
 | [`regularize_time_series`](data.md#regularize_time_series) | Median, medoid or clearest-date composites at a fixed step, gaps filled |
 | [`load_raster`](data.md#load_raster) / [`save_raster`](data.md#save_raster) | Read any time series as a georeferenced cube (scale and offset, bands by role, quality band, pixel windows) / write GeoTIFFs (with class names and colours) |
 | [`load_force_ard`](data.md#load_force_ard) | FORCE's Level 2 ARD datacube as one lazy cube: tiles (list, `.til` or ranges), sensors, date and day-of-year windows, bands by FORCE's names, the QAI screening and the noise filter in FORCE's order |
+| [`save_force_tsa`](data.md#save_force_tsa) | Zeit's TSA products in FORCE's format: tiles of the datacube grid, `..._HL_TSA_<TARGET>_<INDEX>_<PRODUCT>.tif` names, int16 truncated as C, band descriptions and metadata of FORCE, ZSTD |
 | [`build_vrt`](data.md#build_vrt) | A VRT of tiles mosaicked and bands stacked, without GDAL's Python bindings |
 | [`nd`](data.md#nd) / [`normalized_difference`](data.md#nd) | The normalized difference of two bands, NaN where their sum is 0 |
 | [`qa_mask`](data.md#qa_mask) | The observations a quality band keeps (Fmask, Landsat C2, SCL, HLS, FORCE QAI, with the flags of a `SCREEN_QAI`) as a boolean mask |

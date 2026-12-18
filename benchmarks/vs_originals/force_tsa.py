@@ -43,13 +43,24 @@ metrics, against ``ABOVE_NOISE = 3`` ``BELOW_NOISE = 1``): ``NOISE=1 force_tsa.s
 ``workdir("force_noise_tsa")/<SENSOR>``; ``SENSOR=LND08`` for the Landsat 8 cube) makes the cube with ``--noise-cases`` and
 runs ``noise_off``, ``noise_tss``, ``noise_rbf`` and ``noise_rbf_off``. The TSS must keep the same observations in every pixel.
 
+``writer`` (``zeit.save_force_tsa`` against the files of ``force-higher-level``, the ``noise_writer`` configuration of the same
+``NOISE=1 force_tsa.sh``: TSI, STM, the five folds, trends and changes, the 39 polar metrics with TRO and CAO, PCT; 137 files per
+sensor): Zeit's products are written to a temporary folder and each file is opened by FORCE's own file name; it compares the
+shape, type, no data, CRS, geotransform, blocks, compression, interleave and band descriptions, the FORCE-domain metadata, the
+datacube-definition.prj and the values (equal, within +-1, no data on one side only). The TSI is made with the core on FORCE's
+365-day calendar (the public ``zeit.interpolate`` steps in real days, see ``_public_tsi``); trends and changes read FORCE's own
+folds and polar metrics. The known differences (the bands the continuous days rescale in the CAO of the nine polar dates, and the
+LOSS whose offset differs by 1) are counted apart.
+
 ``--ref <folder>`` reads the outputs from another folder of the same layout: the 500 x 500 measurement cube of the timing
 (``force_tsa_timing.sh`` and ``force_tsa_timing.py``), where the parts ``stm`` and ``interp`` check that the agreement
 holds on a larger cube (``int_harmonic_part`` is not run there).
 """
 import argparse
 import sys
+import collections
 import time
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -830,6 +841,7 @@ def part_cso(jobs):
 # ---- polar phenology metrics (POL, TRO, CAO) -----------------------------------------------------------------------
 
 POL_FIRST_DATE, POL_LAST_DATE, POL_STEP = 20180101, 20221231, 16
+POL_FIRST_DATE_ISO, POL_LAST_DATE_ISO = "2018-01-01", "2022-12-31"
 # The date metrics: Zeit counts them from 1 January of the band's year, FORCE from 1 January of the first year (+ 365 y).
 POL_DATES = ["DEM", "DLM", "DPS", "DSS", "DMS", "DES", "DEV", "DAV", "DLV", "DPY"]
 POL_IN_CE = 9          # FORCE's TRO and CAO treat the first 9 metrics (not DPY) as continuous days (in_ce)
@@ -1537,10 +1549,313 @@ def part_pct(jobs):
             report(f"{config} {comp} on Zeit's TSI", names, gz[k], want[k], skip=skipz[k])
 
 
+# ---- the writer (zeit.save_force_tsa) ---------------------------------------------------------------------------------------
+
+STM_ZEIT = ["min", "p1", "p10", "p25", "median", "p75", "p90", "p99", "max", "mean", "std", "range", "iqr", "skew", "kurtosis",
+            "count"]
+FOLD_BY = {"FBY": "year", "FBQ": "quarter", "FBM": "month", "FBW": "week", "FBD": "doy"}
+FOLD_TRENDS = {"FBY": ("TRY", "CAY"), "FBQ": ("TRQ", "CAQ"), "FBM": ("TRM", "CAM"), "FBW": ("TRW", "CAW"), "FBD": ("TRD", "CAD")}
+
+
+def _ce_date(ce):
+    """FORCE's continuous day (``year * 365 + doy``) as the date it prints: ``set_date_ce`` of ``date-cl.c`` (no 29 February)."""
+    year, doy = divmod(int(ce) - 1, 365)
+    doy += 1
+    month = int(np.searchsorted(ref._CUM[1:], doy, side="left")) + 1
+    return pd.Timestamp(year, month, doy - int(ref._CUM[month - 1]))
+
+
+def _force_file(ref_dir, suffix, cube, dim):
+    """One of FORCE's int16 files as a float ``(<dim>, y, x)`` DataArray (NaN for no data), labelled by the band names
+    (``YEAR-2018``, ``MONTH-03``: the number)."""
+    import rasterio
+    import xarray as xr
+
+    f = next(ref_dir.glob(f"*{suffix}"))
+    with rasterio.open(f) as ds:
+        a, names = ds.read().astype(np.float64), list(ds.descriptions)
+    a[a == NODATA] = np.nan
+    labels = [int(n.rsplit("-", 1)[1]) for n in names]
+    return xr.DataArray(a.astype(np.float32), dims=(dim, "y", "x"),
+                        coords={dim: labels, "y": cube["y"].values, "x": cube["x"].values})
+
+
+def _writer_products(folder, sensor, jobs, ref_dir):
+    """Zeit's side of ``noise_writer``: ``load_force_ard`` (the filter on) -> NDVI x 10000 -> TSS, and from the TSS everything FORCE
+    writes: the RBF TSI on FORCE's grid of continuous days (the core, as in the part ``noise``), the STM, the five folds and the
+    polar coordinates (``temporal_metrics`` and ``polar_coordinates`` of that TSI, truncated to 16 bits as FORCE keeps it) and the
+    39 polar metrics (the core on it). The trend and the change (``linear_trend`` and ``cat``, Zeit's) read FORCE's own folds and
+    polar metrics (its int16 files), as the parts ``trend`` and ``polar`` do, so that the +-1 of a mean or of a season does not
+    propagate to them: what is measured there is Zeit's trend and change and the writer. ``zeit.interpolate`` is not used for the
+    TSI: it steps in real days, FORCE in its 365-day calendar, and after a 29 February the dates and the values differ
+    (``_public_tsi`` measures it). Returns ``(cube, tss, [save_force_tsa kwargs])``."""
+    import xarray as xr
+    import zeit
+
+    cube = zeit.load_force_ard(folder / "ard", sensors=[sensor], bands=["RED", "NIR"], above_noise=3, below_noise=1,
+                               chunks=None)
+    n, r = cube.sel(band="NIR", drop=True), cube.sel(band="RED", drop=True)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = (n - r) / (n + r)
+    ndvi = (ratio * np.float32(10000.0)).where((ratio >= -1) & (ratio <= 1))
+    tss = np.trunc(ndvi).astype("float32")                                  # the cube keeps its time, sensor, y and x
+    dates = [int(d) for d in cube.time.dt.strftime("%Y%m%d").values]
+    shape = tss.shape[1:]
+    zt, ngrid = _tsi_from(trunc16(tss.values).astype(np.int16), dates, jobs)           # (grid, pixels) int
+    grid = ref.tsi_grid(ref.ce_of(POL_FIRST_DATE), ref.ce_of(POL_LAST_DATE), POL_STEP)
+    assert ngrid == len(grid)
+    labels = pd.DatetimeIndex([_ce_date(c) for c in grid])
+    coords = {"time": labels, "y": cube["y"].values, "x": cube["x"].values}
+    values = np.where(zt == NODATA, np.nan, zt).astype(np.float32).reshape(ngrid, *shape)
+    tsi = xr.DataArray(values, dims=("time", "y", "x"), coords=coords, attrs={"algorithm": "interpolate"})
+    items = [dict(product=tss, name="TSS"), dict(product=tsi, name="TSI")]
+    items.append(dict(product=zeit.temporal_metrics(tsi, STM_ZEIT, n_jobs=jobs), name="STM"))
+    for code, by in FOLD_BY.items():
+        fold = zeit.temporal_metrics(tsi, ["mean"], by=by, n_jobs=jobs)
+        items.append(dict(product=fold, name=code, metric="mean"))
+        fold_f = _force_file(ref_dir, f"_{code}.tif", cube, FOLD_BY[code])            # FORCE's fold, the trend and change read it
+        trend_code, cat_code = FOLD_TRENDS[code]
+        items.append(dict(product=zeit.linear_trend(fold_f, n_jobs=jobs), name=trend_code))
+        items.append(dict(product=zeit.cat(fold_f, penalty=False, n_jobs=jobs), name=cat_code))
+    names = _polar_names()
+    v = zt.T.astype(np.float64)
+    v[v == NODATA] = np.nan
+    out, _, _ = polar_zeit(jobs, True, v=v)                                    # (metrics, years, pixels)
+    years = np.arange(POL_FIRST_DATE // 10000, POL_LAST_DATE // 10000 + 1)
+    pol = xr.DataArray(out.reshape(len(names), len(years), *shape).astype(np.float32), dims=("metric", "year", "y", "x"),
+                       coords={"metric": names, "year": years, "y": coords["y"], "x": coords["x"]},
+                       attrs={"algorithm": "polar_metrics", "adaptive": 1})
+    items.append(dict(product=pol, name="POL"))
+    # FORCE's POL files: the dates in continuous days (what the change reads) and, for the trend, from 1 January of each year
+    pol_ce = xr.concat([_force_file(ref_dir, f"_{m}-POL.tif", cube, "year") for m in names], dim=xr.DataArray(names, dims="metric"))
+    shift = xr.DataArray(np.array([365.0 * (years - years[0]) if m in POL_DATES else np.zeros(len(years)) for m in names]),
+                         dims=("metric", "year"))
+    pol_jan = pol_ce - shift
+    tro, cao = {}, {}
+    for k, m in enumerate(names):
+        tro[m] = zeit.linear_trend((pol_jan if k < POL_IN_CE else pol_ce).sel(metric=m), n_jobs=jobs)
+        cao[m] = zeit.cat(pol_ce.sel(metric=m), penalty=False, n_jobs=jobs)
+    items.append(dict(product=tro, name="TRO", series=pol_jan))
+    items.append(dict(product=cao, name="CAO"))
+    items.append(dict(product=zeit.polar_coordinates(tsi, n_jobs=jobs), name="PCT"))
+    return cube, tss, items
+
+
+def _public_tsi(tss, ref_dir, jobs):
+    """What ``zeit.interpolate(step=16)`` (real days) does to the TSI against FORCE's (365-day calendar): the share equal and
+    within +-1 of the bands before and after the first 29 February, and how many dates it labels differently."""
+    import rasterio
+    import zeit
+
+    pub = zeit.interpolate(tss, "rbf", step=POL_STEP, start=POL_FIRST_DATE_ISO, end=POL_LAST_DATE_ISO, n_jobs=jobs)
+    f = next(ref_dir.glob("*_TSI.tif"))
+    with rasterio.open(f) as ds:
+        want, bands = ds.read().astype(np.int64), list(ds.descriptions)
+    got = trunc16(pub.values).astype(np.int64)
+    same_label = np.array([d == t.strftime("%Y%m%d") for d, t in zip(bands, pd.DatetimeIndex(pub.time.values))])
+    before = np.array([b < "20200229" for b in bands])
+    print(f"  zeit.interpolate (real-day grid) against FORCE's TSI: {int(same_label.sum())} of {len(bands)} dates labelled as FORCE")
+    for label, sel in (("before 29 February 2020", before), ("from 29 February 2020", ~before)):
+        d = np.abs(got[sel] - want[sel])
+        print(f"    {label}: {int(sel.sum())} steps, equal {100.0 * (d == 0).mean():.2f} %, within +-1 {100.0 * (d <= 1).mean():.2f} %")
+
+
+def _tags(ds, bidx=0):
+    return dict(ds.tags(bidx, ns="FORCE"))
+
+
+def part_writer(jobs):
+    """``zeit.save_force_tsa`` against the files of ``force-higher-level`` (``noise_writer`` of ``force_tsa.sh`` with ``NOISE=1``: one
+    run with every product), for each sensor's cube: Zeit computes the products through its public functions, writes them in a
+    folder, and each of FORCE's files is opened by the same name there: the file exists, and the shape, the type, the no data
+    value, the CRS, the geotransform, the block layout, the compression, the band descriptions and the metadata are compared, then
+    the values (equal, within +-1, and the pixels where one of them has no data and the other has a value)."""
+    import tempfile
+
+    import rasterio
+    import zeit
+
+    base = NOISE_BASE or workdir("force_noise_tsa")
+    found = [s for s in NOISE_SENSORS if (base / s / "out" / "noise_writer" / "X0000_Y0000").is_dir()]
+    if not found:
+        raise SystemExit(f"no noise_writer run under {base}: run force_tsa.sh with NOISE=1 ONLY=noise_writer (force_tsa.sh)")
+    for sensor in found:
+        folder = base / sensor
+        ref_dir = folder / "out" / "noise_writer" / "X0000_Y0000"
+        files = sorted(ref_dir.glob("*.tif"))
+        stem = files[0].name
+        d1, d2, doy = stem[:8], stem[9:17], stem[18:25]
+        date_range = (f"{d1[:4]}-{d1[4:6]}-{d1[6:]}", f"{d2[:4]}-{d2[4:6]}-{d2[6:]}")
+        doy_range = (int(doy[:3]), int(doy[4:]))
+        print("=" * 118)
+        print(f"{sensor}: {len(files)} files of FORCE in {ref_dir}")
+        t0 = time.perf_counter()
+        cube, tss, items = _writer_products(folder, sensor, jobs, ref_dir)
+        t_products = time.perf_counter() - t0
+        with tempfile.TemporaryDirectory() as tmp:
+            t0 = time.perf_counter()
+            written = []
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                for kw in items:
+                    written += zeit.save_force_tsa(root=tmp, index="NDVI", grid=cube, sensors=[sensor], date_range=date_range,
+                                                   doy_range=doy_range, **kw)
+            wraps = [str(w.message) for w in caught if "wrapped" in str(w.message)]
+            t_write = time.perf_counter() - t0
+            print(f"{sensor}: Zeit computed the products in {t_products:.1f} s and wrote {len(written)} files in {t_write:.1f} s "
+                  f"({jobs} threads)")
+            print(f"{sensor}: save_force_tsa warned of wrapped 16-bit values {len(wraps)} times (FORCE's (short) does the same; "
+                  f"e.g. the nine polar dates' slopes times 1000): {wraps[0] if wraps else 'never'}"[:330])
+            _public_tsi(tss, ref_dir, jobs)
+            _compare_writer(sensor, ref_dir, Path(tmp), files)
+            _polar_on_force_tsi(folder, sensor, jobs, Path(tmp) / "X0000_Y0000")
+            prj_ref, prj_zeit = (ref_dir.parent / "datacube-definition.prj"), Path(tmp) / "datacube-definition.prj"
+            same_prj = prj_zeit.is_file() and prj_ref.read_text().splitlines() == prj_zeit.read_text().splitlines()
+            print(f"{sensor}: datacube-definition.prj {'identical to FORCE' if same_prj else 'DIFFERS from FORCE'}")
+            if not same_prj:
+                _failed.append(f"{sensor} writer: datacube-definition.prj")
+
+
+def _polar_on_force_tsi(folder, sensor, jobs, zeit_dir):
+    """The polar metrics of Zeit's core over FORCE's own TSI against FORCE's: the +-2 of the POL above comes from the TSI (the
+    +-1 of the RBF moves a season by a step), so with the same TSI no value may be beyond +-1 (where both have one)."""
+    saved = ref.REF
+    ref.use(folder)
+    try:
+        zeit_out, _, _ = polar_zeit(jobs, True, "noise_writer")
+        got = wrap16(force_scale(zeit_out))
+        want = load_polar("noise_writer")
+    finally:
+        ref.use(saved)
+    ok = ~np.isnan(force_scale(zeit_out)) & (want != NODATA)
+    far = int(((np.abs(got.astype(np.int64) - want) > 1) & ok).sum())
+    print(f"{sensor}: POL of FORCE's own TSI: {int(ok.sum())} values both have, beyond +-1: {far}")
+    if far:
+        _failed.append(f"{sensor} writer: POL on FORCE's TSI has {far} values beyond +-1")
+
+
+def _group_of(name):
+    stem = name[:-4].split("_NDVI_", 1)[1]
+    for suffix in ("POL", "TRO", "CAO"):
+        if stem.endswith("-" + suffix):
+            date = stem.split("-")[0] in POL_DATES[:POL_IN_CE]
+            return f"{suffix}-date" if date and suffix != "POL" else suffix
+    return stem
+
+
+def _compare_writer(sensor, ref_dir, zeit_root, files):
+    import rasterio
+
+    zeit_dir = zeit_root / "X0000_Y0000"
+    structure = {}      # group -> list of problems
+    values = {}         # group -> [n, equal, near, zeit_nodata_force_value, force_nodata_zeit_value, far, worst, worst_name]
+    meta_diff = {}      # key -> [count, example (force, zeit)]
+    per_band = {}       # group -> Counter(band description -> values beyond +-1 where both have a value)
+    ds_diff = {}
+    missing = []
+    for f in files:
+        g = _group_of(f.name)
+        z = zeit_dir / f.name
+        if not z.is_file():
+            missing.append(f.name)
+            continue
+        with rasterio.open(f) as a, rasterio.open(z) as b:
+            problems = []
+            for what, x, y in (("shape", (a.count, a.height, a.width), (b.count, b.height, b.width)),
+                               ("dtype", a.dtypes, b.dtypes), ("nodata", a.nodata, b.nodata), ("crs", a.crs, b.crs),
+                               ("transform", tuple(a.transform)[:6], tuple(b.transform)[:6]),
+                               ("blocks", a.block_shapes[0], b.block_shapes[0]),
+                               ("compression", a.compression, b.compression), ("interleave", a.interleaving, b.interleaving),
+                               ("descriptions", list(a.descriptions), list(b.descriptions))):
+                if x != y:
+                    problems.append(what)
+            for key in set(_tags(a)) | set(_tags(b)):
+                if _tags(a).get(key) != _tags(b).get(key):
+                    entry = ds_diff.setdefault(key, [0, (str(_tags(a).get(key))[:40], str(_tags(b).get(key))[:40])])
+                    entry[0] += 1
+            for i in range(1, min(a.count, b.count) + 1):
+                ta, tb = _tags(a, i), _tags(b, i)
+                for key in set(ta) | set(tb):
+                    if ta.get(key) != tb.get(key):
+                        entry = meta_diff.setdefault((g, key), [0, (ta.get(key), tb.get(key))])
+                        entry[0] += 1
+            structure.setdefault(g, []).extend(problems)
+            if (a.count, a.height, a.width) != (b.count, b.height, b.width):
+                continue
+            want, got = a.read().astype(np.int64), b.read().astype(np.int64)
+            descs = list(a.descriptions)
+        diff = np.abs(got - want)
+        v = values.setdefault(g, [0, 0, 0, 0, 0, 0, 0, "", 0, 0])
+        zn, fn = (got == NODATA), (want == NODATA)
+        v[0] += diff.size
+        v[1] += int((diff == 0).sum())
+        v[2] += int((diff <= 1).sum())
+        v[3] += int((zn & ~fn).sum())
+        v[4] += int((fn & ~zn).sum())
+        far = (diff > 1) & ~zn & ~fn
+        # the bands whose value Zeit's own trend or change cannot give for the nine polar dates (FORCE's in_ce rescales the slope
+        # and the offset, and the test of significance and the loss that read them; known, see part_polar's CAO) and the LOSS
+        # that FORCE divides by an offset that differs by one
+        if g == "CAO-date":
+            for i, d in enumerate(descs):
+                if d == "LOSS" or d.endswith(("-OFFSET", "-SLOPE", "-PCT-GAIN", "-ABS-GAIN", "-SIG")):
+                    v[9] += int(far[i].sum())
+                    far[i] = False
+        if "LOSS" in descs and "TOTAL-OFFSET" in descs:
+            i, o = descs.index("LOSS"), descs.index("TOTAL-OFFSET")
+            explained = far[i] & (diff[o] > 0)
+            v[8] += int(explained.sum())
+            far[i] &= ~explained
+        v[5] += int(far.sum())
+        for i, d in enumerate(descs):
+            if far[i].any():
+                per_band.setdefault(g, collections.Counter())[d] += int(far[i].sum())
+        if far.any() and diff[far].max() > v[6]:
+            v[6], v[7] = int(diff[far].max()), f.name.split("_NDVI_", 1)[1]
+    if missing:
+        print(f"{sensor}: {len(missing)} FORCE files missing in Zeit's output: {', '.join(missing[:6])}")
+        _failed.append(f"{sensor} writer: missing files")
+    extra = sorted(set(p.name for p in zeit_dir.glob("*.tif")) - set(f.name for f in files))
+    if extra:
+        print(f"{sensor}: {len(extra)} Zeit files FORCE does not have: {', '.join(extra[:6])}")
+        _failed.append(f"{sensor} writer: extra files")
+    print(f"\n{sensor}: names, shape, type, no data, CRS, geotransform, blocks, compression, interleave and band descriptions "
+          f"(the same name in Zeit's folder):")
+    bad = {g: sorted(set(p)) for g, p in structure.items() if p}
+    print("  all equal in " + str(sum(1 for g, p in structure.items() if not p)) + f" of {len(structure)} groups"
+          + ("" if not bad else "; DIFFER: " + "; ".join(f"{g}: {', '.join(p)}" for g, p in bad.items())))
+    if bad:
+        _failed.append(f"{sensor} writer: structure {sorted(bad)}")
+    print(f"\n{sensor}: values, by product (FORCE's int16 against Zeit's file, same name)")
+    print(f"  {'product':<9}{'values':>10}{'equal %':>9}{'within 1 %':>11}{'Zeit nodata':>12}{'FORCE nodata':>13}{'beyond 1':>9}"
+          f"{'max |dif|':>10}{'LOSS/off.':>10}{'in_ce':>8}  worst file")
+    for g, v in sorted(values.items()):
+        print(f"  {g:<9}{v[0]:>10d}{100.0 * v[1] / max(v[0], 1):>9.3f}{100.0 * v[2] / max(v[0], 1):>11.3f}{v[3]:>12d}{v[4]:>13d}"
+              f"{v[5]:>9d}{v[6]:>10d}{v[8]:>10d}{v[9]:>8d}  {v[7]}")
+        if v[5] and g not in ("POL",):
+            _failed.append(f"{sensor} writer: {g} has {v[5]} values beyond +-1 of FORCE's")
+    print("  (Zeit nodata: a value FORCE has and Zeit has none for; FORCE nodata: the reverse; the 'beyond 1' count is where both have "
+          "a value; LOSS/off.: LOSS values beyond 1 whose offset differs by 1; in_ce: the bands of the nine polar date metrics' CAO "
+          "that FORCE's in_ce rescales, left out)")
+    print("  where both have a value and they are further apart than 1 (after the two notes above), the bands with most values:")
+    for g, c in sorted(per_band.items()):
+        print(f"    {g:<9}" + ", ".join(f"{k} {v}" for k, v in c.most_common(6)))
+    if not per_band:
+        print("    none")
+    print(f"\n{sensor}: GDAL metadata (domain FORCE) that differs, dataset level (files that differ; FORCE | Zeit):")
+    for key, (k, (x, y)) in sorted(ds_diff.items()):
+        print(f"  {key:<20}{k:>5} files   {x!r} | {y!r}")
+    print(f"{sensor}: GDAL metadata (domain FORCE) that differs, band level (bands that differ; FORCE | Zeit):")
+    if not meta_diff:
+        print("  none: Domain, Wavelength, Wavelength_unit, Scale, Sensor and Date equal in every band")
+    for (g, key), (k, (x, y)) in sorted(meta_diff.items()):
+        print(f"  {g:<6}{key:<18}{k:>7} bands   {x!r} | {y!r}")
+
+
 # The parts.
 PARTS = {"stm": part_stm, "fold": part_fold, "standardize": part_standardize, "interp": part_interp,
          "trend": part_trend, "cso": part_cso, "polar": part_polar, "pct": part_pct,
-         "specadjust": part_specadjust, "tasseled": part_tasseled, "noise": part_noise}
+         "specadjust": part_specadjust, "tasseled": part_tasseled, "noise": part_noise, "writer": part_writer}
 SPEC_BASE = None
 
 
