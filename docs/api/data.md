@@ -33,16 +33,16 @@ Builds a lazy, Dask-backed `xarray.DataArray` from a STAC catalog. It searches t
 | `start_date`, `end_date` | `str` | `"2020-01-01"`, `"2020-12-31"` | Date range, `YYYY-MM-DD`. |
 | `cloud_cover_max` | `int` | `30` | Maximum scene cloud cover, in percent (metadata filter). |
 | `bands` | `list[str]` | `None` | Assets to load, e.g. `["red", "nir"]`. For HLS, band roles (`coastal`, `blue`, `green`, `red`, `nir`, `swir1`, `swir2`) are read from each product's own asset (the NIR is L30's `B05` and S30's `B8A`) and keep the role's name; with both products, roles are required. |
-| `apply_cloud_mask` | `bool` | `None` | Also load the QA band (`scl` for Sentinel-2, `qa_pixel` for Landsat, `Fmask` for HLS: cloud, adjacent to cloud or shadow, and shadow) and mask clouds and shadows. Other collections warn that nothing was masked. `None`: `True` when `mask` is given, else `False`; `False` together with `mask` is an error. |
+| `apply_cloud_mask` | `bool` | `None` | Load the QA band (`scl` for Sentinel-2, `qa_pixel` for Landsat, `Fmask` for HLS) and mask what `mask` says. `None` (default): masks when the collection has a known QA band; collections without one (MODIS, Sentinel-1...) are left as they are, without a warning. `False` does not load the QA band at all. `False` together with `mask` is an error. |
 | `resolution` | `float` | `None` | Output pixel size, in units of `epsg`. |
 | `epsg` | `int` | `4326` | Output coordinate reference system. |
 | `validate_items` | `bool` | `False` | Test each asset URL first and drop broken ones. |
 | `access_token` | `str` | `None` | Token for catalogs that require one (e.g. Brazil Data Cube). |
 | `chunksize` | `int` | `2048` | Spatial chunk size, in pixels. Large chunks mean fewer HTTP requests and fewer COG blocks read twice at chunk edges. |
-| `dtype` | `str` | `"float32"` | Float types hold reflectance (scale and offset applied, NaN = nodata). Integer types (`"uint16"`) hold the raw digital numbers (0 = nodata) at half the memory, with per-scene `scale` and `offset` coordinates to recover reflectance; `apply_cloud_mask` must then stay `False`. |
+| `dtype` | `str` | `"float32"` | Float types hold reflectance (scale and offset applied, NaN = nodata). Integer types (`"uint16"`) hold the raw digital numbers (0 = nodata) at half the memory, with per-scene `scale` and `offset` coordinates to recover reflectance; the masked digital numbers become 0, the integer cube's no data. |
 | `platforms` | `list[str]` | `None` | Keep only the items of these platforms, e.g. `["landsat-8", "landsat-9"]` (the items' `platform` property: `landsat-5` to `landsat-9` on Planetary Computer and Earth Search; case and `_` / `-` do not matter). Applied to the items before anything is read. |
 | `slc_off` | `bool` | `False` | Keep the Landsat 7 scenes acquired from 2003-05-31 on, after its scan line corrector failed (stripes of no data in every band). They are dropped by default. |
-| `mask` | `list[str]` | `None` | What the QA band masks: names from `"cloud"`, `"shadow"`, `"cirrus"`, `"snow"`, `"water"` (a single name may be a string). `None` is each product's rule as before, which is `("cloud", "shadow", "cirrus")`: snow and water stay clear. Pixels without data are always masked. The QA bits of each class are listed below. `attrs["mask"]` lists the classes masked. |
+| `mask` | `list[str]` | `None` | What the QA band masks: names from `"cloud"`, `"shadow"`, `"cirrus"`, `"snow"`, `"water"` (a single name may be a string). `None` is the default, `("cloud", "shadow", "cirrus", "snow")`: water is not masked. `"none"` (or an empty list) masks only the pixels without data. Add water with `("cloud", "shadow", "cirrus", "snow", "water")`. Pixels without data are always masked. The QA bits of each class are listed below. `attrs["mask"]` lists the classes masked. |
 | `harmonize` | `str` | `None` | `"oli_to_etm"` takes the Landsat 8 and 9 dates to ETM+'s radiometry, and `"etm_to_oli"` takes the Landsat 4, 5 and 7 dates to OLI's, with the lines of Roy et al. (2016, Table 2). The lines are applied per scene in reflectance, on `blue`, `green`, `red`, `nir08`, `swir16` and `swir22`. Each scene's sensor comes from the `platform` coordinate, else from the scene id. Only for the Landsat Collection 2 and a float `dtype`. `attrs["harmonized"]` says what was done, and `bandpass_adjust` refuses such a cube. |
 | `fit` | `str` | `"rma"` | The fit of the `harmonize` lines: `"rma"` (reduced major axis, as LT-GEE 0.1 used) or `"ols"` (ordinary least squares). |
 | `align` | `str` | `"native"` | `"native"` puts the grid on the pixel edges of the scenes' own grid when they are in the requested `epsg` at the requested `resolution` (Landsat on UTM: edges at 15 mod 30 m, so no pixel is resampled); `"resolution"` snaps the bounds to multiples of `resolution`, as before. Anything else (another CRS or resolution, no `bbox`) uses `"resolution"` too. |
@@ -51,18 +51,20 @@ Builds a lazy, Dask-backed `xarray.DataArray` from a STAC catalog. It searches t
 
 **Returns** a lazy `xarray.DataArray` `(time, band, y, x)`.
 
-With `apply_cloud_mask=True` (or the QA band loaded and masked with `zeit.cube._clear_mask`), a Landsat pixel is clear when its `QA_PIXEL` has the fill, dilated cloud, cirrus, cloud and cloud shadow bits (0 to 4) at 0 and the clear bit (6) at 1. The clear bit alone does not exclude the cloud shadow. Snow (bit 5) and water (bit 7) are surfaces, not defects: they stay clear, as in Sentinel-2's SCL and HLS's Fmask.
+**One QA mask for every function.** By default the QA band masks cloud, shadow, cirrus and snow, and the pixels without data. Water is not masked: it hides burned areas that Fmask and Sen2Cor call water, reservoirs, floods, irrigated rice, rivers that move and the water indices. Opting out is always explicit: `mask="none"` masks only the pixels without data, and `apply_cloud_mask=False` does not load the QA band. The same classes and bits apply in [`qa_mask`](#qa_mask), [`load_raster`](#load_raster), the composites, the metrics, the tiled builders and the Earth Engine downloads. `mask=("cloud", "shadow", "snow")` is LT-GEE's default (it does not mask cirrus).
 
-**Masking snow or water** (`mask=`). In mountains, snow and ice that enter a composite read as loss or gain in LandTrendr. LT-GEE masks `['cloud', 'shadow', 'snow']` by default, and `mask=("cloud", "shadow", "snow")` does the same. A given `mask` removes only those classes, plus the pixels without data:
+In mountains, snow and ice that enter a composite read as loss or gain in LandTrendr, which is why snow is in the default. A Landsat pixel is clear when none of the masked classes' bits is set and the clear bit (6) is set. A given `mask` removes only those classes, plus the pixels without data:
 
-| Class | Landsat `QA_PIXEL` | Sentinel-2 SCL | HLS Fmask |
-| :--- | :--- | :--- | :--- |
-| always | bit 0 (fill) | 0, 1, 2 (no data, saturated, dark) | 255 (fill) |
-| `cloud` | bits 1 (dilated cloud) and 3, and the clear bit 6 must be set | 8, 9 | bits 1 and 2 (adjacent) |
-| `shadow` | bit 4 | 3 | bit 3 |
-| `cirrus` | bit 2 | 10 | bit 0 (reserved in HLS v2.0) |
-| `snow` | bit 5 | 11 | bit 4 |
-| `water` | bit 7 | 6 | bit 5 |
+| Class | Landsat C2 `QA_PIXEL` | Sentinel-2 SCL | HLS Fmask | Fmask codes |
+| :--- | :--- | :--- | :--- | :--- |
+| always | bit 0 (fill) | 0, 1, 2 (no data, saturated, dark) | 255 (fill) | 255 and codes above 4 |
+| `cloud` | bits 1 (dilated cloud) and 3, and the clear bit 6 must be set | 8, 9 | bits 1 and 2 (adjacent) | 4 |
+| `shadow` | bit 4 | 3 | bit 3 | 2 |
+| `cirrus` | bit 2 | 10 | bit 0 (reserved in HLS v2.0) | none |
+| `snow` | bit 5 | 11 | bit 4 | 3 |
+| `water` | bit 7 | 6 | bit 5 | 1 |
+
+SCL 7 (unclassified) stays clear. The Fmask codes are 0 (clear land), 1 (water), 2 (shadow), 3 (snow), 4 (cloud).
 
 **Harmonizing Landsat sensors** (`harmonize=`). Landsat Collection 2 is used across sensors as it comes by default, as Earth Engine's FAQ recommends; LT-GEE 0.2.0 (Collection 2) does the same. LT-GEE 0.1 (Collection 1) took OLI to ETM+ with the RMA lines of Roy et al. (2016). Its `harmonizationRoy` computed `(OLI - intercept) / slope` from the ETM+ → OLI line, and `harmonize="oli_to_etm"` with `fit="rma"` is the same computation. The RMA line is symmetric, so OLI → ETM+ → OLI is the identity. The two OLS directions each have their own published line. The adjustment comes before the reduction, so in `build_annual_composites` and `build_spectral_temporal_metrics` the scene the medoid picks, the median and the indices all see the adjusted values.
 
@@ -117,8 +119,8 @@ Builds one cloud-masked composite per year from a STAC catalog: the annual stack
 | `bands` | `list[str]` | `None` | Bands to composite, e.g. `["nir08", "swir22"]` for NBR. Required. |
 | `cloud_cover_max` | `int` | `30` | Maximum scene cloud cover, in percent. |
 | `method` | `str` | `"median"` | `"median"` (per band), `"medoid"` (the real observation closest to the multi-band median) or `"bap"` (the best available pixel: each pixel's clear observation of the highest score, every band from that date; below). |
-| `apply_cloud_mask` | `bool` | `True` | Mask clouds and shadows with the collection's QA band. `False` together with `mask` is an error. |
-| `mask` | `list[str]` | `None` | What the QA band masks, as in `build_time_series` (`("cloud", "shadow", "snow")` is LT-GEE's default). With `"bap"`, a pixel masked as snow or water is not an observation and does not lower its neighbours' score; the cloud distance comes from the cloud classes in `mask`. Needs a collection with a known QA band. |
+| `apply_cloud_mask` | `bool` | `True` | Mask with the collection's QA band, by what `mask` says. `False` does not load the QA band. `False` together with `mask` is an error. |
+| `mask` | `list[str]` | `None` | What the QA band masks, as in `build_time_series`: by default cloud, shadow, cirrus and snow (`"none"` masks only the pixels without data; `("cloud", "shadow", "snow")` is LT-GEE's default). With `"bap"`, a pixel masked as snow or water is not an observation and does not lower its neighbours' score; the cloud distance comes from the cloud classes in `mask`. Needs a collection with a known QA band. |
 | `harmonize`, `fit` | `str` | `None`, `"rma"` | Roy et al. (2016) between Landsat sensors, per scene and before the composite, as in `build_time_series`. |
 | `target_doy` | `float` | `None` | `"bap"`: the day of the year the composite aims at (default: the middle of `season`). |
 | `doy_sigma` | `float` | `30.0` | `"bap"`: days from the target at which the day's score falls to 0.61 (`exp(-0.5 (days / doy_sigma)²)`). |
@@ -138,9 +140,9 @@ Builds one cloud-masked composite per year from a STAC catalog: the annual stack
 
 **Returns** a lazy float32 `xarray.DataArray` `(time, band, y, x)` of reflectance, with `time` on January 1st of each year and a `year` coordinate. Years without scenes are NaN, so the time axis has no gaps.
 
-`attrs["mask"]` lists the classes the QA band masked (`"cloud,shadow,cirrus"` by default), and `attrs["harmonized"]` is present when `harmonize` was given. `attrs["scenes"]` is a JSON string, `{"2019": ["LC08_L2SP_...", ...], ...}`: the ids of the scenes read for each year (a string because netCDF attributes cannot hold a dict; `json.loads` it). With `clear_count=True` the coordinate `n_clear`, `(time, y, x)` of int16, holds each pixel's clear observations of the year: the QA band's clear, after `mask`, with a value in every composited band (0 in years without scenes). Both survive `to_netcdf`; `save_raster` writes the bands and leaves them out.
+`attrs["mask"]` lists the classes the QA band masked (`"cloud,shadow,cirrus,snow"` by default), and `attrs["harmonized"]` is present when `harmonize` was given. `attrs["scenes"]` is a JSON string, `{"2019": ["LC08_L2SP_...", ...], ...}`: the ids of the scenes read for each year (a string because netCDF attributes cannot hold a dict; `json.loads` it). With `clear_count=True` the coordinate `n_clear`, `(time, y, x)` of int16, holds each pixel's clear observations of the year: the QA band's clear, after `mask`, with a value in every composited band (0 in years without scenes). Both survive `to_netcdf`; `save_raster` writes the bands and leaves them out.
 
-Changed in the Landsat composites: the Landsat mask also excludes cloud shadow (it kept only the clear bit), Landsat 7 scenes after 2003-05-31 are dropped by default (`"median"`, `"medoid"`), and where `epsg` is the scenes' UTM zone the grid is Landsat's own lattice (edges at 15 mod 30 m) instead of multiples of 30 m. Pass `slc_off=True` and `align="resolution"` for the old grid and scenes; the mask has no switch.
+Changed in the Landsat composites: the Landsat mask also excludes cloud shadow (it kept only the clear bit), Landsat 7 scenes after 2003-05-31 are dropped by default (`"median"`, `"medoid"`), and where `epsg` is the scenes' UTM zone the grid is Landsat's own lattice (edges at 15 mod 30 m) instead of multiples of 30 m. Pass `slc_off=True` and `align="resolution"` for the old grid and scenes. The mask is the one of every function (see [`build_time_series`](#build_time_series)); `mask="none"` or `apply_cloud_mask=False` turn it off.
 
 ```python
 import zeit
@@ -201,8 +203,8 @@ Builds per-year spectral temporal metrics (STMs) from a STAC catalog: the median
 | `metrics` | `list[str]` | `('median', 'p10', 'p25', 'p75', 'p90', 'std')` | `median`, `mean`, `std` (population), `min`, `max`, `iqr` (p75 − p25), `count` (clear observations) or any integer percentile such as `p5`. |
 | `band_map` | `dict` | `None` | Asset of each band role, e.g. `{"nir": "B8A"}`. Known for Landsat Collection 2 and Sentinel-2 L2A on Planetary Computer and Earth Search; needed for other collections. |
 | `cloud_cover_max` | `int` | `30` | Maximum scene cloud cover, in percent. |
-| `apply_cloud_mask` | `bool` | `True` | Mask clouds and shadows with the collection's QA band. `False` together with `mask` is an error. |
-| `mask` | `list[str]` | `None` | What the QA band masks, as in `build_time_series`. |
+| `apply_cloud_mask` | `bool` | `True` | Mask with the collection's QA band, by what `mask` says. `False` does not load the QA band. `False` together with `mask` is an error. |
+| `mask` | `list[str]` | `None` | What the QA band masks, as in `build_time_series`: cloud, shadow, cirrus and snow by default; `"none"` masks only the pixels without data. |
 | `harmonize`, `fit` | `str` | `None`, `"rma"` | Roy et al. (2016) between Landsat sensors, per scene and before the indices, as in `build_time_series`. |
 | `resolution` | `float` | `30` | Output pixel size, in units of `epsg`. |
 | `epsg` | `int` | `4326` | Output coordinate reference system. |
@@ -305,7 +307,7 @@ Builds harmonised Landsat 5/7/8/9 composites on Google Earth Engine and download
 | `project` | `str` | `None` | Google Cloud project used to initialise Earth Engine. Recommended. |
 | `metrics` | `list` | `('median', 'p10', 'p25', 'p75', 'p90', 'std')` | With `composite_type="stm"`: `median`, `mean`, `std`, `min`, `max`, `iqr`, `count` or a percentile such as `"p10"`. |
 | `bands` | `list` | `None` | Deprecated name of `indices` (warns). |
-| `mask` | `list[str]` | `None` | The classes the `QA_PIXEL` masks, with the bits of [`build_time_series`](#build_time_series): `"cloud"`, `"shadow"`, `"cirrus"`, `"snow"`, `"water"`. `None` keeps the former rule, bits 3 (cloud) and 4 (cloud shadow) only. `("cloud", "shadow", "snow")` is LT-GEE's default. |
+| `mask` | `list[str]` | `None` | The classes the `QA_PIXEL` masks, with the bits of [`build_time_series`](#build_time_series): `"cloud"`, `"shadow"`, `"cirrus"`, `"snow"`, `"water"`. `None` is the default, `("cloud", "shadow", "cirrus", "snow")` (before 3.13 only bits 3 and 4); water is not masked. `"none"` masks only the fill. `("cloud", "shadow", "snow")` is LT-GEE's default. |
 | `harmonize`, `fit` | `str` | `None`, `"rma"` | `"oli_to_etm"` (Landsat 8/9 to ETM+, LT-GEE 0.1's `harmonizationRoy` with `"rma"`) or `"etm_to_oli"` (Landsat 5/7 to OLI), with the lines of Roy et al. (2016) in reflectance, per image and before the composite. The line is applied to the image's digital numbers as an equivalent line in DN units. `None` leaves the sensors as they come, as LT-GEE 0.2.0 does. Checked before Earth Engine is contacted. |
 
 </div>
@@ -454,9 +456,9 @@ zeit.io.load_raster(
     source, *, dates=None, start_year=None, band=None, chunks=None,
     clip=None, masked="auto", pattern=None, date_format=None,
     recursive=False, like=None, crs=None, res=None, resampling="auto",
-    validate=None, scale=False, qa=None, qa_rule=None, bands=None,
-    window=None, pixel=None, extent=None, tap=False, nodata=None, dtype=None,
-    cutline=None,
+    validate=None, scale=False, qa=None, qa_rule=None, mask=None,
+    bands=None, window=None, pixel=None, extent=None, tap=False,
+    nodata=None, dtype=None, cutline=None,
 )
 ```
 
@@ -497,6 +499,7 @@ Without dates, the band axis keeps the name `band` and the algorithms ask for `y
 | `scale` | `bool` | `False` | Apply the `scale_factor` and `add_offset` each band stores (`value * scale + offset`, after NoData became NaN). Bands without them stay as they are (an Int16 file with no scale keeps its type); the files of a folder each use their own. Not for NetCDF/Zarr stores or `DataArray` sources, already decoded. Needs `masked` `"auto"` or `True`. Landsat files with a quality band (scales that differ by band) load without rioxarray's "Scales differ across bands" warning, which does not apply when Zeit reads the scales itself (`scale=True`) or only one `band` is read. |
 | `qa` | band, path, glob, list or `DataArray` | `None` | A quality band: the cube comes back with NaN where the observation is not usable by `qa_rule`. A band number reads it from the same files, like `band=` (`qa=7`: the Fmask of Landsat files of a date); anything else is another source with the same dates and grid, read with the same `clip`, `window`/`pixel`, `like`... (nearest cell). Integer data becomes float. |
 | `qa_rule` | `str` | `None` | With `qa`: `"fmask"`, `"landsat_c2"`, `"nonzero"`, `"scl"`, `"hls_fmask"` or `"force"`, see [`qa_mask`](#qa_mask). |
+| `mask` | `list[str]` or `str` | `None` | With `qa` and a rule that has classes (`"landsat_c2"`, `"scl"`, `"hls_fmask"`, `"fmask"`): what the quality band masks, as in [`qa_mask`](#qa_mask). `None` is the default, cloud, shadow, cirrus and snow; `"none"` masks only the pixels without data. Not allowed without `qa`, nor with `"nonzero"` or `"force"`. |
 | `bands` | `dict` | `None` | Bands by role, `{"blue": 1, "red": 3, "nir": 4}`: name to band (as `band=`). Gives a `(time, band, y, x)` cube whose `band` coordinate holds the names, in the order of the dict. Not with `band`. |
 | `window` | `(col0, row0, col1, row1)` | `None` | Read only a window of the raster's own pixels (the end is exclusive), no CRS needed. The cells keep their coordinates and transform. A file is read in the window only. Not with `clip`, `like`, `crs` or `res`. |
 | `pixel` | `(col, row)` | `None` | Read one pixel, as a `(time,)` series (`(time, band)` with several bands) with scalar `x` and `y` coordinates. Only that pixel is read from each file, so it takes a fraction of a second in a stack of many gigabytes. Same restrictions as `window`. |
@@ -704,24 +707,28 @@ pheno = zeit.phenology(ndvi, weights=weights)
 
 <!-- sig: zeit.qc.qa_mask -->
 ```python
-zeit.qc.qa_mask(qa, rule)
+zeit.qc.qa_mask(qa, rule, mask=None)
 ```
 
-The observations a quality band keeps, as a boolean "usable" mask (the rules Janus applies to a quality band). A code counts when it is a number of 0 or more (fractions are cut); NaN, negative values and the raster's NoData are never usable. Exported as `zeit.qa_mask`; `load_raster(..., qa=, qa_rule=)` applies it while reading.
+The observations a quality band keeps, as a boolean "usable" mask (the rules Janus applies to a quality band). A code counts when it is a number of 0 or more (fractions are cut); NaN, negative values and the raster's NoData are never usable. Exported as `zeit.qa_mask`; `load_raster(..., qa=, qa_rule=, mask=)` applies it while reading.
 
 <div class="params" markdown>
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `qa` | array, `DataArray` or path | required | The quality band (lazy if the `DataArray` is). |
-| `rule` | `str` | required | `"fmask"`: 0 clear land and 1 water usable (2 shadow, 3 snow, 4 cloud, 255 fill masked). `"landsat_c2"`: QA_PIXEL bits 0 fill, 1 dilated cloud, 3 cloud, 4 shadow and 5 snow clear (`code & 0x3B == 0`). `"nonzero"`: any code but 0. `"scl"`: Sentinel-2 SCL 4 vegetation, 5 bare soil, 6 water. `"hls_fmask"`: HLS v2.0 Fmask bits 1 to 4 (cloud, adjacent, shadow, snow or ice) clear, and not 255. `"force"`: FORCE's QAI under FORCE's default `SCREEN_QAI`: bit 0 (no data), bits 1-2 (cloud state 1 to 3), 3 (shadow), 4 (snow), 8 (sub-zero) and 9 (saturation) clear; water, aerosol, low sun, illumination, slope and water vapour flags do not mask. |
+| `rule` | `str` | required | `"landsat_c2"`, `"scl"`, `"hls_fmask"` and `"fmask"` follow the classes below, with `mask`. `"nonzero"`: any code but 0 (no `mask`). `"force"`: FORCE's QAI under FORCE's default `SCREEN_QAI`: bit 0 (no data), bits 1-2 (cloud state 1 to 3), 3 (shadow), 4 (snow), 8 (sub-zero) and 9 (saturation) clear; water, aerosol, low sun, illumination, slope and water vapour flags do not mask (no `mask`; FORCE has its own `SCREEN_QAI`). |
+| `mask` | `list[str]` or `str` | `None` | The classes masked, for the four rules with classes: names from `"cloud"`, `"shadow"`, `"cirrus"`, `"snow"`, `"water"` (a single name may be a string). `None` is `("cloud", "shadow", "cirrus", "snow")`: water is not masked. `"none"` or an empty list masks only the pixels without data. Not allowed with `"nonzero"` or `"force"`. |
 
 </div>
+
+One convention for the four rules, with the classes and bits of the table in [`build_time_series`](#build_time_series): by default `"landsat_c2"` keeps a pixel when the fill, dilated cloud, cloud, shadow, cirrus and snow bits are 0 and the clear bit (6) is 1; `"scl"` keeps every class but 0, 1, 2, 3, 8, 9, 10 and 11 (7, unclassified, stays); `"hls_fmask"` keeps a pixel with bits 0 to 4 at 0 and not 255; `"fmask"` keeps 0 (clear land) and 1 (water) and masks 2 (shadow), 3 (snow), 4 (cloud) and 255 and above. Add `"water"` to `mask` to mask water too.
 
 **Returns** a boolean array or `DataArray` with the input's dims and coordinates.
 
 ```python
 usable = zeit.qa_mask(cube.sel(band="fmask"), "fmask")
+usable = zeit.qa_mask(cube.sel(band="fmask"), "fmask", mask=("cloud", "shadow", "snow", "water"))   # water too
 clear = cube.sel(band="nir").where(usable)
 ```
 

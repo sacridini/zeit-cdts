@@ -110,7 +110,7 @@ Annual composites from a STAC catalog, built by each computer for the tiles it p
 | `index` | `str` | `None` | `"NBR"`, `"NDVI"`, ...: one index instead of the bands. |
 | `scale` | `float` | `10000.0` | With an integer `dtype`, values are written as `value * scale`. |
 | `dtype` | `str` | `"int16"` | `"int16"`, `"int32"` (NoData: the type's minimum) or `"float32"` (values as they are). |
-| `**options` | | | Of `build_annual_composites`: `source`, `collection`, `start_year`, `end_year`, `season`, `bands` (required), `cloud_cover_max`, `method`, `apply_cloud_mask`, `resolution`, `epsg`, `chunksize`. Without `epsg`, each tile is built in its own UTM zone, so `resolution` (30 by default) is in metres. |
+| `**options` | | | Of `build_annual_composites`: `source`, `collection`, `start_year`, `end_year`, `season`, `bands` (required), `cloud_cover_max`, `method`, `apply_cloud_mask`, `mask`, `resolution`, `epsg`, `chunksize`. `mask` is the QA mask of [`build_time_series`](data.md#build_time_series): cloud, shadow, cirrus and snow by default, `"none"` for the pixels without data only. Without `epsg`, each tile is built in its own UTM zone, so `resolution` (30 by default) is in metres. |
 
 </div>
 
@@ -137,7 +137,7 @@ Annual medoid composites from Earth Engine, downloaded by each computer for the 
 | `project` | `str` | `None` | Google Cloud project for Earth Engine. |
 | `method` | `str` | `"auto"` | Download method of `download_gee_image`: `"auto"`, `"direct"` or `"drive"`. |
 | `scale`, `dtype` | | `10000.0`, `"int16"` | As in `stac_tiles`. |
-| `mask`, `harmonize`, `fit` | | `None`, `None`, `"rma"` | As in [`download_gee_timeseries`](data.md#download_gee_timeseries). They enter the tile recipe only when given, so the recipes made before them keep their cache keys. |
+| `mask`, `harmonize`, `fit` | | `None`, `None`, `"rma"` | As in [`download_gee_timeseries`](data.md#download_gee_timeseries): `mask=None` is cloud, shadow, cirrus and snow (the same as `stac_tiles`). The tile recipe key includes the Zeit version, so tiles cached by 3.12 or earlier are rebuilt. |
 
 </div>
 

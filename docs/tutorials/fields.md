@@ -72,7 +72,7 @@ img2000, img2019 = mosaic(2000), mosaic(2019)
 ```
 
 !!! warning "What the stock tools do not do yet"
-    `build_annual_composites` has no platform filter (Landsat 7 after its scan-line failure, with stripes, enters the 2019 median or medoid; `method="bap"` only downweights it), its Landsat mask is the clear bit of QA_PIXEL alone, which keeps cloud shadow, and it rounds the grid to multiples of 30 m, 15 m off Landsat's own. The mosaics of this page come from `benchmarks/fields/validation/mosaics.py`, which fixes the three for its own use (platforms, a mask that includes shadow and the exact lattice) and is what the sensitivity analysis (see below) was run on.
+    `build_annual_composites` has no platform filter (Landsat 7 after its scan-line failure, with stripes, enters the 2019 median or medoid; `method="bap"` only downweights it), its Landsat mask before 3.13 was the clear bit of QA_PIXEL alone (it kept cloud shadow; now it masks cloud, shadow, cirrus and snow), and it rounds the grid to multiples of 30 m, 15 m off Landsat's own. The mosaics of this page come from `benchmarks/fields/validation/mosaics.py`, which fixes the three for its own use (platforms, a mask that includes shadow and the exact lattice) and is what the sensitivity analysis (see below) was run on.
 
 `docs/scripts/make_fields_figures.py` rebuilds the two mosaics, the polygons, every number and every figure of this page (`plan`, `download`, `run`), with `random_state=0`.
 

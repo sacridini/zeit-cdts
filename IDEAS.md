@@ -4564,6 +4564,7 @@ pelo Drive (`downloader`) não dependem do sensor.
   `("cloud", "shadow", "cirrus")` o padrão quando `mask=None`.
   - Como muda o resultado de quem já usa, sai com nota na documentação e na versão.
   - `mask="legacy"` reproduz os bits 3 e 4 de hoje, por uma versão, para quem precisar comparar.
+  - **Feito na 3.13.0 pela Fase 31**, sem `mask="legacy"`: o padrão do GEE passou a ser o mesmo do STAC (agora nuvem, sombra, cirro e neve).
 - **Testes.** O `FakeEE` de `tests/test_gee_harmonization.py` registra o `bitwiseAnd` com a
   máscara 0x1F (bits 0 a 4) e a igualdade com a regra `landsat_c2` do `qa_mask`, em códigos
   feitos à mão.
@@ -4673,6 +4674,67 @@ pelo Drive (`downloader`) não dependem do sensor.
   tamanho a 10 m.
 - O `docs/api` ganha `sensor=`, `cloud=`, `cs_band=`, `cs_threshold=` e `nir=`.
 - A mudança da máscara do Landsat (30a) é dita na página da versão.
+
+## Fase 31: uma máscara de QA só, ligada por padrão (pedido de 2026-12-18) — **Feito** (3.13.0)
+
+Pedido: mascarar neve, água, sombra etc. por padrão em todas as funções, no Zeit e no Janus, de
+preparação e de download; quem não quiser mascarar tem que dizer isso explicitamente.
+
+**A decisão:**
+- Padrão: **nuvem, sombra, cirro e neve**, mais os pixels sem dado (sempre).
+- **A água fica fora do padrão.** Mascarar água esconde áreas queimadas que o Fmask e o Sen2Cor
+  chamam de água, reservatórios, cheias, arroz irrigado, rios que mudam de lugar e os índices de
+  água. Quem quer, usa `mask=("cloud", "shadow", "cirrus", "snow", "water")`.
+- Desligar só explicitamente: `mask="none"` (ou lista vazia) mascara só os pixels sem dado;
+  `apply_cloud_mask=False` nos construtores do STAC nem carrega a banda de QA.
+- Os algoritmos com lógica própria de QA mantêm a original: `ccdc`, `sccd`, `run_ccdc*` (códigos
+  do Fmask de `qa_to_fmask`, que não muda), `tmask`, `coded` (`cloud_threshold`), a regra
+  `"force"` e `level2` / `load_level2_series` / `level2_series` (o `SCREEN_QAI` do FORCE), as
+  funções de pesos `qc_*`, o `clear=` do `sentinel2_resmerge` e os `weights` de fenologia e
+  suavização.
+
+**As quatro convenções que isto substitui:**
+- `qa_mask`: `"landsat_c2"` sem cirro e sem exigir o bit de claro; `"scl"` só com 4, 5 e 6;
+  `"hls_fmask"` com os bits 1 a 4; `"fmask"` com 0 e 1.
+- Os construtores do STAC: nuvem, sombra, cirro e fill, com a neve clara.
+- `build_time_series`: sem máscara por padrão.
+- O GEE: só os bits 3 e 4 do `QA_PIXEL`.
+
+**As classes (iguais em toda função):**
+
+| Classe | Landsat C2 `QA_PIXEL` | Sentinel-2 SCL | HLS Fmask | Códigos do Fmask |
+| :--- | :--- | :--- | :--- | :--- |
+| sempre | bit 0 (fill) | 0, 1, 2 | 255 | 255 e códigos > 4 |
+| `cloud` | bits 1 e 3; o bit 6 (claro) tem que estar ligado | 8, 9 | bits 1 e 2 | 4 |
+| `shadow` | bit 4 | 3 | bit 3 | 2 |
+| `cirrus` | bit 2 | 10 | bit 0 (reservado no HLS v2.0) | |
+| `snow` | bit 5 | 11 | bit 4 | 3 |
+| `water` | bit 7 | 6 | bit 5 | 1 |
+
+O SCL 7 (não classificado) continua claro.
+
+**Por função (antes → agora):**
+- `qa_mask`: `"landsat_c2"` também mascara cirro e exige o bit de claro; `"scl"` mantém o 7;
+  `"hls_fmask"` também mascara o bit 0; `"fmask"` não muda. Ganha `mask=`; `"nonzero"` e
+  `"force"` não mudam e não aceitam `mask`.
+- `load_raster(..., qa=, qa_rule=)`: ganha `mask=`, só com `qa=`.
+- `build_time_series`: passa a mascarar por padrão quando a coleção tem banda de QA conhecida (MODIS
+  e Sentinel-1 ficam como estão, sem aviso); com `dtype` inteiro, os números digitais mascarados
+  viram 0, o sem-dado do cubo inteiro, em vez do erro de antes.
+- `build_annual_composites`, `build_spectral_temporal_metrics`, `stac_tiles`: passam a mascarar a
+  neve.
+- `download_gee_timeseries`, `download_gee_timeseries_drive`, `get_harmonized_collection`,
+  `apply_cloud_mask` e `gee_tiles`: da regra dos bits 3 e 4 para a mesma do STAC (também fill,
+  nuvem dilatada, cirro e neve). Isto fecha a 30a.
+- Para chegar perto dos resultados antigos: `mask=("cloud", "shadow", "cirrus")` reproduz a regra
+  dos construtores do STAC da 3.12 para Landsat e SCL; `build_time_series(..., apply_cloud_mask=False)`
+  o padrão antigo, sem máscara.
+- Os tiles em cache da 3.12 são refeitos: a chave da receita inclui a versão do Zeit.
+
+**Documentação:** a seção "Zeit 3.13: one cloud mask" de `docs/getting-started/migrating.md`, a
+tabela única de classes em `docs/api/data.md` e os tutoriais do STAC e do GEE.
+
+**Próximo passo:** o Janus recebe a mesma convenção.
 
 ## Para depois
 

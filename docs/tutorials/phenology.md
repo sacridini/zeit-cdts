@@ -109,7 +109,7 @@ cube_raw = zeit.build_time_series(
     start_date="2019-07-01",
     end_date="2022-06-30",        # 3 full crop years: 2019/20, 2020/21, 2021/22
     bands=["red", "nir"],
-    apply_cloud_mask=True,        # Drops clouds/shadows using the SCL band automatically
+    apply_cloud_mask=True,        # Optional (the default): drops cloud, shadow, cirrus and snow using the SCL band
 )
 ```
 

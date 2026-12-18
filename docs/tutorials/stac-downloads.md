@@ -51,8 +51,8 @@ cube_tiles_l8 = zeit.build_time_series(
 
 ## 2. Mask clouds
 
-Zeit can automatically identify the satellite platform (Sentinel-2, Landsat) and apply semantic cloud masking natively before returning the cube. Just pass `apply_cloud_mask=True`. 
-This will automatically download the respective Quality Assurance (QA) band (like `scl` for Sentinel) and mask out clouds, shadows, and cirrus.
+Zeit can automatically identify the satellite platform (Sentinel-2, Landsat) and apply semantic cloud masking natively before returning the cube. Masking is on by default for these collections (`apply_cloud_mask=None`). 
+Zeit downloads the respective Quality Assurance (QA) band (like `scl` for Sentinel) and masks clouds, shadows, cirrus and snow.
 
 ```python
 cube_clean = zeit.build_time_series(
@@ -62,17 +62,17 @@ cube_clean = zeit.build_time_series(
     start_date="2022-01-01",
     end_date="2022-12-31",
     bands=["red", "green", "blue", "nir"],
-    apply_cloud_mask=True # Clouds are masked out!
+    apply_cloud_mask=True # Optional: this is already the default for Sentinel-2
 )
 ```
 
-Snow and water stay clear by default: they are surfaces, not defects. `mask=` chooses the classes that are removed, from `"cloud"`, `"shadow"`, `"cirrus"`, `"snow"` and `"water"`; for example, `mask=("cloud", "shadow", "cirrus", "snow")` also removes snow. The QA bits of each class are listed in [`build_time_series`](../api/data.md#build_time_series).
+Water is not masked by default: Fmask and Sen2Cor call water some burned areas, reservoirs, floods, irrigated rice and moving rivers, and the water indices need it. `mask=` chooses the classes that are removed, from `"cloud"`, `"shadow"`, `"cirrus"`, `"snow"` and `"water"`; for example, `mask=("cloud", "shadow", "cirrus", "snow", "water")` also removes water. Opting out is explicit: `mask="none"` masks only the pixels without data, and `apply_cloud_mask=False` does not load the QA band. The QA bits of each class are listed in [`build_time_series`](../api/data.md#build_time_series). The same default holds in `build_annual_composites`, `build_spectral_temporal_metrics`, `stac_tiles`, `load_raster(qa=)`, `qa_mask` and the Earth Engine downloads.
 
 ## 3. Other sensors (MODIS and Sentinel-1)
 
 `build_time_series` is not hardcoded to Sentinel-2/Landsat — it talks to any STAC API, so switching `source`/`collection`/`bands` is enough to pull other sensors from a catalog that hosts them. Microsoft Planetary Computer is the most complete public option for MODIS and Sentinel-1.
 
-**Caveat:** `apply_cloud_mask=True` only knows how to decode Sentinel-2's `scl` and Landsat's `qa_pixel` bands (see `zeit/cube.py`). For MODIS and Sentinel-1, leave `apply_cloud_mask=False` and handle QA/no cloud-masking as shown below.
+**Caveat:** the mask only knows how to decode Sentinel-2's `scl`, Landsat's `qa_pixel` and HLS's `Fmask` bands. For MODIS and Sentinel-1 the default leaves the cube as it is, without a warning (`apply_cloud_mask=True` there warns that nothing was masked); handle QA/no cloud-masking as shown below.
 
 **MODIS (vegetation indices, 250m/16-day)**
 
@@ -120,7 +120,7 @@ Neither `earth_search` nor `brazil_data_cube` currently expose MODIS or Sentinel
 
 **Landsat and Sentinel-2 in one series**
 
-HLS (Harmonized Landsat Sentinel-2) has both sensors processed alike, on one 30 m grid, with Sentinel-2 adjusted to Landsat 8's bands. Planetary Computer serves its two products; asking for both, with the bands named by role, gives one series sorted by time, each band read from its own product's asset (the NIR is L30's `B05` and S30's `B8A`) and the `Fmask` band masking clouds and shadows:
+HLS (Harmonized Landsat Sentinel-2) has both sensors processed alike, on one 30 m grid, with Sentinel-2 adjusted to Landsat 8's bands. Planetary Computer serves its two products; asking for both, with the bands named by role, gives one series sorted by time, each band read from its own product's asset (the NIR is L30's `B05` and S30's `B8A`) and the `Fmask` band masking clouds, shadows, cirrus and snow:
 
 ```python
 hls = zeit.build_time_series(
@@ -174,9 +174,9 @@ zeit.save_raster(nbr, "nbr_1985_2024.tif")
 ```
 
 !!! note "Matching LT-GEE"
-    LT-GEE masks cloud, shadow and snow by default. In mountains, snow left in the composite
-    reads as a disturbance or a recovery. Pass `mask=("cloud", "shadow", "snow")` to mask
-    what LT-GEE masks. The current LT-GEE (0.2.0, Collection 2) does not adjust reflectance
+    LT-GEE masks cloud, shadow and snow by default. Zeit masks the same classes and also cirrus,
+    and water stays clear. In mountains, snow left in the composite reads as a disturbance or
+    a recovery. Pass `mask=("cloud", "shadow", "snow")` to mask exactly what LT-GEE masks. The current LT-GEE (0.2.0, Collection 2) does not adjust reflectance
     between sensors, and neither does Zeit by default. To reproduce LT-GEE 0.1, which took
     Landsat 8 to ETM+ with Roy et al. (2016), add `harmonize="oli_to_etm"`. The adjustment is
     applied to each scene before the medoid is chosen.
