@@ -4353,8 +4353,9 @@ entrada ARD ou QAI, não quando a entrada já é um índice. O que o fonte faz:
   - O núcleo sozinho leva 3,23 s e 0,58 s.
   - O wrapper soma cerca de 0,5 s com a conversão para int16 e as transposições de `(time, pixel)`
     para séries e de volta.
-  - **Pendente:** o núcleo pode ler o layout `(time, pixel)` direto, sem as transposições, e falta
-    ver os 17% do núcleo com 1 thread.
+  - **Resolvido em 7a5a804.** O núcleo passou a ler o layout `(time, pixel)` direto, em blocos de
+    64 pixels, e o resíduo é calculado em i32, o `int` do próprio C.
+  - Tempos novos: 2,63 s (1 thread), 0,48 s (6) e 0,38 s (8), com as mesmas máscaras.
 
 **29b, as flags da QAI configuráveis.** `qa_mask(qai, "force", flags=None)`. `None` mantém a
 lista padrão de hoje (0x31F). Uma lista usa os nomes do `SCREEN_QAI`, na lógica do
@@ -4411,6 +4412,39 @@ mosaic=True, chunks="auto")`.
   - o `.til`, as faixas de tile e o mosaico de 2 × 2 tiles igual aos tiles lidos um a um;
   - o filtro dentro do leitor igual a `screen_noise` chamado à mão;
   - SEN2A + SEN2B no mesmo dia.
+
+**29c: o que foi feito (2026-12-18, sem release)**
+
+- `zeit.load_force_ard` em `zeit/_force_ard.py`.
+  - Além do proposto, aceita `x_tiles=`/`y_tiles=` e `ignore_landsat7_after=` (o
+    `DATE_IGNORE_LANDSAT_7`).
+  - `chunks=None` lê na hora e grava as contagens do filtro.
+- **O que se conferiu no fonte:**
+  - o `datacube-definition.prj` tem 7 linhas `TAG = valor` (`cube-cl.c:255-261` e `:359-380`); uma
+    tag que falta é um erro;
+  - o `.til` tem a contagem na primeira linha e os caracteres `[1:5]` e `[7:11]` de cada tile
+    (`tile-cl.c:40-85`);
+  - a lista de tiles se cruza com as faixas;
+  - os arquivos vêm do `list_ard`: a extensão, `BOA` e o sensor por substring, a data nos 8
+    primeiros caracteres, e a ordem do `alphasort` (`SEN2A` antes de `SEN2B` no mesmo dia, como
+    duas observações);
+  - o `DOY_RANGE` com `min ≥ max` dá a volta no ano, e `min == max` deixa o ano inteiro: um defeito
+    do FORCE, reproduzido e documentado;
+  - as bandas comuns seguem a ordem do primeiro sensor;
+  - a tabela de bandas é conferida contra o `misc/runtime-data/sensors.json` do FORCE quando ele
+    existe.
+- **A banda do filtro** é a primeira, na ordem do sensor, entre as lidas; `noise_band=` pode pedir
+  uma banda fora de `bands`, que é lida e descartada.
+- **Datas repetidas:** `interpolate` (todos os métodos), `temporal_metrics` e
+  `interpolate` → `polar_metrics` aceitam.
+- **Contra o `force-higher-level`:** a parte `noise` do `force_tsa.py` passou a ler pelo
+  `load_force_ard`.
+  - A TSS dele é igual, observação por observação, à cadeia feita à mão.
+  - O conjunto de observações é o mesmo do FORCE em 100% dos pixels, no Sentinel-2A e no
+    Landsat 8, com `bands=["RED","NIR"]` e com o azul.
+- **Ficou de fora:**
+  - o Sentinel-1 e o `SPECTRAL_ADJUST` no leitor (o `spectral_adjust` é chamado depois);
+  - um cubo real maior que 100 × 100 pixels.
 
 **29d, o PCT.** `zeit.polar_coordinates(tsi, *, dates=None, band=None, chunks=None,
 n_jobs=-1)`. Devolve `(component=["x", "y"], time, y, x)`, os produtos PCX e PCY do FORCE.

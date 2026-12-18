@@ -37,8 +37,8 @@ Sentinel-2A cube and the Landsat 8, 7 and 5 ones): ``force_tsa.sh`` with ``ONLY=
 ``DEST=workdir("force_specadjust")/<sensor>``); the input is FORCE's own TSS of the six bands, so that nothing but the
 arithmetic is compared, and the truncation is FORCE's ``(short)``.
 
-``noise`` (the filter of FORCE's quality screening, ``zeit.screen_noise``, in the chain: BOA and QAI -> ``qa_mask`` ->
-``screen_noise`` on the blue band -> NDVI -> ``.where(keep)`` -> TSS -> RBF TSI, the yearly and monthly folds and the 39 polar
+``noise`` (the filter of FORCE's quality screening, ``zeit.screen_noise``, in the chain: ``zeit.load_force_ard`` over the
+cube FORCE made (BOA and QAI -> ``qa_mask`` -> ``screen_noise`` on the band FORCE reads -> NDVI -> ``.where(keep)`` -> TSS -> RBF TSI, the yearly and monthly folds and the 39 polar
 metrics, against ``ABOVE_NOISE = 3`` ``BELOW_NOISE = 1``): ``NOISE=1 force_tsa.sh`` (a workdir and a ``DEST`` of its own,
 ``workdir("force_noise_tsa")/<SENSOR>``; ``SENSOR=LND08`` for the Landsat 8 cube) makes the cube with ``--noise-cases`` and
 runs ``noise_off``, ``noise_tss``, ``noise_rbf`` and ``noise_rbf_off``. The TSS must keep the same observations in every pixel.
@@ -1317,6 +1317,27 @@ def noise_chain(boa, qai, dates, bands, red, nir, jobs, above, below, band="blue
     return valid, keep.values, keep.attrs, trunc16(ndvi.values).astype(np.int16), seconds
 
 
+def noise_chain_ard(folder, sensor, bands, above, below, jobs, noise_band=None):
+    """The same chain through ``zeit.load_force_ard`` over the cube's ``ard`` folder: the reader makes the QAI mask, runs the
+    filter on the raw band (``noise_band``, by default the shortest wavelength of ``bands``, as FORCE) and puts NaN where the
+    mask says; then NDVI as above. Returns FORCE's int16 NDVI TSS, the seconds of the whole read-and-filter and the dates."""
+    import dask
+    import zeit
+
+    t0 = time.perf_counter()
+    cube = zeit.load_force_ard(folder / "ard", sensors=[sensor], bands=bands, above_noise=above, below_noise=below,
+                               noise_band=noise_band)
+    with dask.config.set(scheduler="threads", num_workers=jobs):
+        values = cube.compute()
+    seconds = time.perf_counter() - t0
+    n, r = values.sel(band="NIR").values, values.sel(band="RED").values
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ratio = (n - r) / (n + r)
+    ndvi = np.where((ratio >= -1) & (ratio <= 1), ratio * np.float32(10000.0), np.nan)
+    dates = [d for d in values.time.dt.strftime("%Y%m%d").values]
+    return trunc16(ndvi).astype(np.int16), seconds, dates
+
+
 def _chain_finite(boa, red, nir):
     """Where FORCE's NDVI has a value (the sum is not 0 and the index is within -1 and 1)."""
     ratio = _ndvi_ratio(boa, red, nir)
@@ -1398,22 +1419,33 @@ def part_noise(jobs):
         print("=" * 118)
         print(f"{sensor}: {boa.shape[2] * boa.shape[3]} pixels x {nt} dates")
         want_off, d_off = ref.load("noise_off", "TSS")
-        runs = [("noise_off", "TSS", "red", 0.0, 0.0, "filter off (noise_off)"),
-                ("noise_tss", "TSS", "red", 3.0, 1.0, "ABOVE_NOISE=3 BELOW_NOISE=1, INDEX=NDVI: FORCE reads the red band (noise_tss)"),
+        # (config, FORCE product, band the filter reads, above, below, label, bands= of load_force_ard, noise_band=)
+        runs = [("noise_off", "TSS", "red", 0.0, 0.0, "filter off (noise_off)", ["RED", "NIR"], None),
+                ("noise_tss", "TSS", "red", 3.0, 1.0, "ABOVE_NOISE=3 BELOW_NOISE=1, INDEX=NDVI: FORCE reads the red band (noise_tss)",
+                 ["RED", "NIR"], None),
                 ("noise_tss_blue", "NDVI_TSS", "blue", 3.0, 1.0,
-                 "ABOVE_NOISE=3 BELOW_NOISE=1, INDEX=BLUE NDVI: FORCE reads the blue band (noise_tss_blue)"),
-                ("noise_tss", "TSS", "blue", 3.0, 1.0, "the same run (noise_tss) with Zeit reading the blue band: NOT what FORCE does")]
-        for config, product, band, above, below, name in runs:
+                 "ABOVE_NOISE=3 BELOW_NOISE=1, INDEX=BLUE NDVI: FORCE reads the blue band (noise_tss_blue)",
+                 ["BLUE", "RED", "NIR"], None),
+                ("noise_tss", "TSS", "blue", 3.0, 1.0, "the same run (noise_tss) with Zeit reading the blue band: NOT what FORCE does",
+                 ["RED", "NIR"], "BLUE")]
+        for config, product, band, above, below, name, load_bands, load_noise_band in runs:
             want, d_on = ref.load(config, product)
             assert [d[:8] for d in d_on] == dates, "the dates of the cube and of FORCE's TSS differ"
-            valid, keep, attrs, tss, seconds = noise_chain(boa, qai, dates, bands, red, nir, jobs, above, below, band)
+            valid, keep, attrs, tss_hand, seconds = noise_chain(boa, qai, dates, bands, red, nir, jobs, above, below, band)
+            tss, read_seconds, got_dates = noise_chain_ard(folder, sensor, load_bands, above, below, jobs, load_noise_band)
+            assert got_dates == dates, "load_force_ard lists other dates than the files"
+            same = int((tss != tss_hand).sum())
+            print(f"\n{sensor}, {name}: zeit.load_force_ard (read + QAI + filter + NaN, {read_seconds * 1000:.0f} ms, {jobs} threads) "
+                  f"equals the chain of the files read by hand in {tss.size - same} of {tss.size} observations")
+            if same:
+                _failed.append(f"{sensor} noise load_force_ard vs by hand ({name})")
             avail_f = want != NODATA
             avail_z = tss != NODATA                       # the mask and, as FORCE's index, nodata where red + NIR = 0
             diff_obs = avail_z != avail_f
             px_bad = diff_obs.any(0)
             npx = px_bad.size
             expected = band == "red" or config == "noise_tss_blue" or not above
-            print(f"\n{sensor}, {name}: Zeit's screen_noise {seconds * 1000:.0f} ms ({jobs} threads), band {band}")
+            print(f"{sensor}, {name}: Zeit's screen_noise {seconds * 1000:.0f} ms ({jobs} threads), band {band}")
             print(f"  TSS: the same valid observations in {npx - int(px_bad.sum())} of {npx} pixels "
                   f"({100.0 * (1 - px_bad.mean()):.3f} %); observations that differ: {int(diff_obs.sum())} of {avail_z.size}; "
                   f"FORCE keeps {int(avail_f.sum())}, Zeit {int(avail_z.sum())}")
@@ -1439,7 +1471,7 @@ def part_noise(jobs):
                     _failed.append(f"{sensor} noise removed/restored ({name})")
         # the products over FORCE's runs with the filter on and off, from Zeit's own TSS
         for above, below, config, label in ((3.0, 1.0, "noise_rbf", "filter on"), (0.0, 0.0, "noise_rbf_off", "filter off")):
-            _, keep, _, tss, _ = noise_chain(boa, qai, dates, bands, red, nir, jobs, above, below, "red")
+            tss, _, _ = noise_chain_ard(folder, sensor, ["RED", "NIR"], above, below, jobs)
             _noise_products(sensor, config, tss, dates, jobs, label)
         # how much the filter matters: FORCE's TSI with it against without it
         a, _ = ref.load("noise_rbf", "TSI")

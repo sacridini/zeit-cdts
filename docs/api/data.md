@@ -586,6 +586,54 @@ scenes = zeit.load_raster("scenes/", crs=32722, chunks="auto")          # two UT
 
 The cells start at the corner of the data's extent, so two rasters loaded this way do not necessarily line up: to combine sources, load the first with `crs=`/`res=` and the others with `like=` it.
 
+### `load_force_ard` { .api }
+
+<!-- sig: zeit.load_force_ard -->
+```python
+zeit.load_force_ard(
+    root, *, tiles=None, x_tiles=None, y_tiles=None, sensors=None,
+    start=None, end=None, doy=None, bands=None, flags=None,
+    above_noise=0.0, below_noise=0.0, noise_band=None, mosaic=True,
+    chunks="auto", ignore_landsat7_after=None,
+)
+```
+
+FORCE's Level 2 ARD datacube (what `force-level2` writes, and what the FORCE higher-level modules, the TSA among them, read) as one lazy cube `(time, band, y, x)`, with FORCE's own tile list, date and sensor filters, quality screening and noise filter. Exported as `zeit.load_force_ard`. The grid is read from `datacube-definition.prj` at the root (the projection, the origin and the tile size: `PROJECTION`, `ORIGIN_GEO_X/Y`, `ORIGIN_MAP_X/Y`, `TILE_SIZE_X/Y`); nothing is assumed. The files are `X0069_Y0042/<YYYYMMDD>_LEVEL2_<SENSOR>_BOA.tif` with the `..._QAI.tif` next to it, found as FORCE's `list_ard` finds them: any file of the tile whose name has `BOA` and the sensor and starts with the date (extension `.tif`, `.vrt`, `.dat`, `.bsq` or `.bil`), the QAI by replacing `BOA` with `QAI` in the name.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `root` | `str` or `Path` | required | The datacube folder (`DIR_LOWER`). |
+| `tiles` | `None`, `list[str]`, `str`, `Path` or `((x0, x1), (y0, y1))` | `None` | `FILE_TILE`: `None` is every tile of the folder; a list of `"X0069_Y0042"`; the path of a tile list (FORCE's `.til`: the number of tiles on the first line, a tile on each of the next); one tile name; or the ranges as a pair. |
+| `x_tiles`, `y_tiles` | `(first, last)` | `None` | `X_TILE_RANGE` and `Y_TILE_RANGE`, both ends included. With a list or file of tiles as well, a tile must pass both, as in FORCE. |
+| `sensors` | `list[str]` | `None` | `SENSORS`, as FORCE's `sensors.json` names them: `"LND04"` to `"LND09"`, `"LNDLG"`, `"MOD01"`, `"MOD02"`, `"MODIS"`, `"RGB"`, `"SEN2A"` to `"SEN2D"`, `"SEN2L"`; the lower-case `"sen2a"` and so on are the 4-band 10 m definition. `None`: every sensor of those found in the files. Sensors with different bands give the bands they share, in the first one's order. |
+| `start`, `end` | date | `None` | `DATE_RANGE`, both ends included, compared on FORCE's calendar of 365-day years (29 February is day 60, as is 1 March). |
+| `doy` | `(first, last)` | `None` | `DOY_RANGE` on FORCE's calendar (1-365). If `first < last` the days between; otherwise (a range across the new year) the days from `first` to 365 and from 1 to `last`. As in FORCE, `first == last` is every day, and a range with a 0 is no window. |
+| `bands` | `list[str]` | `None` | The bands to read, by FORCE's names: LND `BLUE GREEN RED NIR SWIR1 SWIR2`; SEN2 `BLUE GREEN RED REDEDGE1 REDEDGE2 REDEDGE3 BROADNIR NIR SWIR1 SWIR2`; MODIS has `SWIR0` before `SWIR1`. `None` is all of them. They come in FORCE's order, not the order given. |
+| `flags` | `list[str]` or `str` | `None` | `SCREEN_QAI`: the flags that mask, as `zeit.qa_mask(qai, "force", flags=)`. `None` is FORCE's default. |
+| `above_noise`, `below_noise` | `float` | `0.0`, `0.0` | `ABOVE_NOISE` and `BELOW_NOISE` of [`screen_noise`](time-series.md#screen_noise); both 0 is off. |
+| `noise_band` | `str` | `None` | The band the filter reads. By default **the shortest wavelength among the bands read**, as FORCE does (it reads the first of the bands its indices need): with `bands=None` that is `BLUE`; with `bands=["RED", "NIR"]` (`INDEX = NDVI`) it is `RED`. A band not in `bands` is read for the filter and left out of the cube. |
+| `mosaic` | `bool` | `True` | One cube on the common grid of the tiles, which are on one grid: nothing is resampled; a tile (or a date a tile lacks) is NaN. `False`: a dict `{"X0069_Y0042": cube}`, each tile with its own observations. |
+| `chunks` | `"auto"`, `dict` or `None` | `"auto"` | `"auto"`: 256 x 256 pixels, a few dozen dates a chunk. A dict of `time`, `band`, `y`, `x` sizes. `None` reads it all now and puts `removed` and `restored` (the filter's counts) in `attrs`. |
+| `ignore_landsat7_after` | date | `None` | `DATE_IGNORE_LANDSAT_7`: Landsat 7 files after this date are not read. |
+
+</div>
+
+**The order is FORCE's, and it matters**: the BOA is read raw, `qa_mask(qai, "force", flags=flags)` makes the mask, `screen_noise` runs on the raw band (it restores observations the QAI masked, so the value under the mask must reach it) and only then NaN goes where the final mask fails, and where the BOA is no data (-9999). Same values, bit for bit, as calling those functions by hand on the files.
+
+**Returns** a float32 cube, reflectance times 10000 (FORCE's int16 scale), NaN where unusable. `time` has one entry for every file, **so two sensors on one day are two observations** (as in FORCE), ordered as FORCE lists the files (by name: the date, then `SEN2A` before `SEN2B`), and the coordinate `sensor` runs along it. `x` and `y` are the pixel centres and the CRS is the definition's. `attrs` has `force_projection` (the WKT), `origin_geo`, `origin_map`, `tile_size`, `resolution`, `tiles`, `sensors`, `flags`, `above_noise`, `below_noise`, `noise_band`, `scale`. It accepts repeated dates in [`interpolate`](preprocessing.md#interpolate) and [`temporal_metrics`](time-series.md#temporal_metrics).
+
+```python
+# a .prm with DIR_LOWER, FILE_TILE, SENSORS = SEN2A SEN2B, INDEX = NDVI, ABOVE_NOISE = 3, BELOW_NOISE = 1
+cube = zeit.load_force_ard("level2", tiles="tiles.til", sensors=["SEN2A", "SEN2B"],
+                           bands=["RED", "NIR"], above_noise=3, below_noise=1)   # the filter reads RED
+ndvi = zeit.compute_indices(cube / 10000, ["NDVI"]).sel(band="NDVI")
+tsi = zeit.interpolate(ndvi, "rbf", step=16)
+
+one = zeit.load_force_ard("level2", tiles=((69, 70), (42, 42)), sensors=["LND08"], doy=(100, 250), mosaic=False)
+```
+
 ### `save_raster` { .api }
 
 <!-- sig: zeit.io.save_raster -->

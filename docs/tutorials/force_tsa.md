@@ -18,6 +18,7 @@ FORCE's chain, and the Zeit function of each step:
 | Regular series every N days | TSI (RBF, linear, moving average, harmonic) | [`zeit.interpolate`](../api/preprocessing.md#interpolate) |
 | Quality screening of the QAI (`SCREEN_QAI`) | `SCREEN_QAI` | [`zeit.qa_mask(..., "force", flags=)`](../api/data.md#qa_mask) |
 | Noise filter of the screening | `ABOVE_NOISE`, `BELOW_NOISE` | [`zeit.screen_noise(above=, below=)`](../api/time-series.md#screen_noise) |
+| Reading the ARD datacube, screening and filter in one call | `DIR_LOWER`, `FILE_TILE`, `SENSORS`, `DATE_RANGE`... | [`zeit.load_force_ard`](../api/data.md#load_force_ard) |
 | Statistics of the series | STM | [`zeit.temporal_metrics`](../api/time-series.md#temporal_metrics) |
 | Statistics by year, quarter, month, week or day | FBY, FBQ, FBM, FBW, FBD | `temporal_metrics(..., by=)` |
 | Z-score or centering | STANDARDIZE | [`zeit.standardize`](../api/preprocessing.md#standardize) |
@@ -139,8 +140,33 @@ fby = zeit.temporal_metrics(tsi, ["mean", "max"], by="year")   # FBY
 
 | `.prm` parameter | Zeit |
 | :--- | :--- |
-| `SCREEN_QAI` | `qa_mask(qai, "force", flags=)`, or `load_raster(..., qa=, qa_rule="force", qa_flags=)` |
-| `ABOVE_NOISE`, `BELOW_NOISE` | `screen_noise(..., above=, below=)` |
+| `SCREEN_QAI` | `qa_mask(qai, "force", flags=)`, or `load_raster(..., qa=, qa_rule="force", qa_flags=)`, or `load_force_ard(..., flags=)` |
+| `ABOVE_NOISE`, `BELOW_NOISE` | `screen_noise(..., above=, below=)`, or `load_force_ard(..., above_noise=, below_noise=)` |
+
+### With FORCE's ARD, reading and filter are one call
+
+When the input is the datacube FORCE's Level 2 writes (`datacube-definition.prj` and `X0069_Y0042/<date>_LEVEL2_<SENSOR>_BOA.tif` with its `_QAI.tif`), [`load_force_ard`](../api/data.md#load_force_ard) reads the files as FORCE lists them and runs the three steps above in FORCE's order, lazily, on a mosaic of the tiles:
+
+```python
+cube = zeit.load_force_ard("level2", tiles="tiles.til", sensors=["SEN2A", "SEN2B"],
+                           bands=["RED", "NIR"], above_noise=3, below_noise=1)   # (time, band, y, x), NaN where masked
+ndvi = zeit.compute_indices(cube / 10000, ["NDVI"]).sel(band="NDVI")
+tsi = zeit.interpolate(ndvi, "rbf", step=16)
+```
+
+The result is equal, value for value, to calling `qa_mask`, `screen_noise` and `.where(keep)` by hand on the same files. **Which band the filter reads follows `bands`**, as in FORCE: the shortest wavelength of the bands loaded (red for `bands=["RED", "NIR"]`, which is `INDEX = NDVI`; blue when `bands=None` or `EVI`); `noise_band="RED"` chooses it. Two sensors on one day (Sentinel-2A and 2B) stay two observations, as in FORCE.
+
+| `.prm` parameter | `load_force_ard` |
+| :--- | :--- |
+| `DIR_LOWER` | `root` |
+| `FILE_TILE` | `tiles="tiles.til"` (or a list of `"X0069_Y0042"`) |
+| `X_TILE_RANGE`, `Y_TILE_RANGE` | `x_tiles=(x0, x1)`, `y_tiles=(y0, y1)`, or `tiles=((x0, x1), (y0, y1))` |
+| `SENSORS` | `sensors=["SEN2A", "SEN2B"]` |
+| `DATE_RANGE` | `start=`, `end=` |
+| `DOY_RANGE` | `doy=(first, last)`; across the new year when `first > last` |
+| `DATE_IGNORE_LANDSAT_7` | `ignore_landsat7_after=` |
+| `INDEX` (the bands it needs) | `bands=` and the band the filter reads |
+| `SCREEN_QAI`, `ABOVE_NOISE`, `BELOW_NOISE` | `flags=`, `above_noise=`, `below_noise=` |
 
 ## Differences from FORCE
 
