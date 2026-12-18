@@ -4034,7 +4034,7 @@ O Zeit passa a morar no repositório do Janus como a sua API Python: `pip instal
   antigo ganha um aviso com o link novo.
 - Nada vai para PyPI, GHCR ou tag sem confirmação do usuário.
 
-## Fase 28: máscara de neve e harmonização entre Landsats nos compostos (pedido de 2026-12-17)
+## Fase 28: máscara de neve e harmonização entre Landsats nos compostos (pedido de 2026-12-17) — 28a e 28b **Feito** (3.12.0)
 
 Pedido ao montar séries anuais no padrão do LT-GEE (medoid de verão, 1985–2025) para pontos no
 planalto tibetano com `build_annual_composites`: duas coisas que o LT-GEE faz e o Zeit não deixa
@@ -4072,6 +4072,42 @@ nuvem e da sombra (28c) e o filtro de ruído do FORCE nas séries do STAC (28d).
   novo, como no `bandpass_adjust`.
 - Testes: coeficientes contra a tabela publicada, a ida e volta OLI → ETM+ → OLI, só as datas do
   sensor certo ajustadas e o medoid escolhendo sobre os valores ajustados.
+
+**28a e 28b: o que foi feito (3.12.0), e onde fugiu do plano**
+
+- **O LT-GEE de hoje não harmoniza.** A conferência pedida acima, no histórico do
+  `eMapR/LT-GEE`: o `harmonizationRoy` existiu até a 0.1 (Collection 1) e saiu no commit
+  `5d70f99` (2022-03-31, "added landsat 9"). A 0.2.0, sobre o Collection 2, diz "does NOT use
+  the Roy et al. coefficients". A 0.1 usava a reta **RMA ETM+ → OLI** da Tabela 2 invertida,
+  `(OLI − itcp·10000) / slope` sobre reflectância × 10000; os números são os do `ROY_2016["rma"]`
+  que o Zeit já tinha. Então `harmonize=None` (o padrão) é o LT-GEE atual, e
+  `harmonize="oli_to_etm", fit="rma"` é o LT-GEE 0.1.
+- **As retas** (`zeit/_bandpass.py`, `roy_2016_lines(direction, fit)`): `etm_to_oli` é o
+  `ROY_2016`; `oli_to_etm` com RMA é a inversa exata dele (a RMA é simétrica, e a ida e volta é a
+  identidade); `oli_to_etm` com OLS tem tabela própria, `ROY_2016_OLI_TO_ETM_OLS`, lida do LT-GEE
+  0.1, onde está comentada ao lado da RMA ("least squares OLI to ETM+"). A Tabela 2 do artigo
+  em si não foi aberta (ScienceDirect e a cópia da SDSU recusaram o acesso automático); a OLS
+  ETM+ → OLI bate com o tutorial do Earth Engine.
+- **`mask=`** (`zeit/cube.py`): `None` é a regra de antes, byte a byte; um conjunto de `"cloud"`,
+  `"shadow"`, `"cirrus"`, `"snow"`, `"water"` mascara só essas classes e sempre o sem-dado.
+  `("cloud", "shadow", "cirrus")` é igual ao padrão no Landsat e no SCL (testado sobre todas as
+  combinações); no Fmask difere só no bit 0, reservado no HLS v2.0. O `n_clear` conta o que sobra.
+  No `build_time_series`, `apply_cloud_mask=None` passa a querer dizer "sim, se houver `mask`".
+  No BAP, um pixel mascarado como neve ou água não é observação e não baixa a nota dos vizinhos;
+  a distância à nuvem vem só das classes de nuvem pedidas.
+- **`harmonize=`, `fit=`** nos três construtores do STAC: a reta entra dobrada no scale/offset
+  de cada cena (`v·(s·scale) + (s·offset + i)`), então o medoide, a mediana, as STM e o BAP
+  veem os valores ajustados sem outra mudança nos blocos. O sensor vem da coordenada `platform`
+  ou, sem ela, do id da cena. Só no Landsat C2; HLS e Sentinel-2 são recusados.
+  `attrs["mask"]` e `attrs["harmonized"]`; o `bandpass_adjust` recusa um cubo harmonizado.
+- **GEE**: `apply_cloud_mask(image, mask=)`, `get_harmonized_collection(..., mask=, harmonize=,
+  fit=)` e os dois `download_gee_timeseries*`. A reta de reflectância é aplicada já convertida
+  para DN (`DN' = s·DN + (i + c·(s − 1))/k`, com `k = 2,75e-5`, `c = −0,2`), porque a coleção
+  guarda DN. O padrão do GEE **não mudou** (bits 3 e 4): um `mask=` explícito usa os bits do
+  STAC, mas tornar isso o padrão é a 30a.
+- **Tiles**: `stac_tiles` aceita `mask`, `harmonize`, `fit`; `gee_tiles` também, e as chaves só
+  entram na receita quando dadas, para não mudar o cache das receitas antigas.
+- Testes: `tests/test_cube_mask_harmonize.py` (24) e `tests/test_gee_harmonization.py`.
 
 **28c, buffer configurável em volta da nuvem e da sombra:**
 - **O problema.** Hoje a máscara não tem buffer nenhum.
@@ -4523,8 +4559,9 @@ pelo Drive (`downloader`) não dependem do sensor.
   mesma área e o mesmo período dão séries diferentes nos dois caminhos.
   - A nuvem dilatada é o buffer do próprio USGS, e é ela que segura as bordas de nuvem.
   - O cirro só existe no L8 e no L9.
-- **Proposta.** O `apply_cloud_mask` do GEE passa a usar os mesmos bits do STAC. Isso entra junto
-  com o `mask=` da 28a, que já previa valer também para o GEE.
+- **Proposta.** O `apply_cloud_mask` do GEE passa a usar os mesmos bits do STAC. O `mask=` da 28a
+  já existe no GEE (3.12.0) e um conjunto explícito já usa esses bits; falta tornar
+  `("cloud", "shadow", "cirrus")` o padrão quando `mask=None`.
   - Como muda o resultado de quem já usa, sai com nota na documentação e na versão.
   - `mask="legacy"` reproduz os bits 3 e 4 de hoje, por uma versão, para quem precisar comparar.
 - **Testes.** O `FakeEE` de `tests/test_gee_harmonization.py` registra o `bitwiseAnd` com a

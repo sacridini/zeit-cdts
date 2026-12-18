@@ -12,9 +12,10 @@ zeit.cube.build_time_series(
     source="earth_search", collection="sentinel-2-l2a", bbox=None,
     vector_path=None, tiles=None, start_date="2020-01-01",
     end_date="2020-12-31", cloud_cover_max=30, bands=None,
-    apply_cloud_mask=False, resolution=None, epsg=4326,
+    apply_cloud_mask=None, resolution=None, epsg=4326,
     validate_items=False, access_token=None, chunksize=2048,
     dtype="float32", platforms=None, slc_off=False, align="native",
+    mask=None, harmonize=None, fit="rma",
 )
 ```
 
@@ -32,7 +33,7 @@ Builds a lazy, Dask-backed `xarray.DataArray` from a STAC catalog. It searches t
 | `start_date`, `end_date` | `str` | `"2020-01-01"`, `"2020-12-31"` | Date range, `YYYY-MM-DD`. |
 | `cloud_cover_max` | `int` | `30` | Maximum scene cloud cover, in percent (metadata filter). |
 | `bands` | `list[str]` | `None` | Assets to load, e.g. `["red", "nir"]`. For HLS, band roles (`coastal`, `blue`, `green`, `red`, `nir`, `swir1`, `swir2`) are read from each product's own asset (the NIR is L30's `B05` and S30's `B8A`) and keep the role's name; with both products, roles are required. |
-| `apply_cloud_mask` | `bool` | `False` | Also load the QA band (`scl` for Sentinel-2, `qa_pixel` for Landsat, `Fmask` for HLS: cloud, adjacent to cloud or shadow, and shadow) and mask clouds and shadows. Other collections warn that nothing was masked. |
+| `apply_cloud_mask` | `bool` | `None` | Also load the QA band (`scl` for Sentinel-2, `qa_pixel` for Landsat, `Fmask` for HLS: cloud, adjacent to cloud or shadow, and shadow) and mask clouds and shadows. Other collections warn that nothing was masked. `None`: `True` when `mask` is given, else `False`; `False` together with `mask` is an error. |
 | `resolution` | `float` | `None` | Output pixel size, in units of `epsg`. |
 | `epsg` | `int` | `4326` | Output coordinate reference system. |
 | `validate_items` | `bool` | `False` | Test each asset URL first and drop broken ones. |
@@ -41,6 +42,9 @@ Builds a lazy, Dask-backed `xarray.DataArray` from a STAC catalog. It searches t
 | `dtype` | `str` | `"float32"` | Float types hold reflectance (scale and offset applied, NaN = nodata). Integer types (`"uint16"`) hold the raw digital numbers (0 = nodata) at half the memory, with per-scene `scale` and `offset` coordinates to recover reflectance; `apply_cloud_mask` must then stay `False`. |
 | `platforms` | `list[str]` | `None` | Keep only the items of these platforms, e.g. `["landsat-8", "landsat-9"]` (the items' `platform` property: `landsat-5` to `landsat-9` on Planetary Computer and Earth Search; case and `_` / `-` do not matter). Applied to the items before anything is read. |
 | `slc_off` | `bool` | `False` | Keep the Landsat 7 scenes acquired from 2003-05-31 on, after its scan line corrector failed (stripes of no data in every band). They are dropped by default. |
+| `mask` | `list[str]` | `None` | What the QA band masks: names from `"cloud"`, `"shadow"`, `"cirrus"`, `"snow"`, `"water"` (a single name may be a string). `None` is each product's rule as before, which is `("cloud", "shadow", "cirrus")`: snow and water stay clear. Pixels without data are always masked. The QA bits of each class are listed below. `attrs["mask"]` lists the classes masked. |
+| `harmonize` | `str` | `None` | `"oli_to_etm"` takes the Landsat 8 and 9 dates to ETM+'s radiometry, and `"etm_to_oli"` takes the Landsat 4, 5 and 7 dates to OLI's, with the lines of Roy et al. (2016, Table 2). The lines are applied per scene in reflectance, on `blue`, `green`, `red`, `nir08`, `swir16` and `swir22`. Each scene's sensor comes from the `platform` coordinate, else from the scene id. Only for the Landsat Collection 2 and a float `dtype`. `attrs["harmonized"]` says what was done, and `bandpass_adjust` refuses such a cube. |
+| `fit` | `str` | `"rma"` | The fit of the `harmonize` lines: `"rma"` (reduced major axis, as LT-GEE 0.1 used) or `"ols"` (ordinary least squares). |
 | `align` | `str` | `"native"` | `"native"` puts the grid on the pixel edges of the scenes' own grid when they are in the requested `epsg` at the requested `resolution` (Landsat on UTM: edges at 15 mod 30 m, so no pixel is resampled); `"resolution"` snaps the bounds to multiples of `resolution`, as before. Anything else (another CRS or resolution, no `bbox`) uses `"resolution"` too. |
 
 </div>
@@ -48,6 +52,19 @@ Builds a lazy, Dask-backed `xarray.DataArray` from a STAC catalog. It searches t
 **Returns** a lazy `xarray.DataArray` `(time, band, y, x)`.
 
 With `apply_cloud_mask=True` (or the QA band loaded and masked with `zeit.cube._clear_mask`), a Landsat pixel is clear when its `QA_PIXEL` has the fill, dilated cloud, cirrus, cloud and cloud shadow bits (0 to 4) at 0 and the clear bit (6) at 1. The clear bit alone does not exclude the cloud shadow. Snow (bit 5) and water (bit 7) are surfaces, not defects: they stay clear, as in Sentinel-2's SCL and HLS's Fmask.
+
+**Masking snow or water** (`mask=`). In mountains, snow and ice that enter a composite read as loss or gain in LandTrendr. LT-GEE masks `['cloud', 'shadow', 'snow']` by default, and `mask=("cloud", "shadow", "snow")` does the same. A given `mask` removes only those classes, plus the pixels without data:
+
+| Class | Landsat `QA_PIXEL` | Sentinel-2 SCL | HLS Fmask |
+| :--- | :--- | :--- | :--- |
+| always | bit 0 (fill) | 0, 1, 2 (no data, saturated, dark) | 255 (fill) |
+| `cloud` | bits 1 (dilated cloud) and 3, and the clear bit 6 must be set | 8, 9 | bits 1 and 2 (adjacent) |
+| `shadow` | bit 4 | 3 | bit 3 |
+| `cirrus` | bit 2 | 10 | bit 0 (reserved in HLS v2.0) |
+| `snow` | bit 5 | 11 | bit 4 |
+| `water` | bit 7 | 6 | bit 5 |
+
+**Harmonizing Landsat sensors** (`harmonize=`). Landsat Collection 2 is used across sensors as it comes by default, as Earth Engine's FAQ recommends; LT-GEE 0.2.0 (Collection 2) does the same. LT-GEE 0.1 (Collection 1) took OLI to ETM+ with the RMA lines of Roy et al. (2016). Its `harmonizationRoy` computed `(OLI - intercept) / slope` from the ETM+ → OLI line, and `harmonize="oli_to_etm"` with `fit="rma"` is the same computation. The RMA line is symmetric, so OLI → ETM+ → OLI is the identity. The two OLS directions each have their own published line. The adjustment comes before the reduction, so in `build_annual_composites` and `build_spectral_temporal_metrics` the scene the medoid picks, the median and the indices all see the adjusted values.
 
 **Native grid.** On a UTM `epsg` at 30 m the scenes are not resampled: the bounds are widened to Landsat's lattice. Planetary Computer keeps the Southern Hemisphere's Landsat scenes in the *northern* zone with negative northings (Sorriso, Brazil: EPSG:32621, not 32721); asking for the southern twin (32721) also lands on the lattice in x and shifts y by the false northing of 10,000,000 m (the edges are then at 25 mod 30 m in y), a pure translation. With the default `epsg=4326` nothing is aligned.
 
@@ -78,9 +95,10 @@ zeit.cube.build_annual_composites(
     bbox=None, vector_path=None, start_year=1985, end_year=2024,
     season=('06-01', '09-30'), bands=None, cloud_cover_max=30,
     method="median", apply_cloud_mask=True, resolution=30, epsg=4326,
-    access_token=None, chunksize=2048, target_doy=None, doy_sigma=30.0,
-    cloud_distance=(30.0, 1500.0), weights=None, bap_info=False,
-    platforms=None, slc_off=None, align="native", clear_count=False,
+    access_token=None, chunksize=2048, target_doy=None,
+    doy_sigma=30.0, cloud_distance=(30.0, 1500.0), weights=None,
+    bap_info=False, platforms=None, slc_off=None, align="native",
+    clear_count=False, mask=None, harmonize=None, fit="rma",
 )
 ```
 
@@ -99,7 +117,9 @@ Builds one cloud-masked composite per year from a STAC catalog: the annual stack
 | `bands` | `list[str]` | `None` | Bands to composite, e.g. `["nir08", "swir22"]` for NBR. Required. |
 | `cloud_cover_max` | `int` | `30` | Maximum scene cloud cover, in percent. |
 | `method` | `str` | `"median"` | `"median"` (per band), `"medoid"` (the real observation closest to the multi-band median) or `"bap"` (the best available pixel: each pixel's clear observation of the highest score, every band from that date; below). |
-| `apply_cloud_mask` | `bool` | `True` | Mask clouds and shadows with the collection's QA band. |
+| `apply_cloud_mask` | `bool` | `True` | Mask clouds and shadows with the collection's QA band. `False` together with `mask` is an error. |
+| `mask` | `list[str]` | `None` | What the QA band masks, as in `build_time_series` (`("cloud", "shadow", "snow")` is LT-GEE's default). With `"bap"`, a pixel masked as snow or water is not an observation and does not lower its neighbours' score; the cloud distance comes from the cloud classes in `mask`. Needs a collection with a known QA band. |
+| `harmonize`, `fit` | `str` | `None`, `"rma"` | Roy et al. (2016) between Landsat sensors, per scene and before the composite, as in `build_time_series`. |
 | `target_doy` | `float` | `None` | `"bap"`: the day of the year the composite aims at (default: the middle of `season`). |
 | `doy_sigma` | `float` | `30.0` | `"bap"`: days from the target at which the day's score falls to 0.61 (`exp(-0.5 (days / doy_sigma)²)`). |
 | `cloud_distance` | `tuple` | `(30.0, 1500.0)` | `"bap"`: metres to the nearest cloud or shadow of the scene at which the cloud's score is 0 and 1 (linear between; a scene without clouds scores 1). |
@@ -118,7 +138,7 @@ Builds one cloud-masked composite per year from a STAC catalog: the annual stack
 
 **Returns** a lazy float32 `xarray.DataArray` `(time, band, y, x)` of reflectance, with `time` on January 1st of each year and a `year` coordinate. Years without scenes are NaN, so the time axis has no gaps.
 
-`attrs["scenes"]` is a JSON string, `{"2019": ["LC08_L2SP_...", ...], ...}`: the ids of the scenes read for each year (a string because netCDF attributes cannot hold a dict; `json.loads` it). With `clear_count=True` the coordinate `n_clear`, `(time, y, x)` of int16, holds each pixel's clear observations of the year: the QA band's clear with a value in every composited band (0 in years without scenes). Both survive `to_netcdf`; `save_raster` writes the bands and leaves them out.
+`attrs["mask"]` lists the classes the QA band masked (`"cloud,shadow,cirrus"` by default), and `attrs["harmonized"]` is present when `harmonize` was given. `attrs["scenes"]` is a JSON string, `{"2019": ["LC08_L2SP_...", ...], ...}`: the ids of the scenes read for each year (a string because netCDF attributes cannot hold a dict; `json.loads` it). With `clear_count=True` the coordinate `n_clear`, `(time, y, x)` of int16, holds each pixel's clear observations of the year: the QA band's clear, after `mask`, with a value in every composited band (0 in years without scenes). Both survive `to_netcdf`; `save_raster` writes the bands and leaves them out.
 
 Changed in the Landsat composites: the Landsat mask also excludes cloud shadow (it kept only the clear bit), Landsat 7 scenes after 2003-05-31 are dropped by default (`"median"`, `"medoid"`), and where `epsg` is the scenes' UTM zone the grid is Landsat's own lattice (edges at 15 mod 30 m) instead of multiples of 30 m. Pass `slc_off=True` and `align="resolution"` for the old grid and scenes; the mask has no switch.
 
@@ -160,7 +180,8 @@ zeit.cube.build_spectral_temporal_metrics(
     metrics=('median', 'p10', 'p25', 'p75', 'p90', 'std'),
     band_map=None, cloud_cover_max=30, apply_cloud_mask=True,
     resolution=30, epsg=4326, access_token=None, chunksize=1024,
-    platforms=None, slc_off=False, align="native",
+    platforms=None, slc_off=False, align="native", mask=None,
+    harmonize=None, fit="rma",
 )
 ```
 
@@ -180,7 +201,9 @@ Builds per-year spectral temporal metrics (STMs) from a STAC catalog: the median
 | `metrics` | `list[str]` | `('median', 'p10', 'p25', 'p75', 'p90', 'std')` | `median`, `mean`, `std` (population), `min`, `max`, `iqr` (p75 − p25), `count` (clear observations) or any integer percentile such as `p5`. |
 | `band_map` | `dict` | `None` | Asset of each band role, e.g. `{"nir": "B8A"}`. Known for Landsat Collection 2 and Sentinel-2 L2A on Planetary Computer and Earth Search; needed for other collections. |
 | `cloud_cover_max` | `int` | `30` | Maximum scene cloud cover, in percent. |
-| `apply_cloud_mask` | `bool` | `True` | Mask clouds and shadows with the collection's QA band. |
+| `apply_cloud_mask` | `bool` | `True` | Mask clouds and shadows with the collection's QA band. `False` together with `mask` is an error. |
+| `mask` | `list[str]` | `None` | What the QA band masks, as in `build_time_series`. |
+| `harmonize`, `fit` | `str` | `None`, `"rma"` | Roy et al. (2016) between Landsat sensors, per scene and before the indices, as in `build_time_series`. |
 | `resolution` | `float` | `30` | Output pixel size, in units of `epsg`. |
 | `epsg` | `int` | `4326` | Output coordinate reference system. |
 | `access_token` | `str` | `None` | Token for catalogs that require one. |
@@ -263,6 +286,7 @@ zeit.gee.download_gee_timeseries(
     roi, start_date, end_date, out_dir, method="auto",
     composite_type="annual", indices=None, project=None,
     metrics=('median', 'p10', 'p25', 'p75', 'p90', 'std'), bands=None,
+    mask=None, harmonize=None, fit="rma",
 )
 ```
 
@@ -281,6 +305,8 @@ Builds harmonised Landsat 5/7/8/9 composites on Google Earth Engine and download
 | `project` | `str` | `None` | Google Cloud project used to initialise Earth Engine. Recommended. |
 | `metrics` | `list` | `('median', 'p10', 'p25', 'p75', 'p90', 'std')` | With `composite_type="stm"`: `median`, `mean`, `std`, `min`, `max`, `iqr`, `count` or a percentile such as `"p10"`. |
 | `bands` | `list` | `None` | Deprecated name of `indices` (warns). |
+| `mask` | `list[str]` | `None` | The classes the `QA_PIXEL` masks, with the bits of [`build_time_series`](#build_time_series): `"cloud"`, `"shadow"`, `"cirrus"`, `"snow"`, `"water"`. `None` keeps the former rule, bits 3 (cloud) and 4 (cloud shadow) only. `("cloud", "shadow", "snow")` is LT-GEE's default. |
+| `harmonize`, `fit` | `str` | `None`, `"rma"` | `"oli_to_etm"` (Landsat 8/9 to ETM+, LT-GEE 0.1's `harmonizationRoy` with `"rma"`) or `"etm_to_oli"` (Landsat 5/7 to OLI), with the lines of Roy et al. (2016) in reflectance, per image and before the composite. The line is applied to the image's digital numbers as an equivalent line in DN units. `None` leaves the sensors as they come, as LT-GEE 0.2.0 does. Checked before Earth Engine is contacted. |
 
 </div>
 

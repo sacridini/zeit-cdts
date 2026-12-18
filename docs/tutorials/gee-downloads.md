@@ -1,9 +1,9 @@
 # Google Earth Engine
 
-<p class="lead">Let Google's servers do the heavy preparation (Landsat sensor harmonisation, cloud masking and compositing) and download a ready-to-use time series as GeoTIFFs. This is the quickest way to get the annual stacks LandTrendr needs.</p>
+<p class="lead">Let Google's servers do the heavy preparation (cloud masking, compositing and, if asked, Landsat sensor harmonisation) and download a ready-to-use time series as GeoTIFFs. This is the quickest way to get the annual stacks LandTrendr needs.</p>
 
 <div class="glance" markdown>
-<div><span class="k">Does</span><span class="v">Harmonise Landsat 5/7/8/9, mask clouds, composite, download</span></div>
+<div><span class="k">Does</span><span class="v">Merge Landsat 5/7/8/9, mask clouds, composite, download</span></div>
 <div><span class="k">Area</span><span class="v">WRS-2 path/row, Sentinel-2 tile, bbox, vector or raster file</span></div>
 <div><span class="k">Output</span><span class="v">One GeoTIFF per composite, on a shared pixel grid</span></div>
 <div><span class="k">Needs</span><span class="v">An Earth Engine account and a Google Cloud project</span></div>
@@ -228,8 +228,8 @@ Every file written by the direct download has:
 When using `composite_type='annual'` (the current `zeit` default for LandTrendr integration):
 
 1. **Sensor Fusion:** The function fetches Landsat 5, 7, 8, and 9 collections (Surface Reflectance Collection 2).
-2. **Harmonization:** Values from Landsat 8 and 9 (OLI) are mathematically converted to their ETM+ equivalents using coefficients from Roy et al. (2016) (see [References](#references)). This ensures a perfect time series, free from sensor biases.
-3. **Cloud Masking:** The `QA_PIXEL` quality assurance band is used to filter out dense clouds and shadows across all images.
+2. **Harmonization (optional):** By default, Collection 2 surface reflectance is used across sensors as it comes. Earth Engine's FAQ recommends this, and LT-GEE 0.2.0 does the same. `harmonize="oli_to_etm"` takes Landsat 8 and 9 (OLI) to ETM+ with the lines of Roy et al. (2016) (see [References](#references)), as LT-GEE 0.1 did with Collection 1; `harmonize="etm_to_oli"` takes Landsat 5 and 7 to OLI instead. `fit` is `"rma"` (default) or `"ols"`. The adjustment is applied to each image in reflectance, before the composite.
+3. **Cloud Masking:** The `QA_PIXEL` quality assurance band is used to filter out clouds and shadows (bits 3 and 4) across all images. `mask=` chooses the classes instead, with the same bits as the STAC builders (see [`build_time_series`](../api/data.md#build_time_series)). `mask=("cloud", "shadow", "snow")` also removes snow, as LT-GEE does by default.
 4. **Medoid Compositing:** Instead of a simple median, we apply the Medoid geometric strategy to find the actual real-world pixel that best represents the season (a standard approach in *eMapR/LandTrendr* workflows).
 5. **Download planning:** The ROI's bounding box gets one pixel grid, and one request asks for the band names and data types. The image is then fetched as tiles with `ee.data.computePixels`, each sized on the fly as remaining work divided by the concurrency Earth Engine currently allows (between 4 and 32 MB). Tiles are split in space first, so a composite is never recomputed per band. Only deep stacks such as a `'dense'` series are also split by band, to respect the 1024-band request limit.
 6. **Automatic fallback:** With `method='auto'`, images larger than `max_direct_mb` (4 GB raw) go to a Drive export. So does any image whose tiles hit an Earth Engine *interactive* compute limit (user memory limit, computation timeout), which retrying the same request cannot fix.

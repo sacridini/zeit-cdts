@@ -120,7 +120,8 @@ Annual composites from a STAC catalog, built by each computer for the tiles it p
 ```python
 zeit.gee_tiles(
     tiles, *, start_year, end_year, index="NBR", project=None,
-    method="auto", scale=10000.0, dtype="int16",
+    method="auto", scale=10000.0, dtype="int16", mask=None,
+    harmonize=None, fit="rma",
 )
 ```
 
@@ -136,6 +137,7 @@ Annual medoid composites from Earth Engine, downloaded by each computer for the 
 | `project` | `str` | `None` | Google Cloud project for Earth Engine. |
 | `method` | `str` | `"auto"` | Download method of `download_gee_image`: `"auto"`, `"direct"` or `"drive"`. |
 | `scale`, `dtype` | | `10000.0`, `"int16"` | As in `stac_tiles`. |
+| `mask`, `harmonize`, `fit` | | `None`, `None`, `"rma"` | As in [`download_gee_timeseries`](data.md#download_gee_timeseries). They enter the tile recipe only when given, so the recipes made before them keep their cache keys. |
 
 </div>
 

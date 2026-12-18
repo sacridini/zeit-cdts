@@ -188,7 +188,7 @@ Takes Sentinel-2 reflectance to the bands of Landsat 8's OLI with the bandpass a
 
 </div>
 
-**Returns** the cube with the same dimensions, coordinates, type and georeferencing (a list: the joined series), lazy if the input is. Bands without a line (the red edge, QA bands) are copied. `attrs["bandpass_adjusted"]` says what was done, and an adjusted cube is refused a second time.
+**Returns** the cube with the same dimensions, coordinates, type and georeferencing (a list: the joined series), lazy if the input is. Bands without a line (the red edge, QA bands) are copied. `attrs["bandpass_adjusted"]` says what was done, and an adjusted cube is refused a second time. So is a cube whose Landsat sensors the builders' `harmonize=` already adjusted (`attrs["harmonized"]`).
 
 **Sentinel-2's NIR.** HLS adjusts the narrow NIR, B8A (`nir08` on Earth Search, `B8A` on Planetary Computer), the band that matches OLI's band 5. B08, the broad NIR (`nir` on Earth Search, `B08`), has no line: it is left as it is, with a warning. Load B8A, or pass `bands={"nir": ...}` when a band is B8A under another name.
 
