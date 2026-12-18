@@ -316,19 +316,79 @@ QA_RULES = {
 _FORCE_SCREEN_MASK = 0x1 | 0x6 | 0x8 | 0x10 | 0x100 | 0x200
 
 
+#: The names of FORCE's ``SCREEN_QAI`` (enum-cl.c:53-62, ``_TAGGED_ENUM_QAI_``) as (first bit, number of bits, state):
+#: the bit positions are ``_QAI_BIT_*`` (enum-cl.h:106-109, read by ``get_qai`` in quality-cl.c:100-240); a flag of
+#: 2 bits (cloud, aerosol, illumination) matches one state of the field, as in ``use_this_pixel``
+#: (quality-hl.c:44-63), the parsing of the names in param-hl.c:759-776.
+FORCE_QAI_FLAGS = {
+    "NODATA": (0, 1, 1),
+    "CLOUD_BUFFER": (1, 2, 1),
+    "CLOUD_OPAQUE": (1, 2, 2),
+    "CLOUD_CIRRUS": (1, 2, 3),
+    "CLOUD_SHADOW": (3, 1, 1),
+    "SNOW": (4, 1, 1),
+    "WATER": (5, 1, 1),
+    "AOD_INT": (6, 2, 1),
+    "AOD_HIGH": (6, 2, 2),
+    "AOD_FILL": (6, 2, 3),
+    "SUBZERO": (8, 1, 1),
+    "SATURATION": (9, 1, 1),
+    "SUN_LOW": (10, 1, 1),
+    "ILLUMIN_LOW": (11, 2, 1),
+    "ILLUMIN_POOR": (11, 2, 2),
+    "ILLUMIN_NONE": (11, 2, 3),
+    "SLOPED": (13, 1, 1),
+    "WVP_NONE": (14, 1, 1),
+}
+
+#: FORCE's default ``SCREEN_QAI``, the rule of ``flags=None``.
+FORCE_DEFAULT_FLAGS = ("NODATA", "CLOUD_OPAQUE", "CLOUD_BUFFER", "CLOUD_CIRRUS", "CLOUD_SHADOW", "SNOW", "SUBZERO",
+                       "SATURATION")
+
+
+def _normalize_force_flags(flags: Any) -> tuple:
+    """The names of ``SCREEN_QAI`` as a tuple of upper-case names: a list or a string split at spaces and commas."""
+    if isinstance(flags, str):
+        items = flags.replace(",", " ").split()
+    else:
+        try:
+            items = list(flags)
+        except TypeError:
+            raise ValueError(f"flags must be a list of names or a string, got {flags!r}") from None
+    names = []
+    for item in items:
+        if not isinstance(item, str):
+            raise ValueError(f"flags must be names of FORCE's SCREEN_QAI, got {item!r}; "
+                             f"use {', '.join(FORCE_QAI_FLAGS)}")
+        name = item.strip().upper()
+        if name not in FORCE_QAI_FLAGS:
+            raise ValueError(f"unknown FORCE QAI flag {item!r}; use {', '.join(FORCE_QAI_FLAGS)}")
+        if name not in names:
+            names.append(name)
+    return tuple(names)
+
+
 _RULE_PRODUCTS = {"fmask": "fmask", "landsat_c2": "landsat_c2", "scl": "scl", "hls_fmask": "hls_fmask"}
 
 
-def _usable(c: Any, rule: str, mask: Any = None) -> Any:
-    """The rule on integer codes ``c`` (numpy or xarray); ``mask`` (see `qa_mask`) for the rules by classes."""
+def _usable(c: Any, rule: str, mask: Any = None, flags: Any = None) -> Any:
+    """The rule on integer codes ``c`` (numpy or xarray); ``mask`` (see `qa_mask`) for the rules by classes,
+    ``flags`` (the normalized names) for ``"force"``."""
     if rule == "nonzero":
         return c != 0
     if rule == "force":
-        return (c & _FORCE_SCREEN_MASK) == 0
+        if flags is None:
+            return (c & _FORCE_SCREEN_MASK) == 0
+        out = None
+        for name in flags:
+            shift, nbits, state = FORCE_QAI_FLAGS[name]
+            hit = ((c >> shift) & ((1 << nbits) - 1)) == state
+            out = hit if out is None else (out | hit)
+        return (c >= 0) if out is None else ~out
     return _qa.clear(c, _RULE_PRODUCTS[rule], mask)
 
 
-def qa_mask(qa: Any, rule: str, mask: Any = None) -> Any:
+def qa_mask(qa: Any, rule: str, mask: Any = None, flags: Any = None) -> Any:
     """The observations a quality band keeps, as a boolean "usable" mask.
 
     The rules are the ones Janus applies to a quality band. A code counts when it is a
@@ -372,6 +432,17 @@ def qa_mask(qa: Any, rule: str, mask: Any = None) -> Any:
         an empty list) to remove only the pixels without data. Add water with ``mask=("cloud", "shadow",
         "cirrus", "snow", "water")``. Cirrus has no code in ``"fmask"``. With ``"nonzero"`` or ``"force"`` an
         explicit ``mask`` is an error.
+    flags
+        Only with ``"force"``: the flags of FORCE's ``SCREEN_QAI`` that mask, as a list of names or a string
+        with the names split by spaces or commas (case does not matter). ``None`` (default) is FORCE's default
+        list, ``NODATA CLOUD_OPAQUE CLOUD_BUFFER CLOUD_CIRRUS CLOUD_SHADOW SNOW SUBZERO SATURATION``; an empty
+        list masks nothing by the flags (NaN, negative codes and the raster's NoData are still not usable).
+        Each name is one test, as in FORCE's ``use_this_pixel``: bit flags ``NODATA`` (bit 0), ``CLOUD_SHADOW``
+        (3), ``SNOW`` (4), ``WATER`` (5), ``SUBZERO`` (8), ``SATURATION`` (9), ``SUN_LOW`` (10), ``SLOPED``
+        (13), ``WVP_NONE`` (14); and the states of the 2-bit fields cloud (bits 1-2) ``CLOUD_BUFFER`` (state 1),
+        ``CLOUD_OPAQUE`` (2), ``CLOUD_CIRRUS`` (3); aerosol (bits 6-7) ``AOD_INT`` (1), ``AOD_HIGH`` (2),
+        ``AOD_FILL`` (3); illumination (bits 11-12) ``ILLUMIN_LOW`` (1), ``ILLUMIN_POOR`` (2), ``ILLUMIN_NONE``
+        (3). Asking for one state does not mask the other states of its field. An unknown name is an error.
 
     Returns
     -------
@@ -388,6 +459,10 @@ def qa_mask(qa: Any, rule: str, mask: Any = None) -> Any:
         raise ValueError(f"unknown QA rule {rule!r}; use one of {', '.join(QA_RULES)}")
     if mask is not None and key in ("nonzero", "force"):
         raise ValueError(f"mask= does not apply to the rule {key!r}, which has its own logic")
+    if flags is not None:
+        if key != "force":
+            raise ValueError(f"flags= only applies to the rule 'force', not {key!r}")
+        flags = _normalize_force_flags(flags)
     if mask is not None:
         mask = _qa.normalize_mask(mask)   # the error before anything is read
     if isinstance(qa, (str, Path)):
@@ -401,7 +476,7 @@ def qa_mask(qa: Any, rule: str, mask: Any = None) -> Any:
         if nodata is not None and not np.isnan(float(nodata)):
             qa = qa.where(qa != nodata)
         valid = qa.notnull() & (qa >= 0)
-        out = valid & _usable(qa.fillna(0).astype("int64"), key, mask)
+        out = valid & _usable(qa.fillna(0).astype("int64"), key, mask, flags)
         out.attrs = {}
         out.encoding = {}
         out.name = "usable"
@@ -412,7 +487,7 @@ def qa_mask(qa: Any, rule: str, mask: Any = None) -> Any:
     with np.errstate(invalid="ignore"):
         valid = ~np.isnan(values) & (values >= 0) if values.dtype.kind == "f" else values >= 0
     codes = np.where(valid, values, 0).astype(np.int64)
-    return valid & _usable(codes, key, mask)
+    return valid & _usable(codes, key, mask, flags)
 
 
 def _fmask_codes(values: np.ndarray, rule: str) -> np.ndarray:

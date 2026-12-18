@@ -21,7 +21,7 @@ import xarray as xr
 
 from ._time import dates_from_labels, find_date, to_datetime_index
 from ._qa import normalize_mask as qa_mask_classes
-from .qc import QA_RULES, qa_mask
+from .qc import QA_RULES, _normalize_force_flags, qa_mask
 
 #: GDAL metadata tag where save_raster stores the dates of the bands.
 TIME_TAG = "ZEIT_TIME"
@@ -65,6 +65,7 @@ def load_raster(
     qa: Any = None,
     qa_rule: Optional[str] = None,
     mask: Any = None,
+    qa_flags: Any = None,
     bands: Optional[Dict[str, Union[int, str]]] = None,
     window: Optional[Tuple[int, int, int, int]] = None,
     pixel: Optional[Tuple[int, int]] = None,
@@ -172,6 +173,13 @@ def load_raster(
         classes (water is not masked by default: ``mask=("cloud", "shadow", "cirrus", "snow", "water")``);
         ``"none"`` (or an empty list) removes only the pixels without data. Not with ``qa_rule="nonzero"`` or
         ``"force"``, which have their own logic. An explicit ``mask`` without ``qa`` is an error.
+    qa_flags
+        Only with ``qa_rule="force"``: the flags of FORCE's ``SCREEN_QAI`` that mask, a list of names or a string
+        split by spaces or commas, as ``flags=`` of `zeit.qa_mask` (``NODATA``, ``CLOUD_BUFFER``, ``CLOUD_OPAQUE``,
+        ``CLOUD_CIRRUS``, ``CLOUD_SHADOW``, ``SNOW``, ``WATER``, ``AOD_INT``, ``AOD_HIGH``, ``AOD_FILL``,
+        ``SUBZERO``, ``SATURATION``, ``SUN_LOW``, ``ILLUMIN_LOW``, ``ILLUMIN_POOR``, ``ILLUMIN_NONE``,
+        ``SLOPED``, ``WVP_NONE``). Default None: FORCE's default list (``NODATA CLOUD_OPAQUE CLOUD_BUFFER
+        CLOUD_CIRRUS CLOUD_SHADOW SNOW SUBZERO SATURATION``). An empty list masks nothing by the flags.
     bands
         Bands by role, ``{"blue": 1, "green": 2, "red": 3, "nir": 4}``: name -> band (the
         number of the band in each file, as ``band=``). Returns a ``(time, band, y, x)``
@@ -293,6 +301,12 @@ def load_raster(
         if rule in ("nonzero", "force"):
             raise ValueError(f"mask= does not apply to qa_rule={rule!r}, which has its own logic")
         mask = qa_mask_classes(mask)   # the error before anything is read
+    if qa_flags is not None:
+        if rule is None:
+            raise ValueError("qa_flags= needs qa= (the quality band) and qa_rule='force'")
+        if rule != "force":
+            raise ValueError(f"qa_flags= only applies to qa_rule='force', not {rule!r}")
+        qa_flags = _normalize_force_flags(qa_flags)   # the error before anything is read
     win, point = _parse_window(window, pixel)
     if win is not None and (clip is not None or like is not None or crs is not None or res is not None
                             or extent is not None or tap or cutline is not None):
@@ -335,7 +349,7 @@ def load_raster(
     else:
         da = _read(source, band=band, **common)
     if qa is not None:
-        da = _apply_qa(da, source, qa, rule, common, mask)
+        da = _apply_qa(da, source, qa, rule, common, mask, qa_flags)
     if validate is not None:
         _validate(da, validate.lower())
     return da
@@ -529,7 +543,7 @@ def _read_bands(source: Any, bands: Any, common: Dict[str, Any]) -> xr.DataArray
 
 
 def _apply_qa(da: xr.DataArray, source: Any, qa: Any, rule: str, common: Dict[str, Any],
-              classes: Any = None) -> xr.DataArray:
+              classes: Any = None, flags: Any = None) -> xr.DataArray:
     """The cube where the quality band ``qa`` (a band of ``source``, or another source) keeps the observation."""
     in_source = isinstance(qa, (int, np.integer)) or (
         isinstance(qa, str) and isinstance(source, (xr.DataArray, xr.Dataset)))
@@ -539,7 +553,7 @@ def _apply_qa(da: xr.DataArray, source: Any, qa: Any, rule: str, common: Dict[st
         # the data is on its grid already: the quality band is put on the same one
         kw.update(like=da, crs=None, res=None, clip=None, extent=None, tap=False)
     q = _read(source if in_source else qa, band=qa if in_source else None, **kw)
-    mask = qa_mask(q, rule, classes)
+    mask = qa_mask(q, rule, classes, flags)
     for dim in ("time", "y", "x"):
         if dim in mask.dims:
             if dim not in da.dims or mask.sizes[dim] != da.sizes[dim]:
