@@ -22,6 +22,10 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 ENV PATH="/root/.cargo/bin:${PATH}"
 
+# The image's Python is Ubuntu 24.04's (PEP 668: "externally managed"), with PyTorch installed into
+# it by pip under /usr/local; the packages below go there too.
+ENV PIP_BREAK_SYSTEM_PACKAGES=1
+
 # Update pip
 RUN pip install --upgrade pip
 
