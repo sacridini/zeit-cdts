@@ -3,9 +3,10 @@ series or by year, quarter, month, week or day of the year), ``zeit.standardize`
 ``zeit.interpolate`` (linear, moving average, RBF ensemble or robust harmonic fit, to a regular
 grid or to any dates), ``zeit.linear_trend`` and ``zeit.cat`` (the linear trend of a series and its
 greatest change, with the trend before and after it) and ``zeit.clear_observations`` (the clear
-observations in windows of months and the gaps between them) and ``zeit.polar_metrics`` (the 39
+observations in windows of months and the gaps between them), ``zeit.polar_metrics`` (the 39
 polar phenology metrics of FORCE: dates, lengths, values, amplitudes, integrals and rates of each
-year's season).
+year's season) and ``zeit.screen_noise`` (FORCE's noise filter of the quality masks, ABOVE_NOISE and
+BELOW_NOISE).
 
 The statistics and the interpolation are those of FORCE's higher-level TSA module (STM, fold and
 interpolation, Frantz 2019, Remote Sensing 11(9):1124), computed by the compiled core (``zeit._core.tsa``). Input and output follow
@@ -959,6 +960,253 @@ def polar_metrics(data: Any, metrics: Sequence[str] = ("VSS", "VPS", "VES", "VSA
                                  "end": float(end), "adaptive": int(bool(adaptive)), "step": step})
     if pixel:
         return result.squeeze(("y", "x"), drop=True)
+    if cube.rio.crs is not None:
+        result = result.rio.write_crs(cube.rio.crs)
+    return result
+
+
+_NOISE_ARITHMETIC = ("force", "float")
+_NODATA = -9999  # FORCE's no-data value of the ARD (int16)
+
+
+def _force_calendar(index: pd.DatetimeIndex) -> np.ndarray:
+    """FORCE's ``ce``: ``year * 365 + doy`` on a calendar without leap days (29 February shares day 60 with
+    1 March, 31 December of a leap year is day 365), as int32."""
+    doy = _CUM[index.month.values - 1] + index.day.values
+    return (index.year.values.astype(np.int64) * 365 + doy).astype(np.int32)
+
+
+def _as_int16(block: np.ndarray, scale: Optional[float]) -> np.ndarray:
+    """The values the filter reads, FORCE's ``short``: times ``scale``, truncated towards zero, NaN as no-data
+    (-9999), clipped to the 16 bits."""
+    if scale is None and block.dtype.kind in "iu":
+        return np.clip(block, -32768, 32767).astype(np.int16)
+    x = np.asarray(block, dtype=np.float64)
+    if scale is not None:
+        x = x * float(scale)
+    x = np.where(np.isnan(x), float(_NODATA), x)
+    return np.clip(np.trunc(x), -32768, 32767).astype(np.int16)
+
+
+def _noise_block(dat, valid, ce, scale, above, below, arithmetic, n_jobs):
+    from . import _core
+
+    t, ny, nx = dat.shape
+    valid = np.asarray(valid, dtype=bool)
+    if dat.size == 0:
+        return valid.copy()
+    d = np.ascontiguousarray(_as_int16(dat, scale).reshape(t, -1).T)
+    v = np.ascontiguousarray(valid.reshape(t, -1).T)
+    mask, _, _ = _core.tsa.screen_noise_batch(d, v, ce, above, below, _NODATA, arithmetic, n_jobs)
+    return np.ascontiguousarray(mask.T).reshape(t, ny, nx)
+
+
+def _noise_band(cube: xr.DataArray, band: Union[str, int]):
+    """The band of a ``(time, band, y, x)`` cube the filter reads, and its name: by position, by name (exact, then
+    ignoring case) or by role (``"blue"`` is ``B02`` or ``SR_B2``, as in ``zeit.compute_indices``)."""
+    from .indices import BAND_CANDIDATES, resolve_band
+
+    names = [str(b) for b in np.atleast_1d(cube.band.values)]
+    if isinstance(band, (int, np.integer)) and not isinstance(band, bool):
+        if not -len(names) <= band < len(names):
+            raise ValueError(f"band={band} is out of the {len(names)} bands {names}")
+        pos = int(band)
+    else:
+        key = str(band)
+        lower = {n.lower(): n for n in names}
+        if key in names:
+            pos = names.index(key)
+        elif key.lower() in lower:
+            pos = names.index(lower[key.lower()])
+        else:
+            try:
+                pos = names.index(resolve_band(key.lower(), names)) if key.lower() in BAND_CANDIDATES else None
+            except ValueError:
+                pos = None
+        if pos is None:
+            raise ValueError(f"band {band!r} not found among the bands {names}: give a band name, a role "
+                             f"({', '.join(BAND_CANDIDATES)}) or a position")
+    return cube.isel(band=pos, drop=True), names[pos]
+
+
+def screen_noise(data: Any, valid: Any, *, above: float = 3.0, below: float = 1.0, band: Union[str, int] = "blue",
+                 scale: Optional[float] = None, dates: Optional[Sequence[Any]] = None, arithmetic: str = "force",
+                 chunks: Any = None, n_jobs: int = -1) -> xr.DataArray:
+    """The noise filter of FORCE's quality screening (``ABOVE_NOISE`` and ``BELOW_NOISE``): removes the outliers
+    of a series and restores the observations the quality screening masked that fit it.
+
+    FORCE calls it right after the QAI screening, on the shortest wavelength band of its ARD (the blue one,
+    reflectance times 10000), and the mask it makes holds for every band and index. For each pixel, every valid
+    observation that has a valid one on each side gets a residual: the distance from the line through those two
+    (the first and the last observation are never in the middle). The noise is the root mean square of the
+    residuals; while the largest residual is more than ``above`` times the noise (and more than 2 residuals are
+    left) the observation behind it is dropped from the series and the noise is computed again. (At the ends
+    of the series, the dropped observation may be the first or the last one instead of the middle one: see
+    the source, ``quality-hl.c``.) Then every observation that is masked, is not no-data and was not
+    removed above is looked at: where its residual against the nearest valid ones is less than ``below``
+    times the last noise, it is valid again. So the filter **also returns observations the QAI masked** as
+    cloud, shadow, cirrus or snow: the value under the mask must reach it, and **the order is: the mask of the
+    QAI, the filter on the raw blue band, and only then NaN where the mask says so**. A cube already set to
+    NaN under the mask (``cube.where(valid)``) restores nothing, as NaN is no-data.
+
+    It is a port of ``screen_noise`` of FORCE 3.11.00 (Frantz, GPL-3.0-or-later); the thresholds 3 and 1 are
+    FORCE's, tuned on its reflectance (int16, times 10000), so they mean something on that scale (see
+    ``scale``). The filter has no paper of its own.
+
+    Parameters
+    ----------
+    data
+        A ``(time, band, y, x)`` cube (xarray, in memory or dask), or one band ``(time, y, x)``; or a numpy
+        array of either shape with ``dates``. Raw values, not yet masked: the filter reads the ones under the
+        mask.
+    valid
+        The mask of the quality screening, boolean ``(time, y, x)``, True where the observation is usable
+        (e.g. ``zeit.qa_mask(qai, "force")``).
+    above, below
+        FORCE's ``ABOVE_NOISE`` and ``BELOW_NOISE`` (3 and 1), not negative. ``above=0`` and ``below=0`` is
+        off (the mask is returned as it is). Note that, as FORCE does, ``above=0`` with ``below > 0``
+        removes the largest residual again and again, until 2 residuals are left.
+    band
+        The band the filter reads: a position, a name (``"B02"``, ``"SR_B2"``, ``"BLUE"``) or a role
+        (``"blue"``, as in ``zeit.compute_indices``). Ignored for a cube without a band dimension.
+    scale
+        The factor that takes the values to FORCE's scale, reflectance times 10000: ``scale=10000`` for a
+        0-1 float cube. The value is then truncated towards zero to int16, as FORCE's ``(short)``, and NaN
+        becomes no-data (-9999, never restored). Without ``scale`` the values are read as they are, so
+        integers (or floats that already are the scale) pass unchanged.
+    dates
+        The date of each step if ``data`` has no ``time`` coordinate (or to replace it). They need not be
+        distinct, but must not decrease. FORCE counts days in a calendar of 365 days (``ce = year * 365 +
+        doy``, 29 February sharing day 60 with 1 March), which is the one used here; two observations on
+        the same day of that calendar (Sentinel-2A and 2B, or 29 February and 1 March) fall in the
+        special case below.
+    arithmetic
+        ``"force"`` (default) reproduces FORCE's arithmetic exactly: the values are int16 and the days int,
+        so the slope ``(D - E) / (day_D - day_E)`` between the previous (E) and the next (D) valid
+        observation is an integer division (truncated towards zero) and the residual of an observation M is
+        ``|M - slope * (day_M - day_E) - E|`` in integers; the squares are summed and the noise computed in
+        float32. When the two neighbours are on the same day, FORCE takes ``|M - (D - E) / 2|``, a slip
+        (it should be the mean ``(D + E) / 2``). ``"float"`` computes the slope in floating point
+        and uses ``(D + E) / 2`` for the same day, everything else is equal. The two differ
+        where the integer division drops a fraction of a digital number per day (over long gaps) and
+        for observations on the same day.
+    chunks
+        For a cube without dask: the chunks of the lazy result (``None``: in memory). For dask input, the
+        chunks it has, with ``time`` in one chunk (the filter reads a whole series).
+    n_jobs
+        Threads, as for ``zeit.mann_kendall``.
+
+    Returns
+    -------
+    xarray.DataArray
+        The new mask, boolean ``(time, y, x)`` with the coordinates and georeferencing of the input. In memory,
+        ``attrs`` has the ``removed`` and ``restored`` counts (totals; the observations the filter took out
+        of ``valid`` and put back) and the parameters (``above``, ``below``, ``arithmetic``, ``band``,
+        ``scale``); for dask input the result is lazy, without the counts. The first and last dates never
+        change; a series of fewer than 3 dates is returned as it is.
+
+    Examples
+    --------
+    >>> valid = zeit.qa_mask(qai, "force")               # the QAI screening: True = usable
+    >>> keep = zeit.screen_noise(ard, valid)             # on the raw blue band (int16, x 10000)
+    >>> ndvi = ndvi.where(keep)                          # only now NaN where the mask says
+    >>> keep = zeit.screen_noise(refl, valid, scale=10000)   # a 0-1 float cube
+    """
+    from ._embeddings import refuse
+    from ._load import load_raster
+    from ._time import to_datetime_index
+
+    refuse(data, "zeit.screen_noise")
+    arithmetic = str(arithmetic).lower()
+    if arithmetic not in _NOISE_ARITHMETIC:
+        raise ValueError(f"arithmetic must be one of {_NOISE_ARITHMETIC}, got {arithmetic!r}")
+    for label, value in (("above", above), ("below", below)):
+        if not np.isfinite(value) or value < 0:
+            raise ValueError(f"{label} must be a finite number, not negative, got {value}")
+    if scale is not None and (not np.isfinite(scale) or scale == 0):
+        raise ValueError(f"scale must be a non-zero number, got {scale}")
+    if isinstance(data, xr.Dataset):
+        raise ValueError("screen_noise needs a DataArray or a numpy array, not a Dataset: pick the variable")
+
+    if isinstance(data, np.ndarray) or (hasattr(data, "dask") and not isinstance(data, xr.DataArray)):
+        arr = data
+        if arr.ndim not in (3, 4):
+            raise ValueError(f"data must be (time, y, x) or (time, band, y, x), got {arr.ndim} dimensions")
+        if dates is None:
+            raise ValueError("a numpy array needs dates=")
+        dims = ("time", "y", "x") if arr.ndim == 3 else ("time", "band", "y", "x")
+        coords = {"band": np.arange(arr.shape[1])} if arr.ndim == 4 else {}
+        data = xr.DataArray(arr, dims=dims, coords=coords)
+    elif isinstance(data, xr.DataArray):
+        if "time" not in data.dims:
+            raise ValueError(f"data has no 'time' dimension (its dims are {data.dims})")
+    else:
+        data = load_raster(data, dates=dates)
+    if "band" in data.dims:
+        data, band_name = _noise_band(data, band)
+    else:
+        band_name = None
+    extra = [d for d in data.dims if d not in ("time", "y", "x")]
+    if extra:
+        raise ValueError(f"expected (time, y, x) once the band is chosen; the data also has {extra}")
+    cube = data.transpose("time", "y", "x")
+
+    if dates is not None:
+        index = to_datetime_index(dates)
+        if len(index) != cube.sizes["time"]:
+            raise ValueError(f"{len(index)} dates for {cube.sizes['time']} steps")
+        cube = cube.assign_coords(time=index)
+    elif "time" not in cube.coords:
+        raise ValueError("the time axis has no dates: pass dates=")
+    index = pd.DatetimeIndex(cube.time.values)
+    if index.isna().any():
+        raise ValueError("screen_noise needs a date for every step")
+    if (np.diff(_ns(index)) < 0).any():
+        raise ValueError("screen_noise needs dates that do not decrease")
+    ce = _force_calendar(index)
+
+    if isinstance(valid, xr.DataArray):
+        if set(valid.dims) == {"time", "y", "x"}:
+            valid = valid.transpose("time", "y", "x")
+        valid = valid.data
+    elif not hasattr(valid, "shape"):
+        valid = np.asarray(valid)
+    if tuple(valid.shape) != tuple(cube.shape):
+        raise ValueError(f"valid must have the shape of the data (time, y, x) = {tuple(cube.shape)}, "
+                         f"got {tuple(valid.shape)}")
+
+    threads = resolve(n_jobs)
+    args = (ce, None if scale is None else float(scale), float(above), float(below), arithmetic, threads)
+    d = cube.data
+    lazy = chunks is not None or hasattr(d, "dask") or hasattr(valid, "dask")
+    if lazy:
+        import dask.array as da
+
+        if hasattr(d, "dask"):
+            d = d.rechunk(chunks) if chunks is not None else d
+        else:
+            d = da.from_array(np.asarray(d), chunks=chunks if chunks is not None else (-1, "auto", "auto"))
+        d = d.rechunk({0: -1})
+        v = valid if hasattr(valid, "dask") else da.from_array(np.asarray(valid))
+        v = v.rechunk(d.chunks)
+        out = da.map_blocks(_noise_block, d, v, *args, dtype=bool, meta=np.empty((0, 0, 0), bool))
+    else:
+        out = _noise_block(np.asarray(d), np.asarray(valid), *args)
+
+    attrs = {"algorithm": "screen_noise", "above": float(above), "below": float(below), "arithmetic": arithmetic}
+    if band_name is not None:
+        attrs["band"] = band_name
+    if scale is not None:
+        attrs["scale"] = float(scale)
+    if not lazy:
+        before = np.asarray(valid, dtype=bool)
+        attrs["removed"] = int((before & ~out).sum())
+        attrs["restored"] = int((~before & out).sum())
+    coords = {"time": cube.time.values}
+    for name in ("y", "x", "spatial_ref"):
+        if name in cube.coords:
+            coords[name] = cube.coords[name]
+    result = xr.DataArray(out, dims=("time", "y", "x"), coords=coords, name="valid", attrs=attrs)
     if cube.rio.crs is not None:
         result = result.rio.write_crs(cube.rio.crs)
     return result
