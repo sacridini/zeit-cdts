@@ -96,7 +96,7 @@
 | [`load_raster`](data.md#load_raster) / [`save_raster`](data.md#save_raster) | Read any time series as a georeferenced cube (scale and offset, bands by role, quality band, pixel windows) / write GeoTIFFs (with class names and colours) |
 | [`build_vrt`](data.md#build_vrt) | A VRT of tiles mosaicked and bands stacked, without GDAL's Python bindings |
 | [`nd`](data.md#nd) / [`normalized_difference`](data.md#nd) | The normalized difference of two bands, NaN where their sum is 0 |
-| [`qa_mask`](data.md#qa_mask) | The observations a quality band keeps (Fmask, Landsat C2, SCL, HLS, FORCE QAI) as a boolean mask |
+| [`qa_mask`](data.md#qa_mask) | The observations a quality band keeps (Fmask, Landsat C2, SCL, HLS, FORCE QAI, with the flags of a `SCREEN_QAI`) as a boolean mask |
 | [`qa_to_fmask`](data.md#qa_to_fmask) | The Fmask codes of a quality band (Landsat C2, SCL, HLS, FORCE QAI), for the `qa=` of CCDC and S-CCD |
 | [`get_georef`](data.md#get_georef) | CRS and transform of a raster or cube |
 | [`qc_sentinel2_scl`](data.md#qc_sentinel2_scl), [`qc_modis_summary`](data.md#qc_modis_summary), [`qc_modis_state`](data.md#qc_modis_state) | QA bands to observation weights |
@@ -158,6 +158,7 @@
 | [`emerging_hotspots`](time-series.md#emerging_hotspots) | Emerging hot spot analysis: Getis-Ord Gi* of every date and its trend, ESRI's patterns |
 | [`eof`](time-series.md#eof) | Temporal EOFs (principal components) of a cube: maps, PCs, North's test, varimax, for cubes larger than the memory |
 | [`lagged_correlation`](time-series.md#lagged_correlation) / [`fdr`](time-series.md#fdr) | Correlation of every pixel with a driver at several lags, with the effective sample size, and the false discovery rate |
+| [`screen_noise`](time-series.md#screen_noise) | FORCE's noise filter of the quality screening (`ABOVE_NOISE`, `BELOW_NOISE`): drops outliers of a series and restores the masked observations that fit it |
 | [`phenology`](time-series.md#phenology) | 19 phenology metrics per year or season |
 | [`twdtw`](time-series.md#twdtw) | Classification by time-weighted DTW, on a file, cube or single pixel |
 | [`snic`](time-series.md#snic) / [`snic_to_polygons`](time-series.md#snic_to_polygons) / [`snic_grid`](time-series.md#snic_grid) | Superpixel segmentation of a map or cube, and its polygons |

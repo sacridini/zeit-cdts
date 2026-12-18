@@ -457,7 +457,7 @@ zeit.io.load_raster(
     clip=None, masked="auto", pattern=None, date_format=None,
     recursive=False, like=None, crs=None, res=None, resampling="auto",
     validate=None, scale=False, qa=None, qa_rule=None, mask=None,
-    bands=None, window=None, pixel=None, extent=None, tap=False,
+    qa_flags=None, bands=None, window=None, pixel=None, extent=None, tap=False,
     nodata=None, dtype=None, cutline=None,
 )
 ```
@@ -500,6 +500,7 @@ Without dates, the band axis keeps the name `band` and the algorithms ask for `y
 | `qa` | band, path, glob, list or `DataArray` | `None` | A quality band: the cube comes back with NaN where the observation is not usable by `qa_rule`. A band number reads it from the same files, like `band=` (`qa=7`: the Fmask of Landsat files of a date); anything else is another source with the same dates and grid, read with the same `clip`, `window`/`pixel`, `like`... (nearest cell). Integer data becomes float. |
 | `qa_rule` | `str` | `None` | With `qa`: `"fmask"`, `"landsat_c2"`, `"nonzero"`, `"scl"`, `"hls_fmask"` or `"force"`, see [`qa_mask`](#qa_mask). |
 | `mask` | `list[str]` or `str` | `None` | With `qa` and a rule that has classes (`"landsat_c2"`, `"scl"`, `"hls_fmask"`, `"fmask"`): what the quality band masks, as in [`qa_mask`](#qa_mask). `None` is the default, cloud, shadow, cirrus and snow; `"none"` masks only the pixels without data. Not allowed without `qa`, nor with `"nonzero"` or `"force"`. |
+| `qa_flags` | `list[str]` or `str` | `None` | Only with `qa_rule="force"`: the flags of FORCE's `SCREEN_QAI` that mask, as `flags=` of [`qa_mask`](#qa_mask) (names in its table; a string is split at spaces and commas). `None` is FORCE's default list; an empty list masks nothing by the flags. |
 | `bands` | `dict` | `None` | Bands by role, `{"blue": 1, "red": 3, "nir": 4}`: name to band (as `band=`). Gives a `(time, band, y, x)` cube whose `band` coordinate holds the names, in the order of the dict. Not with `band`. |
 | `window` | `(col0, row0, col1, row1)` | `None` | Read only a window of the raster's own pixels (the end is exclusive), no CRS needed. The cells keep their coordinates and transform. A file is read in the window only. Not with `clip`, `like`, `crs` or `res`. |
 | `pixel` | `(col, row)` | `None` | Read one pixel, as a `(time,)` series (`(time, band)` with several bands) with scalar `x` and `y` coordinates. Only that pixel is read from each file, so it takes a fraction of a second in a stack of many gigabytes. Same restrictions as `window`. |
@@ -707,10 +708,10 @@ pheno = zeit.phenology(ndvi, weights=weights)
 
 <!-- sig: zeit.qc.qa_mask -->
 ```python
-zeit.qc.qa_mask(qa, rule, mask=None)
+zeit.qc.qa_mask(qa, rule, mask=None, flags=None)
 ```
 
-The observations a quality band keeps, as a boolean "usable" mask (the rules Janus applies to a quality band). A code counts when it is a number of 0 or more (fractions are cut); NaN, negative values and the raster's NoData are never usable. Exported as `zeit.qa_mask`; `load_raster(..., qa=, qa_rule=, mask=)` applies it while reading.
+The observations a quality band keeps, as a boolean "usable" mask (the rules Janus applies to a quality band). A code counts when it is a number of 0 or more (fractions are cut); NaN, negative values and the raster's NoData are never usable. Exported as `zeit.qa_mask`; `load_raster(..., qa=, qa_rule=, mask=, qa_flags=)` applies it while reading.
 
 <div class="params" markdown>
 
@@ -719,8 +720,34 @@ The observations a quality band keeps, as a boolean "usable" mask (the rules Jan
 | `qa` | array, `DataArray` or path | required | The quality band (lazy if the `DataArray` is). |
 | `rule` | `str` | required | `"landsat_c2"`, `"scl"`, `"hls_fmask"` and `"fmask"` follow the classes below, with `mask`. `"nonzero"`: any code but 0 (no `mask`). `"force"`: FORCE's QAI under FORCE's default `SCREEN_QAI`: bit 0 (no data), bits 1-2 (cloud state 1 to 3), 3 (shadow), 4 (snow), 8 (sub-zero) and 9 (saturation) clear; water, aerosol, low sun, illumination, slope and water vapour flags do not mask (no `mask`; FORCE has its own `SCREEN_QAI`). |
 | `mask` | `list[str]` or `str` | `None` | The classes masked, for the four rules with classes: names from `"cloud"`, `"shadow"`, `"cirrus"`, `"snow"`, `"water"` (a single name may be a string). `None` is `("cloud", "shadow", "cirrus", "snow")`: water is not masked. `"none"` or an empty list masks only the pixels without data. Not allowed with `"nonzero"` or `"force"`. |
+| `flags` | `list[str]` or `str` | `None` | Only with `"force"`: the flags of FORCE's `SCREEN_QAI` that mask, as a list of names or a string split at spaces and commas (case does not matter), e.g. the `SCREEN_QAI` of a FORCE `.prm`. `None` is FORCE's default list below. An empty list masks nothing by the flags (NaN, negative codes and NoData are still not usable). An unknown name is an error; with another rule, `flags` is an error. |
 
 </div>
+
+**FORCE's flags.** Each name is one test, as in FORCE's `use_this_pixel`. The cloud (bits 1-2), aerosol (bits 6-7) and illumination (bits 11-12) fields are 2 bits wide, and a name matches one *state* of its field, not the whole field: `CLOUD_OPAQUE` alone does not mask the buffer (state 1) or the cirrus (state 3).
+
+| Name | Bits | Masks |
+| :--- | :--- | :--- |
+| `NODATA` | 0 | no data |
+| `CLOUD_BUFFER` | 1-2 | cloud state 1: buffer |
+| `CLOUD_OPAQUE` | 1-2 | cloud state 2: opaque cloud |
+| `CLOUD_CIRRUS` | 1-2 | cloud state 3: cirrus |
+| `CLOUD_SHADOW` | 3 | cloud shadow |
+| `SNOW` | 4 | snow |
+| `WATER` | 5 | water |
+| `AOD_INT` | 6-7 | aerosol state 1: interpolated |
+| `AOD_HIGH` | 6-7 | aerosol state 2: high |
+| `AOD_FILL` | 6-7 | aerosol state 3: fill |
+| `SUBZERO` | 8 | reflectance below zero |
+| `SATURATION` | 9 | saturated |
+| `SUN_LOW` | 10 | low sun angle |
+| `ILLUMIN_LOW` | 11-12 | illumination state 1: low |
+| `ILLUMIN_POOR` | 11-12 | illumination state 2: poor |
+| `ILLUMIN_NONE` | 11-12 | illumination state 3: none |
+| `SLOPED` | 13 | steep slope |
+| `WVP_NONE` | 14 | no water vapour value |
+
+The default is FORCE's: `NODATA CLOUD_OPAQUE CLOUD_BUFFER CLOUD_CIRRUS CLOUD_SHADOW SNOW SUBZERO SATURATION` (`zeit.qc.FORCE_DEFAULT_FLAGS`; the table is `zeit.qc.FORCE_QAI_FLAGS`).
 
 One convention for the four rules, with the classes and bits of the table in [`build_time_series`](#build_time_series): by default `"landsat_c2"` keeps a pixel when the fill, dilated cloud, cloud, shadow, cirrus and snow bits are 0 and the clear bit (6) is 1; `"scl"` keeps every class but 0, 1, 2, 3, 8, 9, 10 and 11 (7, unclassified, stays); `"hls_fmask"` keeps a pixel with bits 0 to 4 at 0 and not 255; `"fmask"` keeps 0 (clear land) and 1 (water) and masks 2 (shadow), 3 (snow), 4 (cloud) and 255 and above. Add `"water"` to `mask` to mask water too.
 
@@ -730,7 +757,12 @@ One convention for the four rules, with the classes and bits of the table in [`b
 usable = zeit.qa_mask(cube.sel(band="fmask"), "fmask")
 usable = zeit.qa_mask(cube.sel(band="fmask"), "fmask", mask=("cloud", "shadow", "snow", "water"))   # water too
 clear = cube.sel(band="nir").where(usable)
+
+usable = zeit.qa_mask(qai, "force")                                       # FORCE's default SCREEN_QAI
+usable = zeit.qa_mask(qai, "force", flags="NODATA CLOUD_OPAQUE CLOUD_BUFFER CLOUD_SHADOW WATER")   # a .prm's list
 ```
+
+The mask of FORCE's noise filter starts from this one: [`screen_noise`](time-series.md#screen_noise).
 
 ### `qa_to_fmask` { .api }
 

@@ -16,6 +16,8 @@ FORCE's chain, and the Zeit function of each step:
 | Step | FORCE | Zeit |
 | :--- | :--- | :--- |
 | Regular series every N days | TSI (RBF, linear, moving average, harmonic) | [`zeit.interpolate`](../api/preprocessing.md#interpolate) |
+| Quality screening of the QAI (`SCREEN_QAI`) | `SCREEN_QAI` | [`zeit.qa_mask(..., "force", flags=)`](../api/data.md#qa_mask) |
+| Noise filter of the screening | `ABOVE_NOISE`, `BELOW_NOISE` | [`zeit.screen_noise(above=, below=)`](../api/time-series.md#screen_noise) |
 | Statistics of the series | STM | [`zeit.temporal_metrics`](../api/time-series.md#temporal_metrics) |
 | Statistics by year, quarter, month, week or day | FBY, FBQ, FBM, FBW, FBD | `temporal_metrics(..., by=)` |
 | Z-score or centering | STANDARDIZE | [`zeit.standardize`](../api/preprocessing.md#standardize) |
@@ -109,6 +111,36 @@ Each date of the interpolated series is a vector (the NDVI as the radius, the da
 !!! tip "Save the maps"
     The results are `DataArray`s and `Dataset`s on the cube's grid: `zeit.save_raster(trend, "results/trend")` writes one GeoTIFF per variable, and `zeit.save_raster(stm, ...)` one per metric.
 
+## The noise filter (`ABOVE_NOISE` / `BELOW_NOISE`)
+
+FORCE screens its input twice before any index: the QAI masks cloud, shadow, snow and the rest, then a noise filter on the blue band drops the outliers the QAI missed and brings back observations it masked that fit the series. [`screen_noise`](../api/time-series.md#screen_noise) is that filter. The order matters:
+
+```python
+# 1. the screening of the QAI (FORCE's default SCREEN_QAI; flags= takes the list of a .prm)
+valid = zeit.qa_mask(qai, "force")
+# valid = zeit.qa_mask(qai, "force", flags="NODATA CLOUD_OPAQUE CLOUD_BUFFER CLOUD_SHADOW SNOW")
+
+# 2. the filter, on the RAW blue band (BOA, x 10000), not yet masked
+keep = zeit.screen_noise(boa, valid)                  # ABOVE_NOISE = 3, BELOW_NOISE = 1
+# keep = zeit.screen_noise(refl, valid, scale=10000)  # a 0-1 float cube
+
+# 3. only now the index, NaN where the mask says, then the series steps
+ndvi = zeit.compute_indices(boa / 10000, ["NDVI"]).sel(band="NDVI")
+tss = ndvi.where(keep)                                   # FORCE's TSS
+tsi = zeit.interpolate(tss, "rbf", step=16)              # TSI
+fby = zeit.temporal_metrics(tsi, ["mean", "max"], by="year")   # FBY
+```
+
+- **The value under the mask must reach the filter.** It also restores observations the QAI masked, so a cube already set to NaN under the mask (`cube.where(valid)`) restores nothing: NaN is no-data.
+- **`arithmetic="force"`** (default) is FORCE's own: int16 values, integer days, an integer division for the slope between the neighbours, and `(D - E) / 2` where both fall on the same day (a slip of FORCE's, kept). `"float"` computes the slope in floating point and uses the mean `(D + E) / 2` for the same day; the two differ over long gaps and for observations on the same day.
+- **`scale=10000`** takes a 0-1 reflectance cube to FORCE's scale. The thresholds 3 and 1 are FORCE's, tuned on its reflectance (int16, times 10000), so they mean little on a 0-1 cube without it.
+- With `above=0, below=0` the mask comes back as it is.
+
+| `.prm` parameter | Zeit |
+| :--- | :--- |
+| `SCREEN_QAI` | `qa_mask(qai, "force", flags=)`, or `load_raster(..., qa=, qa_rule="force", qa_flags=)` |
+| `ABOVE_NOISE`, `BELOW_NOISE` | `screen_noise(..., above=, below=)` |
+
 ## Differences from FORCE
 
 - **Floats, not int16.** FORCE scales its outputs by 10000 and rounds; Zeit returns floats (`rsq` from 0 to 1, `kurtosis` as is). Rounded, the values equal FORCE's to within 1 in all the comparisons below.
@@ -120,7 +152,7 @@ Each date of the interpolated series is a vector (the NDVI as the radius, the da
 - **A harmonic pixel that does not converge.** The robust fit can cycle without settling; such a pixel is left out of the comparison with FORCE.
 
 ??? info "Validation"
-    Against FORCE 3.11.00 on 10,000 pixels, the metrics, folds, standardization, linear and moving interpolation and the harmonic fit to part of the series are equal; the RBF and the full harmonic are within 1 of FORCE's int16, and the 39 polar metrics are equal. See [Against the Original Implementations](../benchmarks/vs-originals.md#force-tsa).
+    Against FORCE 3.11.00 on 10,000 pixels, the metrics, folds, standardization, linear and moving interpolation and the harmonic fit to part of the series are equal; the RBF and the full harmonic are within 1 of FORCE's int16, and the 39 polar metrics are equal. The mask of `screen_noise` (`arithmetic="force"`) equals the C of FORCE 3.11.00 in 20000 of 20000 series. See [Against the Original Implementations](../benchmarks/vs-originals.md#force-tsa).
 
 ## References
 

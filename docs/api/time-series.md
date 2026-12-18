@@ -361,7 +361,7 @@ q, _, sig = zeit.fdr(trend.p, alpha=0.10)      # the trend map, corrected for te
 
 ## FORCE time series analysis
 
-Six functions ported from the higher-level time series analysis of [FORCE](https://github.com/davidfrantz/force) 3.11.00 (Frantz 2019, *Remote Sensing* 11, 1124; GPL-3.0-or-later). They are the steps of FORCE's TSA after the interpolation ([`interpolate`](preprocessing.md#interpolate) and [`standardize`](preprocessing.md#standardize) are in Pre-processing): spectral-temporal metrics and their folds by period, linear trends, change-aftereffect-trend, clear-observation statistics and polar phenology metrics. Each runs on any input of the [BFAST family](change-detection.md#bfast_monitor) (a `(time, y, x)` cube in memory or dask, a raster, a numpy array, one pixel's series) and returns floats, not FORCE's int16 scaled by 10000. Tutorial: [FORCE's time series analysis chain](../tutorials/force_tsa.md). Agreement with FORCE on 10,000 pixels: [Against the original implementations](../benchmarks/vs-originals.md#force-tsa).
+Seven functions ported from the higher-level time series analysis of [FORCE](https://github.com/davidfrantz/force) 3.11.00 (Frantz 2019, *Remote Sensing* 11, 1124; GPL-3.0-or-later). They are the steps of FORCE's TSA after the interpolation ([`interpolate`](preprocessing.md#interpolate) and [`standardize`](preprocessing.md#standardize) are in Pre-processing): spectral-temporal metrics and their folds by period, linear trends, change-aftereffect-trend, clear-observation statistics, polar phenology metrics and, before them all, the noise filter of the quality screening ([`screen_noise`](#screen_noise)). Each runs on any input of the [BFAST family](change-detection.md#bfast_monitor) (a `(time, y, x)` cube in memory or dask, a raster, a numpy array, one pixel's series) and returns floats, not FORCE's int16 scaled by 10000. Tutorial: [FORCE's time series analysis chain](../tutorials/force_tsa.md). Agreement with FORCE on 10,000 pixels: [Against the original implementations](../benchmarks/vs-originals.md#force-tsa).
 
 ### `temporal_metrics` { .api #temporal_metrics }
 
@@ -601,6 +601,49 @@ sos_trend = zeit.linear_trend(pol.sel(metric="DSS"))           # days per year, 
 ```
 
 Reference: Brooks, B.-G. J., Lee, D. C., Pomara, L. Y., & Hargrove, W. W. (2020). Monitoring broadscale vegetational diversity and change across North American landscapes using land surface phenology. *Forests*, 11(6), 606. [doi:10.3390/f11060606](https://doi.org/10.3390/f11060606).
+
+### `screen_noise` { .api #screen_noise }
+
+<!-- sig: zeit.screen_noise -->
+```python
+zeit.screen_noise(
+    data, valid, *, above=3.0, below=1.0, band="blue", scale=None,
+    dates=None, arithmetic="force", chunks=None, n_jobs=-1,
+)
+```
+
+The noise filter of FORCE's quality screening (`ABOVE_NOISE` and `BELOW_NOISE`, `screen_noise` of `quality-hl.c`): it removes the outliers of a series and restores the observations the quality screening masked that fit it. FORCE runs it right after the QAI screening, on its shortest wavelength band (the blue one, reflectance times 10000), and the mask it makes holds for every band and index. Tutorial: [FORCE's time series analysis chain](../tutorials/force_tsa.md#the-noise-filter-above_noise-below_noise).
+
+For each pixel, every valid observation with a valid one on each side gets a residual: its distance from the line through those two (the first and the last observation never are in the middle). The noise is the root mean square of the residuals. While the largest residual is more than `above` times the noise (and more than 2 residuals are left), its observation is dropped and the noise is computed again. Then every observation that is masked, is not no-data and was not removed above is looked at again: where its residual against the nearest valid ones is less than `below` times the last noise, it is valid again.
+
+The filter therefore **also returns observations the QAI masked** (as cloud, shadow, cirrus or snow). The value under the mask has to reach it, so the order is: the mask of the QAI, the filter on the raw blue band, and only then NaN where the mask says so. A cube already set to NaN under the mask restores nothing, because NaN is no-data.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `data` | `DataArray` or `ndarray` | required | A `(time, band, y, x)` cube (in memory or dask) or one band `(time, y, x)`; a numpy array with `dates=`. Raw values, not yet masked. |
+| `valid` | boolean `(time, y, x)` | required | The mask of the quality screening, True where usable (e.g. [`qa_mask(qai, "force")`](data.md#qa_mask)). |
+| `above`, `below` | `float` | `3.0`, `1.0` | FORCE's `ABOVE_NOISE` and `BELOW_NOISE`, not negative. `above=0` and `below=0` is off: the mask comes back as it is. As FORCE does, `above=0` with `below > 0` removes the largest residual again and again, until 2 residuals are left. |
+| `band` | `str` or `int` | `"blue"` | The band the filter reads: a position, a name (`"B02"`, `"SR_B2"`) or a role (`"blue"`, as in [`compute_indices`](data.md#compute_indices)). Ignored without a `band` dimension. |
+| `scale` | `float` | `None` | The factor that takes the values to FORCE's scale, reflectance times 10000: `scale=10000` for a 0-1 float cube. The value is then truncated towards zero to int16 and NaN becomes no-data (-9999, never restored). Without `scale` the values are read as they are. |
+| `dates` | list | `None` | Date of each step, for inputs without a `time` coordinate. They may repeat but must not decrease. Days count in FORCE's calendar of 365 days (29 February shares day 60 with 1 March). |
+| `arithmetic` | `str` | `"force"` | `"force"`: FORCE's own, int16 values and integer days, so the slope between the two neighbours is an integer division and the same-day case is `abs(M - (D - E) / 2)`, a slip of FORCE's. `"float"`: the slope in floating point and `(D + E) / 2` for the same day. They differ where the division drops a fraction of a digital number per day (long gaps) and for observations on the same day. |
+| `chunks` | `"auto"`, `dict` | `None` | A cube without dask: the chunks of the lazy result (`None`: in memory). A dask input keeps its own, with `time` in one chunk. |
+| `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
+
+</div>
+
+**Returns** the new mask, a boolean `DataArray` `(time, y, x)` with the input's coordinates and georeferencing. In memory, `attrs` holds `removed` and `restored` (totals: the observations the filter took out of `valid` and put back) and the parameters; a dask input gives a lazy result without the counts. The first and last dates never change; a series of fewer than 3 dates comes back as it is.
+
+**Differences from FORCE.** None in the mask: with `arithmetic="force"` it equals the C of FORCE 3.11.00 in 20000 of 20000 series (`benchmarks/vs_originals/force_noise.py`). The thresholds 3 and 1 are FORCE's, tuned on its reflectance (int16, times 10000), so a 0-1 cube needs `scale=10000`. The filter has no paper of its own.
+
+```python
+valid = zeit.qa_mask(qai, "force")                    # the QAI screening: True = usable
+keep = zeit.screen_noise(boa, valid)                  # on the raw blue band (int16, x 10000)
+ndvi = ndvi.where(keep)                               # only now NaN where the mask says
+keep = zeit.screen_noise(refl, valid, scale=10000)    # a 0-1 float cube
+```
 
 ## Phenology
 
