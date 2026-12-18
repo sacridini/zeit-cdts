@@ -66,6 +66,8 @@ cube_clean = zeit.build_time_series(
 )
 ```
 
+Snow and water stay clear by default: they are surfaces, not defects. `mask=` chooses the classes that are removed, from `"cloud"`, `"shadow"`, `"cirrus"`, `"snow"` and `"water"`; for example, `mask=("cloud", "shadow", "cirrus", "snow")` also removes snow. The QA bits of each class are listed in [`build_time_series`](../api/data.md#build_time_series).
+
 ## 3. Other sensors (MODIS and Sentinel-1)
 
 `build_time_series` is not hardcoded to Sentinel-2/Landsat — it talks to any STAC API, so switching `source`/`collection`/`bands` is enough to pull other sensors from a catalog that hosts them. Microsoft Planetary Computer is the most complete public option for MODIS and Sentinel-1.
@@ -170,6 +172,14 @@ comp = zeit.build_annual_composites(
 nbr = (comp.sel(band="nir08") - comp.sel(band="swir22")) / (comp.sel(band="nir08") + comp.sel(band="swir22"))
 zeit.save_raster(nbr, "nbr_1985_2024.tif")
 ```
+
+!!! note "Matching LT-GEE"
+    LT-GEE masks cloud, shadow and snow by default. In mountains, snow left in the composite
+    reads as a disturbance or a recovery. Pass `mask=("cloud", "shadow", "snow")` to mask
+    what LT-GEE masks. The current LT-GEE (0.2.0, Collection 2) does not adjust reflectance
+    between sensors, and neither does Zeit by default. To reproduce LT-GEE 0.1, which took
+    Landsat 8 to ETM+ with Roy et al. (2016), add `harmonize="oli_to_etm"`. The adjustment is
+    applied to each scene before the medoid is chosen.
 
 It reads the scenes as raw integers and reduces each spatial chunk as soon as all of its scenes have arrived, so memory stays bounded however many scenes a year has (in our test, a lazy `cube.median("time")` over a 150 km tile with 100 scenes exhausted 68 GB of RAM). See [STAC download throughput](../benchmarks/performance.md#stac-download-throughput-landsat-annual-composites) for timings.
 
