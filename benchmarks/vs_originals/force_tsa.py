@@ -1481,9 +1481,65 @@ def part_noise(jobs):
     ref.use(saved)
 
 
+# ---- polar coordinates (PCT: PCX and PCY) ------------------------------------------------------------------------------
+
+def _pct_zeit(v, dates, shape, jobs):
+    """``zeit.polar_coordinates`` of a series ``(pixels, dates)`` (NaN missing), truncated as FORCE's ``(short)``:
+    ``(2, dates, pixels)`` int."""
+    import xarray as xr
+    import zeit
+
+    ny, nx = shape
+    cube = xr.DataArray(v.T.reshape(len(dates), ny, nx).astype(np.float32), dims=("time", "y", "x"),
+                        coords={"time": dates})
+    out = zeit.polar_coordinates(cube, nodata=None, n_jobs=jobs).values.reshape(2, len(dates), -1)
+    return trunc16(out)
+
+
+def part_pct(jobs):
+    """``zeit.polar_coordinates`` against PCX and PCY of rbf_pct (the RBF TSI) and moving_pct (a MOVING TSI with nodata and
+    pixels without any value), over FORCE's own TSI and over Zeit's (its RBF of FORCE's TSS, as the int16 FORCE keeps)."""
+    for config in ("rbf_pct", "moving_pct"):
+        if not (ref.REF / "out" / config).exists():
+            print(f"\n{config}: not in the reference folder, skipped")
+            continue
+        v, dates, shape = tsi(config)
+        px = ref.load(config, "PCX")[0].reshape(len(dates), -1)
+        py = ref.load(config, "PCY")[0].reshape(len(dates), -1)
+        want = np.stack([px, py])
+        empty = ~np.isfinite(v).any(1)
+        print(f"\n{config}: {empty.sum()} of {len(empty)} pixels without a value in FORCE's TSI; FORCE writes "
+              f"PCX/PCY values {sorted(set(np.unique(want[:, :, empty]).tolist()))[:5]} there (Zeit: NaN)")
+        skip = np.broadcast_to(empty[None, None, :], want.shape)
+        names = [d.strftime("%Y%m%d") for d in dates]
+        t0 = time.perf_counter()
+        got = _pct_zeit(v, dates, shape, jobs)
+        seconds = time.perf_counter() - t0
+        got = np.where(skip, want, got)
+        for k, comp in enumerate(("PCX", "PCY")):
+            report(f"{config} {comp} on FORCE's TSI", names, got[k], want[k], skip=skip[k])
+        print(f"  Zeit {seconds:.3f} s; {100.0 * (~np.isfinite(v)).mean():.2f} % of FORCE's TSI is nodata (filled by the line)")
+        if config != "rbf_pct":  # Zeit's TSI is the RBF one
+            continue
+        # the same over Zeit's own TSI (int16 as FORCE keeps it): the differences come from the TSI
+        tss, tdates = ref.load(config, "TSS")
+        tss_dates = [int(str(d)[:8]) for d in tdates]
+        zt, _ = _tsi_from(tss.reshape(tss.shape[0], *tss.shape[1:]), tss_dates, jobs)
+        vz = zt.T.astype(np.float64)
+        vz[vz == NODATA] = np.nan
+        gz = _pct_zeit(vz, dates, shape, jobs)
+        emptyz = empty | ~np.isfinite(vz).any(1)
+        skipz = np.broadcast_to(emptyz[None, None, :], want.shape)
+        gz = np.where(skipz, want, gz)
+        tsi_diff = np.abs(np.nan_to_num(vz, nan=-9999) - np.nan_to_num(v, nan=-9999)).max()
+        print(f"  Zeit's TSI differs from FORCE's by at most {tsi_diff:.0f} (int16)")
+        for k, comp in enumerate(("PCX", "PCY")):
+            report(f"{config} {comp} on Zeit's TSI", names, gz[k], want[k], skip=skipz[k])
+
+
 # The parts.
 PARTS = {"stm": part_stm, "fold": part_fold, "standardize": part_standardize, "interp": part_interp,
-         "trend": part_trend, "cso": part_cso, "polar": part_polar,
+         "trend": part_trend, "cso": part_cso, "polar": part_polar, "pct": part_pct,
          "specadjust": part_specadjust, "tasseled": part_tasseled, "noise": part_noise}
 SPEC_BASE = None
 

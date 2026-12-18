@@ -223,11 +223,16 @@ The time series analysis ported from **FORCE 3.11.00** (Frantz 2019; GPL-3.0-or-
 | POL, thresholds 0.1, 0.4 and 0.9 | 100% | 100% | nothing |
 | POL, a block of 100 pixels of zero index (the season's total is 0) | 100% | 100% | 15,600 values (400 per metric): `NaN` in Zeit, 0 in FORCE (an undefined float cast to int16) |
 | POL, a series from 10 February (`DATE_RANGE` from the middle of the first year), where FORCE finds seasons | 100% | 100% | 26,016 values per metric (of 50,000) where FORCE finds no season (it writes 0): Zeit measures 19,777 of them, as the series covers them, and has `NaN` in the other 6,239; none where FORCE has a season and Zeit lacks it |
+| PCX and PCY, the polar coordinates (`polar_coordinates`) of FORCE's RBF TSI, 114 dates (1,140,000 values each) | 100% | 100% | nothing |
+| PCX and PCY over a moving-average TSI with nodata (0.91% of the values, filled by the line between the neighbours) | 100% | 100% | nothing |
+| PCX and PCY over Zeit's own RBF TSI (it differs from FORCE's by at most 1 in the int16) | 99.990% | 100% | nothing; the 1-count differences come from the TSI |
 | TRO of each of the 39 metrics (12 variables) | 100% (the 9 date metrics: 90.6-93.1%) | 100% | R-squared of constant series (2,810-4,336 values by run); the date metrics are checked below |
 | CAO of each of the 39 metrics (39 variables) | 100% of what is compared | 100% | the 16 variables of the 9 date metrics that FORCE's `in_ce` alters (1,440,000 values) and the R-squared of constant parts (6,247-9,680 values by run) |
 | CSO m1 (59 monthly windows), NUM, MIN, MAX, RNG, AVG | 100% | 100% | the last window (Zeit makes 60) |
 | CSO m3 (20 quarterly windows), NUM, MIN, MAX, RNG, AVG | 100% | 100% | none |
 | CSO m1 and m3, IQR, STD, SKW, KRT, Q25, Q50, Q75 | see below | | by design: FORCE's statistics mix `n` observations with `k` intervals |
+
+**The polar coordinates.** `force_tsa.sh` with `ONLY="rbf_pct moving_pct"` runs FORCE with `OUTPUT_PCT = TRUE` over the RBF and over a `MOVING_MAX 8` interpolation, and `force_tsa.py --part pct` compares PCX and PCY with `zeit.polar_coordinates` of FORCE's TSI, truncated to int16: identical in every value, nodata of the moving average included. Over Zeit's own TSI (the RBF of FORCE's TSS) the values are equal in 99.990% and within 1 in 100%. FORCE's `OUTPUT_PCT` has a defect: `polar_ts` returns at once when no polar product (`OUTPUT_POL`, `OUTPUT_TRO`, `OUTPUT_CAO`) is requested, because no POL array is allocated, so PCX and PCY come out all 0; the runs here also write `OUTPUT_POL`. The cube has no pixel without a value in the TSI, so the case where FORCE writes 0 and Zeit has `NaN` is only covered by the unit tests.
 
 **How they were checked.** For the metrics, folds, interpolation and standardization the comparison is value by value against FORCE's rasters. The two products that differ by design are checked in a second way. With the penalty, the pixels where Zeit's corrected comparison picks another change step than FORCE are all reproduced by a literal Python port of FORCE's comparison (penalized against the best one's unpenalized drop, in float32), and every other value is equal or within 1 as above; the values of those pixels are the ones counted as left out in the table. For CSO, the statistics that depend on `n` (STD, SKW, KRT and the quantiles) differ from FORCE's by design: on 1-month windows Zeit's STD equals FORCE's in 68.9% of the values, SKW in 29.2%, KRT in 21.1%, Q25 in 57.6%, Q50 in 86.2% and Q75 in 75.8%. A literal Python port of FORCE's n-for-k code reproduces FORCE's STD, quantiles and IQR exactly, and its SKW and KRT within 1 (97.9% equal for KRT on 1-month windows; 99.7% and 98.5% for SKW and KRT on 3-month ones), which is the check that the difference is the definition, not an error.
 
@@ -1051,7 +1056,7 @@ python benchmarks/vs_originals/beast.py
 python benchmarks/vs_originals/parts.py               # sides 50, 100, 200; ZEIT_BENCH_THREADS=8 by default
 python benchmarks/vs_originals/folds.py               # autocor knndm profile mahalanobis (CAST's MD takes 15 min)
 python benchmarks/vs_originals/accuracy_survey.py     # zeit.transitions against survey (and terra)
-python benchmarks/vs_originals/force_tsa.py --part stm,fold,standardize,interp,trend,cso,polar --jobs 4   # FORCE's TSA, against its saved outputs
+python benchmarks/vs_originals/force_tsa.py --part stm,fold,standardize,interp,trend,cso,polar,pct --jobs 4   # FORCE's TSA, against its saved outputs
 wsl -e bash -lc 'bash benchmarks/vs_originals/force_tsa_timing.sh ~/force-ref-work/tsa-bench 6'   # FORCE's compute stage on the 500 x 500 cube (also with 1); then:
 python benchmarks/vs_originals/force_tsa_timing.py    # Zeit's times against it (--profile: the cost by size)
 python benchmarks/vs_originals/force_noise.py         # screen_noise against FORCE's own C function (WSL, gcc), 20,000 series

@@ -602,6 +602,43 @@ sos_trend = zeit.linear_trend(pol.sel(metric="DSS"))           # days per year, 
 
 Reference: Brooks, B.-G. J., Lee, D. C., Pomara, L. Y., & Hargrove, W. W. (2020). Monitoring broadscale vegetational diversity and change across North American landscapes using land surface phenology. *Forests*, 11(6), 606. [doi:10.3390/f11060606](https://doi.org/10.3390/f11060606).
 
+### `polar_coordinates` { .api #polar_coordinates }
+
+<!-- sig: zeit.polar_coordinates -->
+```python
+zeit.polar_coordinates(
+    tsi, *, dates=None, band=None, nodata="auto", chunks=None, n_jobs=-1,
+)
+```
+
+The polar coordinates of each pixel's series: FORCE's PCT, the products `PCX` and `PCY` (`polar-hl.c`). The point of every step on the circle of [`polar_metrics`](#polar_metrics): the angle is the day of the year, `r = doy / 365 * 2 pi` (365 days a year, 29 February sharing day 60 with 1 March), and the radius is the value, so `x = value * cos(r)` and `y = value * sin(r)`. The steps without a value (NaN, or the NoData value) are filled first by linear interpolation in the day between the nearest valid steps (constant beyond the first and last one), and negative values count as 0, as FORCE does; it is the same code `polar_metrics` runs inside, exposed. The series needs neither a regular step nor several years.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `tsi` | `DataArray`, path, `ndarray`, list or `pd.Series` | required | A `(time, y, x)` cube (typically the output of [`interpolate`](preprocessing.md#interpolate), FORCE's TSI), a numpy array with `dates=`, or one pixel's series. |
+| `dates` | list | `None` | Date of each time step, for inputs that carry none. |
+| `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset`. |
+| `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN, as in [`mann_kendall`](#mann_kendall). |
+| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy. |
+| `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
+
+</div>
+
+**Returns** an `xarray.DataArray` `(component, time, y, x)`, float32, with `component = ["x", "y"]` (`PCX` and `PCY`), the `time` of the input and its coordinates and CRS. The component is the first dimension, as the metric of `polar_metrics`. The values are not rounded; FORCE writes `(short)`, which is `np.trunc(pct).astype("int16")`.
+
+**Differences from FORCE.**
+
+- **A pixel without any valid step is NaN.** FORCE clamps its no-data to 0 and writes 0 there when the pixel is not masked out.
+- **`OUTPUT_PCT` alone writes zeros in FORCE.** `polar_ts` returns at once when no POL, TRO or CAO product is asked for, so PCX and PCY stay 0: ask for one of them too. Zeit has no such dependence.
+
+```python
+tsi = zeit.interpolate(ndvi * 10000, "rbf", step=16)        # FORCE's TSI
+pct = zeit.polar_coordinates(tsi)                           # (component, time, y, x)
+pcx = pct.sel(component="x")
+```
+
 ### `screen_noise` { .api #screen_noise }
 
 <!-- sig: zeit.screen_noise -->

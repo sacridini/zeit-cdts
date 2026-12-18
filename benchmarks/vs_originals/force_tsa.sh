@@ -163,6 +163,13 @@ done
 [ -n "${ZERO:-}" ] && run TSA zero_polar "${RBF[@]}" OUTPUT_TSI=TRUE POL_ADAPTIVE=TRUE POL="$POL_ALL" OUTPUT_POL=TRUE \
     OUTPUT_TRO=TRUE OUTPUT_CAO=TRUE
 
+# The polar coordinates (OUTPUT_PCT: PCX and PCY, short(v cos r) and short(v sin r)) of the RBF TSI, and of a MOVING one with
+# nodata (the gaps the polar code fills linearly, and the series without any value); the TSI is written, since the part
+# "pct" of force_tsa.py reads it. OUTPUT_POL is on too: with OUTPUT_PCT alone FORCE's polar_ts returns at once (no POL
+# array is allocated) and PCX and PCY are all 0. Run with ONLY="rbf_pct moving_pct".
+run TSA rbf_pct "${RBF[@]}" OUTPUT_TSI=TRUE POL="VSS" OUTPUT_POL=TRUE OUTPUT_PCT=TRUE
+run TSA moving_pct INTERPOLATE=MOVING MOVING_MAX=8 OUTPUT_TSI=TRUE POL="VSS" OUTPUT_POL=TRUE OUTPUT_PCT=TRUE
+
 # FORCE's spectral adjustment (SPECTRAL_ADJUST) of a Landsat cube to Sentinel-2A: each of the ten bands as an "index" (TSS =
 # the raw int16, index_band copies ard.dat), no interpolation, no noise filter; spec_off the same without the adjustment (the
 # six source bands, target sensor = the input's), which the timing compares with.

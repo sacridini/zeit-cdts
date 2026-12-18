@@ -4458,6 +4458,26 @@ n_jobs=-1)`. Devolve `(component=["x", "y"], time, y, x)`, os produtos PCX e PCY
 - O FORCE escreve `(short)`. No Zeit sai em float, e o truncamento fica para a 29e.
 - Testes: contra o PCX/PCY do FORCE no cubo sintético (`OUTPUT_PCT=TRUE`), igual ou ±1.
 
+**29d: o que foi feito (2026-12-18, sem release)**
+
+- `zeit.polar_coordinates(tsi, ...)` devolve `(component=["x","y"], time, y, x)` em float32, no
+  layout do `polar_metrics`.
+- O preenchimento das lacunas do `polar.rs` virou a função `fill_gaps`, a mesma das métricas polares.
+- **O que se conferiu no fonte** (`polar-hl.c:371-425`):
+  - os buracos se preenchem pela reta em `ce`, com o vizinho nas pontas;
+  - os negativos viram 0 depois da reta;
+  - `r = doy/365·2π` sobre o doy de calendário, sem o `POL_START` (este só entra nas métricas).
+- **Contra o `force-higher-level`** (as configurações `rbf_pct` e `moving_pct`, com a parte `pct` do
+  `force_tsa.py`):
+  - sobre a TSI do FORCE: 100% igual depois do truncamento;
+  - sobre a TSI do Zeit: 99,990% igual e 100% em ±1, porque o ±1 vem da TSI.
+- **Dois achados para a 29e e a 29f:**
+  - **Um defeito do FORCE: com `OUTPUT_PCT` sozinho, o PCX e o PCY saem todos 0.** O `polar_ts`
+    retorna cedo (336-339) quando não há `OUTPUT_POL`, `OUTPUT_TRO` nem `OUTPUT_CAO`
+    (`tsa-hl.c:325`). O executor da 29f calcula os valores certos e avisa da diferença.
+  - Um pixel sem nenhum valor sai 0 no FORCE e NaN no Zeit. O escritor da 29e grava esse pixel como
+    o FORCE grava.
+
 **29e, a saída no formato do FORCE.** `zeit.save_force_tsa(product, root, *, tile, index,
 sensors, date_range, doy_range, name)`.
 

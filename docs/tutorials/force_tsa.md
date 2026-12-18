@@ -26,6 +26,7 @@ FORCE's chain, and the Zeit function of each step:
 | Greatest change, and the trend around it | CAY, CAQ, CAM, CAW, CAD | [`zeit.cat`](../api/time-series.md#cat) |
 | Clear observations and the gaps between them | CSO | [`zeit.clear_observations`](../api/time-series.md#clear_observations) |
 | Land surface phenology: dates, values, integrals and rates of each season | POL (and TRO, CAO of each metric) | [`zeit.polar_metrics`](../api/time-series.md#polar_metrics) |
+| Polar coordinates of each step of the series | PCX, PCY (`OUTPUT_PCT`) | [`zeit.polar_coordinates`](../api/time-series.md#polar_coordinates) |
 
 The folds are the link: the yearly mean of the interpolated series is a short series of its own, and `linear_trend` and `cat` take it along its `year` axis.
 
@@ -108,6 +109,8 @@ sos = zeit.linear_trend(pol.sel(metric="DSS"))               # days per year: sl
 ```
 
 Each date of the interpolated series is a vector (the NDVI as the radius, the day of the year as the angle); the mean vector gives the time of least activity, which starts the phenological year, and the values accumulated along each season give its start (`DSS`, 20% of the total), middle and end (`DES`, 80%). `metrics` takes any of the [39 FORCE names](../api/time-series.md#polar_metrics): dates, lengths, values, amplitudes, integrals and rates. With 5 years of data there are 4 seasons, so one year at an end of the series is `NaN` (here 2022, which has no complete season). The result has a `year` axis, so `linear_trend` and `cat` take one metric along it directly: `sos.slope` is the change of the start of the season in days per year (a positive slope is a later start), and with so few seasons `sos.sig` should be read before the slope. The series must be regular, which is what `interpolate(..., step=16)` gives.
+
+The points themselves, FORCE's `OUTPUT_PCT`, are [`zeit.polar_coordinates(tsi)`](../api/time-series.md#polar_coordinates): `(component, time, y, x)` with the `x` (PCX) and `y` (PCY) of every step, `value * cos(r)` and `value * sin(r)` with `r` the day of the year as an angle. FORCE writes them truncated to int16 (`np.trunc(pct).astype("int16")`).
 
 !!! tip "Save the maps"
     The results are `DataArray`s and `Dataset`s on the cube's grid: `zeit.save_raster(trend, "results/trend")` writes one GeoTIFF per variable, and `zeit.save_raster(stm, ...)` one per metric.

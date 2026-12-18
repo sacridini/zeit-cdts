@@ -965,6 +965,94 @@ def polar_metrics(data: Any, metrics: Sequence[str] = ("VSS", "VPS", "VES", "VSA
     return result
 
 
+def _coordinates_block(block, ce, n_jobs):
+    from . import _core
+
+    t, h, w = block.shape
+    if block.size == 0:
+        return np.full((2, t, h, w), np.nan, dtype=np.float32)
+    out = _core.tsa.polar_coordinates_batch(_flat(block), ce, n_jobs)  # (pixels, 2, time)
+    return np.ascontiguousarray(out.transpose(1, 2, 0)).reshape(2, t, h, w)
+
+
+def polar_coordinates(tsi: Any, *, dates: Optional[Sequence[Any]] = None, band: Union[str, int, None] = None,
+                      nodata: Union[float, str, None] = "auto", chunks: Any = None,
+                      n_jobs: int = -1) -> xr.DataArray:
+    """The polar coordinates of each pixel's series (FORCE's PCT: the products PCX and PCY).
+
+    Each step is put on the circle of ``zeit.polar_metrics``: the angle is the day of the year (a calendar of
+    365 days, 29 February sharing day 60 with 1 March) as ``r = doy / 365 * 2 pi``, the radius the value, and
+    the coordinates are ``x = value * cos(r)`` and ``y = value * sin(r)``. The steps without a value (NaN, or
+    the NoData value) are filled first by linear interpolation in time (constant beyond the first and last
+    valid step) and negative values count as 0, as in FORCE's ``polar-hl.c``; the series needs neither a
+    regular step nor several years. A pixel with no valid step is NaN (FORCE writes 0 there when the pixel is
+    not masked out).
+
+    Parameters
+    ----------
+    tsi
+        A ``(time, y, x)`` cube (in memory or dask), anything ``zeit.load_raster`` reads, a numpy
+        ``(time, y, x)`` with ``dates``, or one pixel's series; typically the output of ``zeit.interpolate``
+        (FORCE's TSI), but any series with dates works. A ``(time, band, y, x)`` cube needs ``band``.
+    dates, band, nodata, chunks, n_jobs
+        As for ``zeit.polar_metrics``.
+
+    Returns
+    -------
+    xarray.DataArray
+        ``(component, time, y, x)`` float32, with ``component = ["x", "y"]``, the ``time`` of the input and its
+        coordinates and CRS (the layout of ``zeit.polar_metrics``, ``(metric, year, y, x)``, the dimension that
+        names the product first). The values are not rounded: FORCE writes ``(short)`` (truncated), which is
+        ``np.trunc(pct).astype("int16")``. ``pct.sel(component="x")`` is PCX and ``"y"`` is PCY.
+
+    Examples
+    --------
+    >>> tsi = zeit.interpolate(ndvi * 10000, "rbf", step=16)          # FORCE's TSI
+    >>> pct = zeit.polar_coordinates(tsi)                             # (component, time, y, x)
+    >>> pcx, pcy = pct.sel(component="x"), pct.sel(component="y")
+    """
+    from ._embeddings import refuse
+    from ._series_api import _as_dask, _series_cube
+
+    refuse(tsi, "zeit.polar_coordinates")
+    cube, pixel = _series_cube(tsi, dates=dates, band=band, chunks=chunks, need_dates=True, nodata=nodata)
+    index = pd.DatetimeIndex(cube.time.values)
+    if len(index) < 1 or index.isna().any():
+        raise ValueError("polar_coordinates needs a date for every step")
+    years = index.year.values
+    doy = _CUM[index.month.values - 1] + index.day.values
+    ce = ((years - int(years.min())) * 365 + doy).astype(np.int64)
+    if (np.diff(ce) < 0).any():
+        raise ValueError("polar_coordinates needs the dates in increasing order")
+
+    threads = resolve(n_jobs)
+    if cube.chunks is not None:
+        import dask.array as da
+
+        arr, _ = _as_dask(cube)
+        chunks_out = ((2,),) + arr.chunks
+        out = da.map_blocks(_coordinates_block, arr, ce, threads, dtype=np.float32, new_axis=[0], chunks=chunks_out,
+                            meta=np.empty((0,) * 4, np.float32))
+    else:
+        out = _coordinates_block(np.asarray(cube.values), ce, threads)
+
+    coords = {"component": ["x", "y"], "time": cube.time.values}
+    for name, c in cube.coords.items():  # other labels of the steps (e.g. the sensor of load_force_ard)
+        if name != "time" and c.dims == ("time",):
+            coords[name] = ("time", c.values)
+    if not pixel:
+        for name in ("y", "x", "spatial_ref"):
+            if name in cube.coords:
+                coords[name] = cube.coords[name]
+    result = xr.DataArray(out, dims=("component", "time", "y", "x"), coords=coords, name="polar_coordinates",
+                          attrs={"algorithm": "polar_coordinates"})
+    if pixel:
+        return result.squeeze(("y", "x"), drop=True)
+    if cube.rio.crs is not None:
+        result = result.rio.write_crs(cube.rio.crs)
+    return result
+
+
 _NOISE_ARITHMETIC = ("force", "float")
 _NODATA = -9999  # FORCE's no-data value of the ARD (int16)
 

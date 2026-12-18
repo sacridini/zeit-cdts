@@ -319,6 +319,23 @@ fn polar_batch<'py>(
     PyArray1::from_vec(py, out).reshape([n_pixels, metrics.len(), ny])
 }
 
+/// The polar coordinates (FORCE's PCX and PCY) of every series of values (pixels, steps; NaN marks a missing
+/// step) on the days `ce` (as for `polar_batch`): (pixels, 2, steps) float32, the x and then the y.
+#[pyfunction]
+#[pyo3(signature = (values, ce, n_jobs = -1))]
+fn polar_coordinates_batch<'py>(
+    py: Python<'py>,
+    values: Cube<'py>,
+    ce: PyArrayLike1<'py, i64, AllowTypeChange>,
+    n_jobs: i32,
+) -> PyResult<Bound<'py, PyArray3<f32>>> {
+    let (n_pixels, n_time) = values.dim();
+    let ce: Vec<i64> = ce.as_array().iter().copied().collect();
+    let out = with_cube!(values, v => py.detach(|| polar::coordinates_batch(v, n_pixels, n_time, &ce, n_jobs)))
+        .map_err(PyValueError::new_err)?;
+    PyArray1::from_vec(py, out).reshape([n_pixels, 2, n_time])
+}
+
 /// FORCE's noise filter of the quality masks on every series: `dat` (pixels, time) int16 (`nodata` marks a
 /// missing value), `valid` (pixels, time) the mask of the quality screening, `ce` the day of each date in
 /// FORCE's calendar (`year * 365 + doy`). Returns the new mask (pixels, time) and the totals of the
@@ -396,6 +413,7 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     m.add_function(wrap_pyfunction!(cat_batch, &m)?)?;
     m.add_function(wrap_pyfunction!(cso_batch, &m)?)?;
     m.add_function(wrap_pyfunction!(polar_batch, &m)?)?;
+    m.add_function(wrap_pyfunction!(polar_coordinates_batch, &m)?)?;
     m.add_function(wrap_pyfunction!(screen_noise_batch, &m)?)?;
     m.add_function(wrap_pyfunction!(screen_noise_cube, &m)?)?;
     Ok(m)

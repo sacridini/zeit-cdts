@@ -159,6 +159,7 @@
 | [`emerging_hotspots`](time-series.md#emerging_hotspots) | Emerging hot spot analysis: Getis-Ord Gi* of every date and its trend, ESRI's patterns |
 | [`eof`](time-series.md#eof) | Temporal EOFs (principal components) of a cube: maps, PCs, North's test, varimax, for cubes larger than the memory |
 | [`lagged_correlation`](time-series.md#lagged_correlation) / [`fdr`](time-series.md#fdr) | Correlation of every pixel with a driver at several lags, with the effective sample size, and the false discovery rate |
+| [`polar_coordinates`](time-series.md#polar_coordinates) | FORCE's PCT (PCX, PCY): each step of a series as a point on the circle of the polar metrics, `value * cos` and `sin` of the day of the year |
 | [`screen_noise`](time-series.md#screen_noise) | FORCE's noise filter of the quality screening (`ABOVE_NOISE`, `BELOW_NOISE`): drops outliers of a series and restores the masked observations that fit it |
 | [`phenology`](time-series.md#phenology) | 19 phenology metrics per year or season |
 | [`twdtw`](time-series.md#twdtw) | Classification by time-weighted DTW, on a file, cube or single pixel |

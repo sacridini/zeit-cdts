@@ -290,6 +290,43 @@ fn vector_ce(s: i32, theta_doy: i32, doy: i32) -> i32 {
     }
 }
 
+/// The steps without a value (`w.ok` false) by linear interpolation in the day between the nearest with
+/// one on each side (the value of the one side beyond the first and last). At least one step has a value.
+fn fill_gaps(g: &Grid, w: &mut Work) {
+    let ni = g.ni;
+    w.next.clear();
+    w.next.resize(ni, u32::MAX);
+    let mut nxt = u32::MAX;
+    for i in (0..ni).rev() {
+        w.next[i] = nxt;
+        if w.ok[i] {
+            nxt = i as u32;
+        }
+    }
+    let mut last: Option<usize> = None;
+    for i in 0..ni {
+        if w.ok[i] {
+            last = Some(i);
+            continue;
+        }
+        let right = (w.next[i] != u32::MAX).then(|| w.next[i] as usize);
+        let ce = g.ce[i];
+        w.val[i] = match (last, right) {
+            (Some(l), Some(r)) => {
+                let den = g.ce[r] - g.ce[l];
+                if den > 0.0 {
+                    (w.val[l] * (g.ce[r] - ce) + w.val[r] * (ce - g.ce[l])) / den
+                } else {
+                    w.val[l]
+                }
+            }
+            (Some(l), None) => w.val[l],
+            (None, Some(r)) => w.val[r],
+            (None, None) => unreachable!(),
+        };
+    }
+}
+
 fn series_pixel<T: Sample>(g: &Grid, plan: &Plan, w: &mut Work, series: &[T], row: &mut [f64]) {
     let (ni, ny, ns) = (g.ni, g.ny, g.ns);
     let step = g.step;
@@ -314,37 +351,7 @@ fn series_pixel<T: Sample>(g: &Grid, plan: &Plan, w: &mut Work, series: &[T], ro
         return;
     }
     if gaps {
-        w.next.clear();
-        w.next.resize(ni, u32::MAX);
-        let mut nxt = u32::MAX;
-        for i in (0..ni).rev() {
-            w.next[i] = nxt;
-            if w.ok[i] {
-                nxt = i as u32;
-            }
-        }
-        let mut last: Option<usize> = None;
-        for i in 0..ni {
-            if w.ok[i] {
-                last = Some(i);
-                continue;
-            }
-            let right = (w.next[i] != u32::MAX).then(|| w.next[i] as usize);
-            let ce = g.ce[i];
-            w.val[i] = match (last, right) {
-                (Some(l), Some(r)) => {
-                    let den = g.ce[r] - g.ce[l];
-                    if den > 0.0 {
-                        (w.val[l] * (g.ce[r] - ce) + w.val[r] * (ce - g.ce[l])) / den
-                    } else {
-                        w.val[l]
-                    }
-                }
-                (Some(l), None) => w.val[l],
-                (None, Some(r)) => w.val[r],
-                (None, None) => unreachable!(),
-            };
-        }
+        fill_gaps(g, w);
     }
 
     // The points, and the long-term mean vector.
@@ -758,6 +765,73 @@ pub fn polar_batch<T: Sample>(
     Ok((out, ny))
 }
 
+/// The polar coordinates of one series (FORCE's PCX and PCY): the gaps filled as `series_pixel` does,
+/// the negative values counted as 0, then `x = v cos r`, `y = v sin r`, in f32. `row` is `[x.., y..]`
+/// (2 * steps); a series without a value stays NaN.
+fn coordinates_pixel<T: Sample>(g: &Grid, w: &mut Work, series: &[T], row: &mut [f32]) {
+    let ni = g.ni;
+    w.ok.clear();
+    w.val.clear();
+    let mut any = false;
+    for x in series {
+        let x = x.to_f64();
+        let ok = x.is_finite();
+        any |= ok;
+        w.ok.push(ok);
+        w.val.push(if ok { x as f32 } else { 0.0 });
+    }
+    if !any {
+        return;
+    }
+    fill_gaps(g, w);
+    for i in 0..ni {
+        let v = if w.val[i] < 0.0 { 0.0 } else { w.val[i] };
+        row[i] = (f64::from(v) * g.cos[i]) as f32;
+        row[ni + i] = (f64::from(v) * g.sin[i]) as f32;
+    }
+}
+
+/// The polar coordinates of every series of `values` (pixels, steps): (pixels, 2, steps), flat, with
+/// the x (FORCE's PCX) and then the y (PCY) of each step, in f32.
+///
+/// `ce` is the day of each step as for `polar_batch` (not decreasing, `year * 365 + doy`, the first
+/// day at least 1); unlike the metrics, it needs neither a regular step nor 2 years. A NaN or infinite
+/// value is a missing step, filled by linear interpolation in the day (constant beyond the first and
+/// last valid step); a series without a value is NaN.
+pub fn coordinates_batch<T: Sample>(values: &[T], n_pixels: usize, n_time: usize, ce: &[i64], n_jobs: i32) -> Result<Vec<f32>, String> {
+    if values.len() != n_pixels * n_time {
+        return Err("values must be n_pixels x n_time".into());
+    }
+    if ce.len() != n_time || n_time == 0 {
+        return Err("one day (ce) per step, at least one".into());
+    }
+    if ce[0] < 1 || ce.windows(2).any(|w| w[1] < w[0]) || ce[n_time - 1] > 365 * 20_000 {
+        return Err("ce must be days of a calendar of 365 days, from 1, not decreasing".into());
+    }
+    let mut g = Grid {
+        ni: n_time,
+        ny: 0,
+        ns: 0,
+        step: 1,
+        ce: Vec::with_capacity(n_time),
+        pce: Vec::new(),
+        cos: Vec::with_capacity(n_time),
+        sin: Vec::with_capacity(n_time),
+    };
+    for &c in ce {
+        let doy = (c - 1).rem_euclid(365) + 1;
+        let r = (doy as f64 / 365.0 * 2.0 * PI) as f32;
+        g.ce.push(c as f32);
+        g.cos.push(f64::from(r).cos());
+        g.sin.push(f64::from(r).sin());
+    }
+    let mut out = vec![f32::NAN; n_pixels * 2 * n_time];
+    parallel::for_each_row(&mut out, 2 * n_time, n_jobs, Work::default, |w, p, row| {
+        coordinates_pixel(&g, w, &values[p * n_time..(p + 1) * n_time], row);
+    });
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1100,5 +1174,31 @@ mod tests {
         let one: Vec<i64> = (1..=73).map(|k| k * 5).collect();
         assert!(polar_batch(&v[..73], 1, 73, &one, 5, 0.2, 0.5, 0.8, true, &m, 1).is_err());
         assert!(polar_batch(&v, 1, v.len(), &ok, 5, 0.2, 0.5, 0.8, true, &[], 1).is_err());
+    }
+
+    #[test]
+    fn coordinates_by_hand() {
+        // doy 91.25 is a quarter of the circle; gaps at the ends and in the middle, a negative value.
+        let ce: Vec<i64> = vec![10, 20, 30, 40, 50, 60];
+        let v = [f64::NAN, 100.0, f64::NAN, f64::NAN, -50.0, f64::NAN];
+        let out = coordinates_batch(&v, 1, 6, &ce, 1).unwrap();
+        // filled: 100, 100, 100 - 50/3*... : between 20 (100) and 50 (-50): 30 -> 50, 40 -> 0 (before the clip)
+        let want = [100.0f64, 100.0, 50.0, 0.0, 0.0, 0.0];
+        for (i, &c) in ce.iter().enumerate() {
+            let r = (c as f64 / 365.0 * 2.0 * PI) as f32;
+            let (x, y) = (want[i] * f64::from(r).cos(), want[i] * f64::from(r).sin());
+            assert!((f64::from(out[i]) - x).abs() < 1e-3, "x{i}: {} vs {x}", out[i]);
+            assert!((f64::from(out[6 + i]) - y).abs() < 1e-3, "y{i}: {} vs {y}", out[6 + i]);
+        }
+    }
+
+    #[test]
+    fn coordinates_all_missing_and_bad_input() {
+        let ce: Vec<i64> = vec![1, 2, 3];
+        let out = coordinates_batch(&[f32::NAN; 3], 1, 3, &ce, 1).unwrap();
+        assert!(out.iter().all(|x| x.is_nan()));
+        assert!(coordinates_batch(&[1.0f32; 3], 1, 3, &[0, 1, 2], 1).is_err());
+        assert!(coordinates_batch(&[1.0f32; 3], 1, 3, &[3, 2, 1], 1).is_err());
+        assert!(coordinates_batch(&[1.0f32; 3], 1, 2, &ce, 1).is_err());
     }
 }
