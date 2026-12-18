@@ -292,6 +292,42 @@ With FORCE's search the integer outputs are identical in all 49.4 million values
 
 **Against the authors' code.** The method's authors' own code, **SpecHomo** (Scheffler, Apache-2.0), is not run: its trained classifiers are downloaded on first use as 218 MB (linear) and 504 MB (quantile) `dill` files, which execute arbitrary code when loaded, and their license is not declared anywhere in the package or its documentation. It would not reproduce FORCE's outputs anyway: SpecHomo uses seven Landsat 8 bands with the coastal band and eleven Sentinel-2A bands, a different weighting and threshold of the global cluster, and works in float32; FORCE's tables are a simplification of its own training. FORCE's code, written with the help of the paper's first author, is what the port follows.
 
+### FORCE (noise filter)
+
+[`screen_noise`](../api/time-series.md#screen_noise) is the noise filter of FORCE 3.11.00's quality screening (`ABOVE_NOISE` and `BELOW_NOISE`; Frantz, GPL-3.0-or-later): it drops the outliers of a series and restores the observations the QAI masked that fit it. FORCE runs it only inside `force-higher-level`, so it is checked twice.
+
+**The function alone.** `benchmarks/vs_originals/force_noise.py` compiles lines 156-372 of FORCE's `quality-hl.c` as they are (`screen_noise`, behind shims that replace the ARD and brick types with arrays; gcc 13.3, one thread) and runs it on 20,000 synthetic series of 3 to 80 dates (blue reflectance times 10,000 with clouds, shadows, spikes, dips, holes, no-data, repeated days, 29 February and 1 March, flat series). Zeit's mask equals the C function's in **20,000 of 20,000 series** (16,973 of them changed by the filter); 2,000 of the cases and the C masks are kept in `tests/data/force_noise_c.npz`, so that the equality is a test that runs without FORCE.
+
+**In the chain, against `force-higher-level`.** `force_tsa.sh` with `NOISE=1` makes a 100 x 100 pixel cube (325 dates over 2018-2022) with `force_tsa_cube.py --noise-cases` and runs FORCE with the values of the real `.prm` files (`ABOVE_NOISE = 3`, `BELOW_NOISE = 1`) and with the filter off. The cube has what the filter acts on, drawn apart from the default cube's numbers (which are unchanged): spikes and dips the QAI lets through (in 2-6% of the observations of two thirds of the pixels) and observations the QAI masks as shadow, cloud buffer or snow whose values are untouched (5-15% of the observations of two thirds of the pixels). Zeit goes through FORCE's order, `qa_mask(qai, "force")`, then `screen_noise` on the raw band, then the index, then `.where(keep)`, and its own TSS goes on to the interpolation, the folds and the polar metrics (`benchmarks/vs_originals/force_tsa.py --part noise`). FORCE and Zeit start from the same BOA and QAI files.
+
+| Product | Cube | Equal | Within 1 | Note |
+|:---|:---|---:|---:|:---|
+| TSS, the observations kept (`ABOVE_NOISE = 3`, `BELOW_NOISE = 1`) | Sentinel-2A | the same set in **100%** of the pixels (10,000 of 10,000) | | 3,250,000 observations, none differs; FORCE and Zeit both keep 2,806,275 |
+| Removed / restored, Zeit and FORCE | Sentinel-2A | 98,122 / 183,744 and 98,122 / 183,744 | | the filter drops 3.6% of the observations the QAI keeps and returns 34.7% of the ones it masks |
+| TSS values, NDVI x 10,000 | Sentinel-2A | 100% | 100% | |
+| TSI, RBF (114 bands) | Sentinel-2A | 99.984% | 100% | the same difference as without the filter (99.985%): the RBF's rounding |
+| FBY and FBM, average (5 and 12 bands) | Sentinel-2A | 99.97-100% | 100% | |
+| POL, the 39 metrics x 5 years, over FORCE's TSI | Sentinel-2A | 100% | 100% | |
+| POL, over Zeit's own TSI | Sentinel-2A | 99.95-100% | 99.95-100% | the +-1 of the TSI moves a metric of a few pixels (up to 2); without the filter the same |
+| TSS, the observations kept | Landsat 8 | the same set in **100%** of the pixels | | 2,806,717 kept by both; removed / restored 86,803 / 178,207 in both |
+| TSS values; TSI, FBY, FBM | Landsat 8 | 100%; 99.991%; 99.97-99.98% | 100% | |
+| POL, over FORCE's TSI | Landsat 8 | 100% | 100% | 233,720 values of the edge-case row (zeros and negatives: no season) left out, as without the filter |
+| TSS with the filter off (to take the QAI and the index out of the question) | both | 100% of the pixels | | |
+
+FORCE's TSI with the filter differs from the one without it in 100% of the pixels (Sentinel-2A) and 99.7% (Landsat 8), so the agreement is not that of a filter that does nothing.
+
+**Two things the comparison taught that are FORCE's, not Zeit's.** (1) The filter reads "band 0, the shortest wavelength" (`b = 0` in `screen_noise`) of the bands FORCE loaded, and FORCE drops the bands the requested indices do not need (`remove_unused_bands`, `index-parse-hl.c`): with `INDEX = NDVI` the band it reads is **red**, not blue, and only with a blue band among the indices (`EVI`, or `BLUE`) is it blue. The comparison runs both (`noise_tss`: `NDVI`, Zeit with `band="red"`; `noise_tss_blue`: `BLUE NDVI`, `band="blue"`), 100% of the pixels in each, 91,537 / 172,437 removed / restored for blue and 98,122 / 183,744 for red; Zeit run on the blue band of the NDVI run keeps the same set in 0.7% of the pixels (Sentinel-2A). (2) FORCE's index (`index_differenced`) is nodata where the sum is 0 or the index is outside -1 and 1; the first row of the Landsat cube has edge cases (zeros, small negatives) that make 4,862 observations nodata that way, which the filter counts as valid observations (it runs before the index), so the TSS of Zeit has to be the same after `.where(keep)` and that rule.
+
+**Timings.** The 500 x 500 pixel cube of the TSA timing (250,000 pixels, 325 dates; 90.1% of the observations pass the QAI; the filter removes 709,247 and restores 1,513,086). FORCE's compute stage with the filter on (`noise_on`) less the same run with it off (`baseline`), the minimum of 5 runs each, with `force_time_ms.c` as above; Zeit's `screen_noise` on the raw band and the QAI mask in memory, the best of 3 after a warm-up. Seconds.
+
+| | FORCE (filter on less off) | Zeit, `screen_noise` | Gain | Zeit, the core's call alone |
+|:---|---:|---:|---:|---:|
+| 1 thread | 2.75 | 3.74 | 0.7x | 3.23 |
+| 6 threads | 0.58 | 1.08 | 0.5x | 0.58 |
+| 8 threads | | 0.98 | | 0.46 |
+
+(FORCE's compute stage: 1.47 s without and 4.22 s with the filter with 1 thread, 0.40 and 0.98 s with 6.) **Zeit is slower than FORCE here**: the core alone takes 17% longer with 1 thread and the same time with 6, and the call adds 0.5 s that is not the filter (the int16 conversion and the transposes of a (325, 250,000) cube into series, and back). The filter is a per-pixel loop that FORCE writes in C with OpenMP, Zeit the same arithmetic in Rust; nothing was tuned for the time, and the filter is one pass over the series (0.6-3.7 s on this cube). `benchmarks/vs_originals/force_noise_timing.py`.
+
 ### Tasseled Cap vs RStoolbox and FORCE
 
 [`tasseled_cap`](../api/preprocessing.md#tasseled_cap) is compared with **FORCE 3.11.00**'s `TC-BRIGHT`, `TC-GREEN`, `TC-WET` and `TC-DI` (one matrix, Crist 1985, for every sensor) and with the R package **RStoolbox 1.0.2.2**'s `tasseledCap` (a matrix per sensor).
@@ -1018,6 +1054,10 @@ python benchmarks/vs_originals/accuracy_survey.py     # zeit.transitions against
 python benchmarks/vs_originals/force_tsa.py --part stm,fold,standardize,interp,trend,cso,polar --jobs 4   # FORCE's TSA, against its saved outputs
 wsl -e bash -lc 'bash benchmarks/vs_originals/force_tsa_timing.sh ~/force-ref-work/tsa-bench 6'   # FORCE's compute stage on the 500 x 500 cube (also with 1); then:
 python benchmarks/vs_originals/force_tsa_timing.py    # Zeit's times against it (--profile: the cost by size)
+python benchmarks/vs_originals/force_noise.py         # screen_noise against FORCE's own C function (WSL, gcc), 20,000 series
+wsl -e bash -lc 'NOISE=1 DEST=<folder>/SEN2A bash benchmarks/vs_originals/force_tsa.sh ~/force-ref-work/noise-sen2a 6'   # and SENSOR=LND08 (workdir and DEST of its own), then:
+python benchmarks/vs_originals/force_tsa.py --part noise --jobs 8 --noise-ref <folder>   # the filter in the chain against force-higher-level
+python benchmarks/vs_originals/force_noise_timing.py --cube <npz> --compute <compute.tsv>   # the filter's time (force_tsa_timing.sh ... baseline noise_on, then --extract in WSL)
 python benchmarks/vs_originals/tasseled.py            # RStoolbox 1.0.2.2, against zeit.tasseled_cap
 python benchmarks/vs_originals/fusion.py A               # zeit.fuse_estarfm against Zhu's program (black box, conda env estarfm-ref), synthetic series
 python benchmarks/vs_originals/fusion.py B               # the same on Zhu's bundled test data (not in this repository), and fuse_starfm against zeit.starfm

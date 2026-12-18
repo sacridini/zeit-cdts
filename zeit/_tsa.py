@@ -1035,8 +1035,11 @@ def screen_noise(data: Any, valid: Any, *, above: float = 3.0, below: float = 1.
     """The noise filter of FORCE's quality screening (``ABOVE_NOISE`` and ``BELOW_NOISE``): removes the outliers
     of a series and restores the observations the quality screening masked that fit it.
 
-    FORCE calls it right after the QAI screening, on the shortest wavelength band of its ARD (the blue one,
-    reflectance times 10000), and the mask it makes holds for every band and index. For each pixel, every valid
+    FORCE calls it right after the QAI screening, on the shortest wavelength band it loaded (reflectance times
+    10000), and the mask it makes holds for every band and index. FORCE loads only the bands its indices use
+    (``remove_unused_bands``, ``index-parse-hl.c``), so that band is the blue one only when an index needs blue
+    (``EVI``, the Tasseled Cap, ``BLUE``): with ``INDEX = NDVI`` it is red, with ``INDEX = NIR`` it is NIR. To
+    match a FORCE run, pass that band as ``band``. For each pixel, every valid
     observation that has a valid one on each side gets a residual: the distance from the line through those two
     (the first and the last observation are never in the middle). The noise is the root mean square of the
     residuals; while the largest residual is more than ``above`` times the noise (and more than 2 residuals are
@@ -1046,7 +1049,7 @@ def screen_noise(data: Any, valid: Any, *, above: float = 3.0, below: float = 1.
     removed above is looked at: where its residual against the nearest valid ones is less than ``below``
     times the last noise, it is valid again. So the filter **also returns observations the QAI masked** as
     cloud, shadow, cirrus or snow: the value under the mask must reach it, and **the order is: the mask of the
-    QAI, the filter on the raw blue band, and only then NaN where the mask says so**. A cube already set to
+    QAI, the filter on the raw band, and only then NaN where the mask says so**. A cube already set to
     NaN under the mask (``cube.where(valid)``) restores nothing, as NaN is no-data.
 
     It is a port of ``screen_noise`` of FORCE 3.11.00 (Frantz, GPL-3.0-or-later); the thresholds 3 and 1 are
@@ -1068,7 +1071,8 @@ def screen_noise(data: Any, valid: Any, *, above: float = 3.0, below: float = 1.
         removes the largest residual again and again, until 2 residuals are left.
     band
         The band the filter reads: a position, a name (``"B02"``, ``"SR_B2"``, ``"BLUE"``) or a role
-        (``"blue"``, as in ``zeit.compute_indices``). Ignored for a cube without a band dimension.
+        (``"blue"``, as in ``zeit.compute_indices``). Ignored for a cube without a band dimension. FORCE reads
+        the shortest wavelength band among those its indices use (``"red"`` for ``INDEX = NDVI``).
     scale
         The factor that takes the values to FORCE's scale, reflectance times 10000: ``scale=10000`` for a
         0-1 float cube. The value is then truncated towards zero to int16, as FORCE's ``(short)``, and NaN
@@ -1109,6 +1113,7 @@ def screen_noise(data: Any, valid: Any, *, above: float = 3.0, below: float = 1.
     --------
     >>> valid = zeit.qa_mask(qai, "force")               # the QAI screening: True = usable
     >>> keep = zeit.screen_noise(ard, valid)             # on the raw blue band (int16, x 10000)
+    >>> keep = zeit.screen_noise(ard, valid, band="red")  # as FORCE with INDEX = NDVI (no blue loaded)
     >>> ndvi = ndvi.where(keep)                          # only now NaN where the mask says
     >>> keep = zeit.screen_noise(refl, valid, scale=10000)   # a 0-1 float cube
     """

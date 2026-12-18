@@ -113,15 +113,16 @@ Each date of the interpolated series is a vector (the NDVI as the radius, the da
 
 ## The noise filter (`ABOVE_NOISE` / `BELOW_NOISE`)
 
-FORCE screens its input twice before any index: the QAI masks cloud, shadow, snow and the rest, then a noise filter on the blue band drops the outliers the QAI missed and brings back observations it masked that fit the series. [`screen_noise`](../api/time-series.md#screen_noise) is that filter. The order matters:
+FORCE screens its input twice before any index: the QAI masks cloud, shadow, snow and the rest, then a noise filter on the shortest wavelength band it loaded drops the outliers the QAI missed and brings back observations it masked that fit the series. [`screen_noise`](../api/time-series.md#screen_noise) is that filter. The order matters:
 
 ```python
 # 1. the screening of the QAI (FORCE's default SCREEN_QAI; flags= takes the list of a .prm)
 valid = zeit.qa_mask(qai, "force")
 # valid = zeit.qa_mask(qai, "force", flags="NODATA CLOUD_OPAQUE CLOUD_BUFFER CLOUD_SHADOW SNOW")
 
-# 2. the filter, on the RAW blue band (BOA, x 10000), not yet masked
-keep = zeit.screen_noise(boa, valid)                  # ABOVE_NOISE = 3, BELOW_NOISE = 1
+# 2. the filter, on the RAW band (BOA, x 10000), not yet masked; FORCE reads the shortest
+#    wavelength among the bands its indices use: red for NDVI alone, blue with EVI or the TC
+keep = zeit.screen_noise(boa, valid, band="red")      # ABOVE_NOISE = 3, BELOW_NOISE = 1
 # keep = zeit.screen_noise(refl, valid, scale=10000)  # a 0-1 float cube
 
 # 3. only now the index, NaN where the mask says, then the series steps

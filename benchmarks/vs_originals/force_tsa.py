@@ -37,6 +37,12 @@ Sentinel-2A cube and the Landsat 8, 7 and 5 ones): ``force_tsa.sh`` with ``ONLY=
 ``DEST=workdir("force_specadjust")/<sensor>``); the input is FORCE's own TSS of the six bands, so that nothing but the
 arithmetic is compared, and the truncation is FORCE's ``(short)``.
 
+``noise`` (the filter of FORCE's quality screening, ``zeit.screen_noise``, in the chain: BOA and QAI -> ``qa_mask`` ->
+``screen_noise`` on the blue band -> NDVI -> ``.where(keep)`` -> TSS -> RBF TSI, the yearly and monthly folds and the 39 polar
+metrics, against ``ABOVE_NOISE = 3`` ``BELOW_NOISE = 1``): ``NOISE=1 force_tsa.sh`` (a workdir and a ``DEST`` of its own,
+``workdir("force_noise_tsa")/<SENSOR>``; ``SENSOR=LND08`` for the Landsat 8 cube) makes the cube with ``--noise-cases`` and
+runs ``noise_off``, ``noise_tss``, ``noise_rbf`` and ``noise_rbf_off``. The TSS must keep the same observations in every pixel.
+
 ``--ref <folder>`` reads the outputs from another folder of the same layout: the 500 x 500 measurement cube of the timing
 (``force_tsa_timing.sh`` and ``force_tsa_timing.py``), where the parts ``stm`` and ``interp`` check that the agreement
 holds on a larger cube (``int_harmonic_part`` is not run there).
@@ -859,12 +865,13 @@ POLAR_CONFIGS = {
 }
 
 
-def polar_zeit(jobs, adaptive, config="int_rbf", thresholds=(0.2, 0.5, 0.8), first=POL_FIRST_DATE):
-    """Zeit's core on FORCE's own TSI: ``(metrics, years, pixels)`` floats (NaN where Zeit has none), the TSI's ``ce``
-    relative to the first year, and the seconds."""
+def polar_zeit(jobs, adaptive, config="int_rbf", thresholds=(0.2, 0.5, 0.8), first=POL_FIRST_DATE, v=None):
+    """Zeit's core on FORCE's own TSI (or on ``v``, ``(pixels, dates)``, Zeit's own): ``(metrics, years, pixels)`` floats
+    (NaN where Zeit has none), the TSI's ``ce`` relative to the first year, and the seconds."""
     from zeit import _core
 
-    v, _, _ = tsi(config)
+    if v is None:
+        v, _, _ = tsi(config)
     grid = ref.tsi_grid(ref.ce_of(first), ref.ce_of(POL_LAST_DATE), POL_STEP).astype(np.int64)
     assert len(grid) == v.shape[1], (len(grid), v.shape)
     ce = grid - (POL_FIRST_DATE // 10000) * 365
@@ -1256,10 +1263,196 @@ def part_tasseled(jobs):
             _failed.append(f"{sensor}: tasseled nodata")
 
 
+# ---- the noise filter in the chain ---------------------------------------------------------------------------------------
+
+# Per sensor of the cubes force_tsa.sh makes with NOISE=1: the bands of the BOA and the positions of the red and the NIR.
+NOISE_SENSORS = {
+    "SEN2A": (["BLUE", "GREEN", "RED", "REDEDGE1", "REDEDGE2", "REDEDGE3", "BROADNIR", "NIR", "SWIR1", "SWIR2"], 2, 7),
+    "LND08": (["BLUE", "GREEN", "RED", "NIR", "SWIR1", "SWIR2"], 2, 3),
+}
+NOISE_BASE = None
+
+
+def noise_read_ard(folder, bands):
+    """The cube's BOA ``(dates, bands, y, x)`` int16 and QAI ``(dates, y, x)`` int16 as FORCE reads them, and the dates."""
+    import rasterio
+
+    tile = folder / "ard" / "X0000_Y0000"
+    boa_files = sorted(tile.glob("*_BOA.tif"))
+    boa, qai, dates = [], [], []
+    for f in boa_files:
+        with rasterio.open(f) as ds:
+            assert ds.count == len(bands), (f.name, ds.count)
+            boa.append(ds.read())
+        with rasterio.open(str(f).replace("_BOA.tif", "_QAI.tif")) as ds:
+            qai.append(ds.read(1))
+        dates.append(f.name[:8])
+    return np.stack(boa), np.stack(qai), dates
+
+
+def _ndvi_ratio(boa, red, nir):
+    """(NIR - red) / (NIR + red) in float32 (NaN where the sum is 0), as ``index_differenced`` computes it."""
+    n, r = boa[:, nir].astype(np.int32), boa[:, red].astype(np.int32)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return (n - r).astype(np.float32) / (n + r).astype(np.float32)
+
+
+def noise_chain(boa, qai, dates, bands, red, nir, jobs, above, below, band="blue"):
+    """Zeit's side in FORCE's order: the QAI mask, the filter on the raw blue band, the index, NaN where the mask says.
+    Returns the QAI mask, the filter's mask and its attrs, the NDVI TSS as FORCE's int16 (-9999 off the mask), and the
+    seconds of the filter."""
+    import xarray as xr
+    import zeit
+
+    time_index = pd.to_datetime(dates, format="%Y%m%d")
+    cube = xr.DataArray(boa, dims=("time", "band", "y", "x"), coords={"time": time_index, "band": bands})
+    valid = np.asarray(zeit.qa_mask(xr.DataArray(qai, dims=("time", "y", "x"), coords={"time": time_index}), "force"))
+    t0 = time.perf_counter()
+    keep = zeit.screen_noise(cube, valid, above=above, below=below, band=band, arithmetic="force", n_jobs=jobs)
+    seconds = time.perf_counter() - t0
+    ratio = _ndvi_ratio(boa, red, nir)
+    ndvi = ratio * np.float32(10000.0)
+    ndvi = np.where((ratio >= -1) & (ratio <= 1), ndvi, np.nan)              # FORCE: nodata where |ndvi| > 1 or the sum is 0
+    ndvi = xr.DataArray(ndvi, dims=("time", "y", "x")).where(xr.DataArray(keep.values, dims=("time", "y", "x")))
+    return valid, keep.values, keep.attrs, trunc16(ndvi.values).astype(np.int16), seconds
+
+
+def _chain_finite(boa, red, nir):
+    """Where FORCE's NDVI has a value (the sum is not 0 and the index is within -1 and 1)."""
+    ratio = _ndvi_ratio(boa, red, nir)
+    return (ratio >= -1) & (ratio <= 1)
+
+
+def _tsi_from(tss, dates, jobs):
+    """Zeit's RBF interpolation of a TSS ``(dates, y, x)`` int16 (-9999 missing) onto FORCE's 16-day grid: the TSI as the
+    int16 FORCE keeps, ``(grid, pixels)``, and the grid's size."""
+    from zeit import _core
+
+    v = tss.reshape(tss.shape[0], -1).T.astype(np.float64)
+    v[v == NODATA] = np.nan
+    t_in = np.array([ref.ce_of(d) for d in dates], dtype=np.float64)
+    grid = ref.tsi_grid(ref.ce_of(POL_FIRST_DATE), ref.ce_of(POL_LAST_DATE), POL_STEP).astype(np.float64)
+    out = np.asarray(_core.tsa.interp_batch(v, t_in, grid, method="rbf", sigma=[8.0, 16.0, 32.0], cutoff=0.95, n_jobs=jobs))
+    return trunc16(out.T), len(grid)
+
+
+def _noise_products(sensor, config, tss, dates, jobs, label):
+    """TSI, the yearly and monthly AVG folds and the 39 polar metrics from Zeit's TSS, against FORCE's run ``config``."""
+    from zeit import _core
+    from zeit._tsa import _periods
+
+    got, ngrid = _tsi_from(tss, dates, jobs)
+    want, bands = ref.load(config, "TSI")
+    assert len(bands) == ngrid, (config, len(bands), ngrid)
+    report(f"{sensor} {label}: TSI ({config})", bands, got, want, show=0)
+    v = got.T.astype(np.float64)                                    # (pixels, grid), as FORCE keeps the TSI: int16
+    v[v == NODATA] = np.nan
+    fdates = pd.to_datetime([b[:8] for b in bands], format="%Y%m%d")
+    names = ["mean", "p25", "p50", "p75", "std", "min", "max", "skew", "kurtosis", "count"]
+    for product, by in (("FBY", "year"), ("FBM", "month")):
+        group, coord = _periods(pd.DatetimeIndex(fdates), by)
+        out = np.asarray(_core.tsa.fold_batch(v, group, len(coord), names, 1.0, jobs))
+        m = {name: out[:, k, :].T for k, name in enumerate(names)}
+        fold, skip = _fold_conversion("AVG", m)
+        fwant, fbands = ref.load(config, product)
+        report(f"{sensor} {label}: {product}, AVG ({config})", fbands, fold, fwant, skip, show=12)
+    names39 = _polar_names()
+    zeit_out, ce, seconds = polar_zeit(jobs, True, config, v=v)
+    got_f = force_scale(zeit_out)
+    pwant = load_polar(config)
+    pgot = wrap16(got_f)
+    nan_zeit = np.isnan(got_f)
+    undefined = nan_zeit & (pwant != NODATA)
+    overflow = ~nan_zeit & (np.abs(np.trunc(np.nan_to_num(got_f))) > 32767)
+    n_failed = len(_failed)
+    summary_by_metric(f"{sensor} {label}: POL ({config}) of Zeit's own TSI, Zeit {seconds * 1000:.0f} ms", names39, pgot, pwant,
+                      undefined | overflow)
+    del _failed[n_failed:]          # the +-1 of the TSI (RBF) moves a season's metric by 1 or 2 (see the next one)
+    # the same metrics over FORCE's own TSI: what the polar core itself does with the same input
+    zeit_out, ce, seconds = polar_zeit(jobs, True, config)
+    got_f = force_scale(zeit_out)
+    pgot = wrap16(got_f)
+    nan_zeit = np.isnan(got_f)
+    undefined = nan_zeit & (pwant != NODATA)
+    overflow = ~nan_zeit & (np.abs(np.trunc(np.nan_to_num(got_f))) > 32767)
+    summary_by_metric(f"{sensor} {label}: POL ({config}) of FORCE's own TSI, Zeit {seconds * 1000:.0f} ms", names39, pgot, pwant,
+                      undefined | overflow)
+
+
+def part_noise(jobs):
+    """The noise filter in the chain: raw BOA and QAI -> ``qa_mask`` -> ``screen_noise`` on the blue band -> NDVI ->
+    ``.where(keep)`` -> TSS -> RBF TSI -> folds -> POL, against ``force-higher-level`` with ``ABOVE_NOISE = 3`` and
+    ``BELOW_NOISE = 1`` (``noise_tss`` and ``noise_rbf``), and, without it, ``noise_off`` and ``noise_rbf_off``. The cubes of
+    ``force_tsa.sh`` with ``NOISE=1`` (one per sensor, ``<base>/<SENSOR>``: the outputs and the cube itself)."""
+    base = NOISE_BASE or workdir("force_noise_tsa")
+    found = [s for s in NOISE_SENSORS if (base / s / "ard").is_dir()]
+    if not found:
+        raise SystemExit(f"no cube under {base}: run force_tsa.sh with NOISE=1 (and SENSOR=LND08 for the Landsat one)")
+    saved = ref.REF
+    for sensor in found:
+        folder = base / sensor
+        ref.use(folder)
+        bands, red, nir = NOISE_SENSORS[sensor]
+        boa, qai, dates = noise_read_ard(folder, bands)
+        nt = len(dates)
+        print("=" * 118)
+        print(f"{sensor}: {boa.shape[2] * boa.shape[3]} pixels x {nt} dates")
+        want_off, d_off = ref.load("noise_off", "TSS")
+        runs = [("noise_off", "TSS", "red", 0.0, 0.0, "filter off (noise_off)"),
+                ("noise_tss", "TSS", "red", 3.0, 1.0, "ABOVE_NOISE=3 BELOW_NOISE=1, INDEX=NDVI: FORCE reads the red band (noise_tss)"),
+                ("noise_tss_blue", "NDVI_TSS", "blue", 3.0, 1.0,
+                 "ABOVE_NOISE=3 BELOW_NOISE=1, INDEX=BLUE NDVI: FORCE reads the blue band (noise_tss_blue)"),
+                ("noise_tss", "TSS", "blue", 3.0, 1.0, "the same run (noise_tss) with Zeit reading the blue band: NOT what FORCE does")]
+        for config, product, band, above, below, name in runs:
+            want, d_on = ref.load(config, product)
+            assert [d[:8] for d in d_on] == dates, "the dates of the cube and of FORCE's TSS differ"
+            valid, keep, attrs, tss, seconds = noise_chain(boa, qai, dates, bands, red, nir, jobs, above, below, band)
+            avail_f = want != NODATA
+            avail_z = tss != NODATA                       # the mask and, as FORCE's index, nodata where red + NIR = 0
+            diff_obs = avail_z != avail_f
+            px_bad = diff_obs.any(0)
+            npx = px_bad.size
+            expected = band == "red" or config == "noise_tss_blue" or not above
+            print(f"\n{sensor}, {name}: Zeit's screen_noise {seconds * 1000:.0f} ms ({jobs} threads), band {band}")
+            print(f"  TSS: the same valid observations in {npx - int(px_bad.sum())} of {npx} pixels "
+                  f"({100.0 * (1 - px_bad.mean()):.3f} %); observations that differ: {int(diff_obs.sum())} of {avail_z.size}; "
+                  f"FORCE keeps {int(avail_f.sum())}, Zeit {int(avail_z.sum())}")
+            if diff_obs.any() and expected:
+                _failed.append(f"{sensor} noise TSS availability ({name})")
+            both = avail_z & avail_f
+            report(f"{sensor} {name}: TSS values, NDVI x 10000 (where both keep: {int(both.sum())})", d_on,
+                   np.where(both, tss, 0), np.where(both, want, 0), show=0)
+            if above:
+                avail_off = want_off != NODATA
+                fin = _chain_finite(boa, red, nir)
+                removed_f = int((avail_off & ~avail_f).sum())
+                restored_f = int((~avail_off & avail_f).sum())
+                removed_z = int((valid & ~keep & fin).sum())            # FORCE's TSS shows only the ones with an index
+                restored_z = int((~valid & keep & fin).sum())
+                print(f"  QAI mask: Zeit's qa_mask (where the index has a value) equals FORCE's unfiltered TSS availability in "
+                      f"{100.0 * ((valid & fin) == avail_off).mean():.4f} % of the observations ({int((valid & ~fin).sum())} "
+                      f"unmasked observations have no NDVI in FORCE: the sum is 0 or |NDVI| > 1)")
+                print(f"  removed (valid by the QAI, dropped by the filter): Zeit {removed_z}, FORCE {removed_f}; "
+                      f"restored (masked by the QAI, kept by the filter): Zeit {restored_z}, FORCE {restored_f}  "
+                      f"(Zeit's own count, with the observations without an index: {attrs['removed']} and {attrs['restored']})")
+                if expected and (removed_z, restored_z) != (removed_f, restored_f):
+                    _failed.append(f"{sensor} noise removed/restored ({name})")
+        # the products over FORCE's runs with the filter on and off, from Zeit's own TSS
+        for above, below, config, label in ((3.0, 1.0, "noise_rbf", "filter on"), (0.0, 0.0, "noise_rbf_off", "filter off")):
+            _, keep, _, tss, _ = noise_chain(boa, qai, dates, bands, red, nir, jobs, above, below, "red")
+            _noise_products(sensor, config, tss, dates, jobs, label)
+        # how much the filter matters: FORCE's TSI with it against without it
+        a, _ = ref.load("noise_rbf", "TSI")
+        b, _ = ref.load("noise_rbf_off", "TSI")
+        print(f"\n{sensor}: FORCE's TSI with the filter differs from the one without in "
+              f"{100.0 * (a != b).any(0).mean():.1f} % of the pixels (so the comparison above is not a no-op)")
+    ref.use(saved)
+
+
 # The parts.
 PARTS = {"stm": part_stm, "fold": part_fold, "standardize": part_standardize, "interp": part_interp,
          "trend": part_trend, "cso": part_cso, "polar": part_polar,
-         "specadjust": part_specadjust, "tasseled": part_tasseled}
+         "specadjust": part_specadjust, "tasseled": part_tasseled, "noise": part_noise}
 SPEC_BASE = None
 
 
@@ -1272,7 +1465,12 @@ def main(argv=None):
                                  "measurement cube's bench folder (parts stm and interp: the configurations it has)")
     p.add_argument("--spec-ref", help="the parent folder of the LND08/LND07/LND05 folders of the specadjust part "
                                       "(default: workdir('force_specadjust'))")
+    p.add_argument("--noise-ref", help="the parent folder of the SEN2A/LND08 folders of the noise part "
+                                       "(default: workdir('force_noise_tsa'))")
     args = p.parse_args(argv)
+    if args.noise_ref:
+        global NOISE_BASE
+        NOISE_BASE = Path(args.noise_ref)
     if args.ref:
         ref.use(args.ref)
     if args.spec_ref:

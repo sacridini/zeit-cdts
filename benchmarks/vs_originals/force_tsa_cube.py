@@ -149,6 +149,11 @@ def main():
     ap.add_argument("--zero-block", type=int, default=0,
                     help="a k x k block (top left) whose red equals its NIR in every observation: NDVI exactly 0, "
                          "the polar season's sum is zero there; the random draws are not changed")
+    ap.add_argument("--noise-cases", action="store_true",
+                    help="what FORCE's noise filter (ABOVE_NOISE, BELOW_NOISE) acts on: in each pixel, by its own draws (a "
+                         "second generator, so that the default cube is not changed), spikes and dips on observations the QAI "
+                         "lets through (the filter removes them) and observations the QAI masks as shadow, cloud buffer or "
+                         "snow whose values are left untouched (the filter restores them)")
     a = ap.parse_args()
     n = a.size
     rng = np.random.default_rng(a.seed)
@@ -187,6 +192,10 @@ def main():
     dist_depth = np.where(group == 1, rng.uniform(0.3, 0.6, (n, n)), 0.0)
     recov_tau = rng.uniform(0.6, 1.5, (n, n))  # years
 
+    if a.noise_cases:
+        nrng = np.random.default_rng(a.seed + 7919)           # apart from rng: the default cube's draws do not move
+        spike_p = nrng.choice([0.0, 0.02, 0.06], (n, n))      # share of the pixel's observations with a spike or a dip
+        false_p = nrng.choice([0.0, 0.05, 0.15], (n, n))      # share masked by the QAI with the values left untouched
     masked = np.zeros((nt, n, n), bool)
     cloudy_obs = rng.random(nt) < 0.40
     landsat = a.sensor != "SEN2A"
@@ -239,6 +248,20 @@ def main():
             masked[i] |= nd
         if landsat:
             arr[:, 0, :] = edge[i]        # the edge cases of the first row, whatever the clouds do
+        if a.noise_cases:
+            free = qai == 0                                                # observations the QAI lets through
+            kind = nrng.random((n, n))
+            spike = free & (kind < spike_p)
+            up = spike & (nrng.random((n, n)) < 0.6)
+            arr[:, up] *= nrng.uniform(1.5, 4.0, (1, int(up.sum())))      # a haze, a thin cloud the QAI missed
+            dip = spike & ~up
+            arr[:, dip] *= nrng.uniform(0.1, 0.6, (1, int(dip.sum())))    # a shadow it missed
+            false = free & ~spike & (nrng.random((n, n)) < false_p)
+            flag = nrng.integers(0, 3, (n, n))
+            qai[false & (flag == 0)] |= 1 << 3                            # shadow
+            qai[false & (flag == 1)] |= 1 << 1                            # cloud buffer
+            qai[false & (flag == 2)] |= 1 << 4                            # snow
+            masked[i] |= false
         out = np.clip(np.round(arr), -32000, 32000).astype(np.int16)
         out[:, (qai & 1) == 1] = NODATA
         if landsat:

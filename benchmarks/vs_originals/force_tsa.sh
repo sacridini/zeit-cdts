@@ -26,6 +26,12 @@ source ~/force-ref-work/env.sh
 export OMP_NUM_THREADS=${OMP:-$NCOMP} GDAL_NUM_THREADS=1
 # ONLY="name name": run (and copy) just those configurations, leaving the other outputs in $DEST as they are.
 ONLY=${ONLY:-}
+# NOISE=1: the noise filter's comparison (force_tsa.py --part noise). The cube is made with --noise-cases (spikes and dips the
+# QAI lets through, coherent observations it masks), the configurations are the noise_* ones below (ABOVE_NOISE=3
+# BELOW_NOISE=1 and the same with the filter off), and the cube itself (ard/) goes to $DEST too: the Zeit side starts from the
+# raw BOA and the QAI. Use a workdir and a DEST of their own (per SENSOR).
+NOISE=${NOISE:-}
+[ -n "$NOISE" ] && [ -z "$ONLY" ] && ONLY="noise_off noise_tss noise_tss_blue noise_rbf noise_rbf_off"
 
 STM="MIN Q01 Q10 Q25 Q50 Q75 Q90 Q99 MAX AVG STD RNG IQR SKW KRT NUM"
 CSO="NUM MIN MAX RNG IQR AVG STD SKW KRT Q25 Q50 Q75"
@@ -34,7 +40,7 @@ mkdir -p "$WORK/prm" "$WORK/out" "$WORK/logs"
 if [ ! -f "$WORK/ard/X0000_Y0000/.done" ]; then
     rm -rf "$WORK/ard"
     python -I "$HERE/force_tsa_cube.py" "$WORK" --size "$SIZE" --years $YEARS --seed 1 \
-        --sensor "$SENSOR" ${ZERO:+--zero-block "$ZERO"} || exit 1
+        --sensor "$SENSOR" ${ZERO:+--zero-block "$ZERO"} ${NOISE:+--noise-cases} || exit 1
     touch "$WORK/ard/X0000_Y0000/.done"
 fi
 TILE=$(awk '/^TILE_SIZE_X/ {printf "%d", $3}' "$WORK/ard/datacube-definition.prj")
@@ -173,8 +179,32 @@ fi
 run TSA tasseled TARGET_SENSOR="$SENSOR" INDEX="TC-BRIGHT TC-GREEN TC-WET TC-DI" INTERPOLATE=NONE
 run TSA tasseled_src TARGET_SENSOR="$SENSOR" INDEX="BLUE GREEN RED NIR SWIR1 SWIR2" INTERPOLATE=NONE
 
-# Copy the small outputs (the cube's BOA and QAI stay here).
+# FORCE's noise filter (ABOVE_NOISE and BELOW_NOISE, quality-hl.c screen_noise), with the values of the real .prm files (3 and 1),
+# on the cube made with --noise-cases; the _off runs have it cancelled (0 and 0). The filter reads band 0 of the bands FORCE
+# loads ("use shortest wavelength", quality-hl.c), and FORCE drops the bands the indices do not need (remove_unused_bands,
+# index-parse-hl.c): with INDEX=NDVI that band is the RED one, with a blue band in the indices (here INDEX="BLUE NDVI") the
+# blue one. noise_off/noise_tss/noise_tss_blue: the TSS alone (the observations kept); noise_rbf: the TSI of the RBF, the
+# yearly and monthly folds of the average and the 39 polar metrics.
+if [ -n "$NOISE" ]; then
+    NZ=(TARGET_SENSOR="$SENSOR")
+    ON=(ABOVE_NOISE=3 BELOW_NOISE=1)
+    OFF=(ABOVE_NOISE=0 BELOW_NOISE=0)
+    run TSA noise_off "${NZ[@]}" "${OFF[@]}" INTERPOLATE=NONE
+    run TSA noise_tss "${NZ[@]}" "${ON[@]}" INTERPOLATE=NONE
+    run TSA noise_tss_blue "${NZ[@]}" "${ON[@]}" INTERPOLATE=NONE INDEX="BLUE NDVI"
+    for pair in noise_rbf:ON noise_rbf_off:OFF; do
+        which=${pair#*:}; flt=("${ON[@]}"); [ $which = OFF ] && flt=("${OFF[@]}")
+        run TSA "${pair%%:*}" "${NZ[@]}" "${flt[@]}" "${RBF[@]}" OUTPUT_TSI=TRUE FOLD_TYPE=AVG OUTPUT_FBY=TRUE OUTPUT_FBM=TRUE \
+            POL_ADAPTIVE=TRUE POL="$POL_ALL" OUTPUT_POL=TRUE
+    done
+fi
+
+# Copy the small outputs (the cube's BOA and QAI stay here, but with NOISE=1).
 mkdir -p "$DEST"
+if [ -n "$NOISE" ]; then
+    rm -rf "$DEST/ard"
+    cp -r "$WORK/ard" "$DEST/"
+fi
 if [ -n "$ONLY" ]; then
     mkdir -p "$DEST/out" "$DEST/prm"
     for name in $ONLY; do

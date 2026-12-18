@@ -103,6 +103,7 @@ cfg() {
     MOD=TSA
     case $1 in
         baseline)        ARGS=(INTERPOLATE=NONE) ;;
+        noise_on)        ARGS=(INTERPOLATE=NONE ABOVE_NOISE=3 BELOW_NOISE=1) ;;   # the baseline's compute stage plus FORCE's noise filter
         int_linear)      ARGS=(INTERPOLATE=LINEAR OUTPUT_TSI=TRUE) ;;
         int_moving)      ARGS=(INTERPOLATE=MOVING MOVING_MAX=16 OUTPUT_TSI=TRUE) ;;
         int_rbf)         ARGS=("${RBF[@]}" OUTPUT_TSI=TRUE) ;;

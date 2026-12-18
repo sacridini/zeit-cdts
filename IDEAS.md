@@ -4313,6 +4313,49 @@ entrada ARD ou QAI, não quando a entrada já é um índice. O que o fonte faz:
     iguais ou ±1, como na 23a.
 - **Tempo:** medir contra o estágio de cálculo do FORCE com 1 e 6 threads, como na 23a.
 
+**29a: o que foi feito (2026-12-18, sem release)**
+
+- `zeit.screen_noise` em `zeit/_tsa.py`, com o núcleo em `rust/zeit-core/src/tsa/noise.rs`
+  (`Arithmetic::Force | Float`) e o binding `zeit._core.tsa.screen_noise_batch`. A API é a proposta acima.
+- **Igual ao C do FORCE em 20000 de 20000 séries** (3 a 80 datas, com nuvens, picos, buracos,
+  nodata, datas repetidas e dias bissextos; o filtro mudou 16973 delas).
+  - O harness `benchmarks/vs_originals/force_noise/` compila as linhas 156-372 do `quality-hl.c` da
+    3.11.00 como estão, atrás de shims (gcc 13.3 no WSL, 1 thread).
+  - As máscaras dele em 2000 séries ficam em `tests/data/force_noise_c.npz`, então a igualdade
+    fica no CI sem WSL.
+- **O que se conferiu no fonte:**
+  - `ce = ano*365 + doy` sem bissexto (`date-cl.c:249-264`): o 29 de fevereiro e o 1º de março
+    caem no dia 60;
+  - `ABOVE_NOISE` e `BELOW_NOISE` são `float` (`param-hl.h:70-71`), daí a comparação em f32;
+  - com `above = 0` e `below > 0`, o laço remove até sobrarem 2 resíduos;
+  - numa série sem nenhum ruído (o último ruído é 0) nada é restaurado.
+- `band=` aceita uma posição, um nome ou o papel (`"blue"` → `B02`, `SR_B2`). Um cubo de uma
+  banda que não é a azul é recusado, em vez de lido no lugar dela.
+- **Na cadeia, contra o `force-higher-level` 3.11.00** (`force_tsa.sh` com `NOISE=1`,
+  `force_tsa.py --part noise`). O cubo sintético é de 100 × 100 pixels e 325 datas, gerado com
+  `--noise-cases`: picos e vales que a QAI deixa passar, e observações coerentes que ela marca.
+  Resultados, no Sentinel-2A e no Landsat 8:
+  - a TSS tem o mesmo conjunto de observações em 100% dos pixels;
+  - as removidas e as restauradas são iguais às do FORCE;
+  - a TSI e os folds ficam iguais ou ±1;
+  - o POL sobre a TSI do FORCE sai 100% igual.
+
+  Está em `docs/benchmarks/vs-originals.md`.
+- **Achado: o filtro do FORCE não lê sempre a banda azul.**
+  - O filtro lê a banda 0 das bandas carregadas, e o FORCE carrega só as que os índices usam
+    (`remove_unused_bands`, `index-parse-hl.c:228-264`).
+  - Então a banda lida é a de menor comprimento de onda entre as usadas: o vermelho com
+    `INDEX = NDVI`, o NIR com `INDEX = NIR`, e o azul só com EVI, TC ou `BLUE`.
+  - O Zeit lendo o azul de uma execução NDVI do FORCE acerta 0,7% dos pixels.
+  - **A 29c e a 29f têm de escolher a banda assim.** A docstring e as docs já dizem isso.
+- **Tempo** (500 × 500 pixels, 325 datas): o FORCE gasta 2,75 s (1 thread) e 0,58 s (6) no filtro;
+  o Zeit, 3,74 s e 1,08 s.
+  - O núcleo sozinho leva 3,23 s e 0,58 s.
+  - O wrapper soma cerca de 0,5 s com a conversão para int16 e as transposições de `(time, pixel)`
+    para séries e de volta.
+  - **Pendente:** o núcleo pode ler o layout `(time, pixel)` direto, sem as transposições, e falta
+    ver os 17% do núcleo com 1 thread.
+
 **29b, as flags da QAI configuráveis.** `qa_mask(qai, "force", flags=None)`. `None` mantém a
 lista padrão de hoje (0x31F). Uma lista usa os nomes do `SCREEN_QAI`, na lógica do
 `use_this_pixel` (`quality-hl.c:42-66`):
@@ -4325,6 +4368,17 @@ lista padrão de hoje (0x31F). Uma lista usa os nomes do `SCREEN_QAI`, na lógic
 O `load_raster(qa_rule="force")` ganha o mesmo `qa_flags=`. Testes: cada flag num código feito à
 mão, e a lista padrão igual à regra de hoje. Estes `.prm` não precisam disso; entra porque é
 pequeno e porque o executor da 29f tem de aceitar qualquer `SCREEN_QAI`.
+
+**29b: o que foi feito (2026-12-18, sem release)**
+
+- `qa_mask(qai, "force", flags=)` e `load_raster(..., qa_rule="force", qa_flags=)` aceitam uma
+  lista de nomes ou uma string, como a linha do `.prm`.
+- **Os campos de 2 bits.** Nuvem (bits 1-2), aerossol (6-7) e iluminação (11-12) são campos de 2
+  bits com estados, e não bits soltos (`enum-cl.h:106-109`, `quality-hl.c:44-63`). Por isso
+  `CLOUD_OPAQUE` sozinho não mascara o buffer nem o cirro.
+- **Os testes** (`tests/test_qa_force_flags.py`, 36):
+  - a lista padrão é igual a `flags=None` (`& 0x31F`) nos 65536 códigos;
+  - `flags=` com outra regra é um erro.
 
 **29c, o leitor do cubo ARD do FORCE.** `zeit.load_force_ard(root, *, tiles=None, sensors=None,
 start=None, end=None, doy=None, bands=None, flags=None, above_noise=0, below_noise=0,
@@ -4346,7 +4400,10 @@ mosaic=True, chunks="auto")`.
   FORCE. Antes de começar, conferir que `interpolate`, `temporal_metrics` e `polar_metrics`
   aceitam datas repetidas ("must not decrease" sugere que sim).
 - **A ordem**, que o filtro da 29a impõe: lê a BOA crua → `qa_mask` com as `flags` →
-  `screen_noise` sobre a azul crua → só então NaN onde a máscara final reprova.
+  `screen_noise` sobre a banda crua → só então NaN onde a máscara final reprova.
+- **A banda do filtro** é a de menor comprimento de onda entre as bandas lidas, como o FORCE faz
+  (ver "29a: o que foi feito"). Um `noise_band=` permite escolhê-la; a 29f a tira dos índices do
+  `.prm`.
 - **O retorno.** Cubo lazy `(time, band, y, x)` em float32, reflectância × 10000. O sensor fica
   como coordenada do `time`. Nos `attrs` ficam a grade, os tiles e as contagens do filtro.
 - **Testes:**
@@ -4425,9 +4482,12 @@ O desenho:
 
 **29g, o aceite da parte A.**
 
-- **O ambiente.** O env `force-ref` não está mais no WSL: `~/force-ref-work` não existe, conferido
-  em 2026-12-17. Refazer pela receita da 23 (conda, OpenCV 4 e GDAL 3.9 presos) e lembrar das duas
-  armadilhas de lá (`OMP_NUM_THREADS` e o shim de tempo).
+- **O ambiente.** O env `force-ref` continua no WSL, ao contrário do que se anotou em 2026-12-17.
+  Conferido em 2026-12-18:
+  - `source ~/force-ref-work/env.sh` ativa o conda `force-ref` (`~/anaconda3`);
+  - `~/force-bin/force-higher-level` é a 3.11.00.
+
+  Lembrar das duas armadilhas da 23: o `OMP_NUM_THREADS` e o shim de tempo.
 - **Os cinco `.prm`.** Com os caminhos trocados e um tile, rodam no `force-higher-level` sobre o
   cubo sintético do `force_tsa_cube.py` (Sentinel-2A e LND08). As mesmas `.prm` rodam no
   `zeit.force_tsa`.
@@ -4734,7 +4794,10 @@ O SCL 7 (não classificado) continua claro.
 **Documentação:** a seção "Zeit 3.13: one cloud mask" de `docs/getting-started/migrating.md`, a
 tabela única de classes em `docs/api/data.md` e os tutoriais do STAC e do GEE.
 
-**Próximo passo:** o Janus recebe a mesma convenção.
+**No Janus: feito na 1.31.0 (2026-12-18).** A mesma convenção, ligada por padrão onde uma banda de
+qualidade mascara observações. As classes são escolhidas no painel Display, no composto do STAC, no
+MCP (`qa_mask`, `composite.mask`) e no CLI (`mask=`). Os scripts do *Copy Python* que mascaram por QA
+pedem `zeit-cdts>=3.13`.
 
 ## Para depois
 
