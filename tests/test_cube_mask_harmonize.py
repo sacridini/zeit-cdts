@@ -16,7 +16,7 @@ from zeit.cube import (
 )
 from test_cube_fixes import FILL, DILATED, CIRRUS, CLOUD, SHADOW, SNOW, CLEAR, WATER, _catalog, _qa_cube
 
-DEFAULT = ("cloud", "shadow", "cirrus")
+DEFAULT = ("cloud", "shadow", "cirrus", "snow")   # the default mask since 3.13.0 (it kept snow before)
 BBOX = [-55.8, -12.6, -55.7, -12.5]
 
 
@@ -61,15 +61,14 @@ def test_default_classes_are_the_default_rule():
     np.testing.assert_array_equal(_clear_mask(qa, "qa_pixel", DEFAULT), _clear_mask(qa, "qa_pixel"))
     scl = np.arange(256, dtype="uint16")
     np.testing.assert_array_equal(_clear_mask(scl, "SCL", DEFAULT), _clear_mask(scl, "SCL"))
-    # HLS v2.0: bit 0 (cirrus) is reserved, so the rule only differs where it is set
     fm = np.arange(256, dtype="uint16")
-    fm = fm[(fm & 1) == 0]
     np.testing.assert_array_equal(_clear_mask(fm, "Fmask", DEFAULT), _clear_mask(fm, "Fmask"))
     assert _clear_mask(np.array([255], dtype="uint16"), "Fmask", DEFAULT).tolist() == [False]
 
 
 def test_normalize_mask():
-    assert cube_mod._normalize_mask(None) is None
+    assert cube_mod._normalize_mask(None) == DEFAULT == cube_mod._normalize_mask("default")   # 3.13.0: not None
+    assert cube_mod._normalize_mask("none") == () == cube_mod._normalize_mask(["none"])
     assert cube_mod._normalize_mask("snow") == ("snow",)
     assert cube_mod._normalize_mask(["Water", "cloud", "cloud"]) == ("cloud", "water")
     assert cube_mod._normalize_mask([]) == ()
@@ -79,7 +78,8 @@ def test_normalize_mask():
 
 def test_bap_states_with_a_mask():
     qa = np.array([CLEAR, CLEAR | SNOW, CLEAR | WATER, CLEAR | SHADOW, CLOUD, FILL], dtype="uint16")
-    assert _qa_states(qa, "qa_pixel").tolist() == [BAP_CLEAR, BAP_CLEAR, BAP_CLEAR, BAP_CLOUD, BAP_CLOUD, BAP_NO_DATA]
+    # 3.13.0: the default masks snow too, a masked snow pixel is no observation
+    assert _qa_states(qa, "qa_pixel").tolist() == [BAP_CLEAR, BAP_NO_DATA, BAP_CLEAR, BAP_CLOUD, BAP_CLOUD, BAP_NO_DATA]
     got = _qa_states(qa, "qa_pixel", ("cloud", "shadow", "snow"))
     # a masked snow pixel is no observation (not a cloud), water stays clear
     assert got.tolist() == [BAP_CLEAR, BAP_NO_DATA, BAP_CLEAR, BAP_CLOUD, BAP_CLOUD, BAP_NO_DATA]
@@ -112,8 +112,6 @@ def test_bad_options_are_refused_before_any_network(monkeypatch):
                 build(harmonize="oli_to_etm", bbox=BBOX, collection=collection, **extra)
     with pytest.raises(ValueError, match="float dtype"):
         build_time_series(harmonize="oli_to_etm", dtype="uint16", **kw, bands=["red"])
-    with pytest.raises(ValueError, match="float dtype"):
-        build_time_series(mask="snow", dtype="uint16", **kw, bands=["red"])
     with pytest.raises(ValueError, match="Landsat Collection 2"):
         build_time_series(harmonize="oli_to_etm", bbox=BBOX, collection=["hls2-l30", "hls2-s30"],
                           bands=["blue"])
@@ -158,8 +156,8 @@ def test_mask_snow_changes_the_composite_and_n_clear(monkeypatch):
                    ["LC08_a", "LC08_b", "LC08_c"])
     for method in ("median", "medoid", "bap"):
         base = _annual(monkeypatch, cube, bands=["red"], method=method, clear_count=True)
-        assert base.attrs["mask"] == "cloud,shadow,cirrus"
-        assert base.n_clear.values.ravel().tolist() == [3]
+        assert base.attrs["mask"] == "cloud,shadow,cirrus,snow"     # 3.13.0: snow is in the default
+        assert base.n_clear.values.ravel().tolist() == [2]
         snow = _annual(monkeypatch, cube, bands=["red"], method=method, clear_count=True,
                        mask=("cloud", "shadow", "snow"))
         assert snow.attrs["mask"] == "cloud,shadow,snow"
@@ -169,7 +167,10 @@ def test_mask_snow_changes_the_composite_and_n_clear(monkeypatch):
         assert both.values.ravel()[0] == pytest.approx(0.1)       # the only scene left, 1000 x 1e-4
     median = _annual(monkeypatch, cube, bands=["red"], method="median", mask=("snow", "cloud"))
     assert median.values.ravel()[0] == pytest.approx((0.1 + 0.5) / 2)      # snow (0.3) is out
+    # the default now masks snow as well: the same as mask=("snow", "cloud") here
     assert _annual(monkeypatch, cube, bands=["red"], method="median").values.ravel()[0] == pytest.approx(0.3)
+    water = _annual(monkeypatch, cube, bands=["red"], method="median", clear_count=True, mask=[*DEFAULT, "water"])
+    assert water.n_clear.values.ravel().tolist() == [1] and water.values.ravel()[0] == pytest.approx(0.1)
     # the empty mask removes only the pixels without data
     allq = _scenes([[1000, 4000], [3000, 4000]], [CLOUD | CLEAR, SHADOW], ["LC08_a", "LC08_b"])
     out = _annual(monkeypatch, allq, bands=["red"], method="median", mask=[], clear_count=True)
@@ -178,7 +179,8 @@ def test_mask_snow_changes_the_composite_and_n_clear(monkeypatch):
 
 
 def test_mask_none_is_the_default_rule(monkeypatch):
-    cube = _scenes([[1000, 4000], [3000, 4000]], [CLEAR | SNOW, CLEAR | SHADOW], ["LC08_a", "LC08_b"])
+    cube = _scenes([[1000, 4000], [3000, 4000], [5000, 4000]], [CLEAR | WATER, CLEAR | SNOW, CLEAR | SHADOW],
+                   ["LC08_a", "LC08_b", "LC08_c"])
     a = _annual(monkeypatch, cube, bands=["red"], method="median", clear_count=True)
     b = _annual(monkeypatch, cube, bands=["red"], method="median", clear_count=True, mask=DEFAULT)
     np.testing.assert_array_equal(a.values, b.values)
@@ -190,8 +192,9 @@ def test_bap_ignores_a_snow_pixel_when_masked(monkeypatch):
     # the later scene (nearer the target day of the year, so it scores higher) is snow
     cube = _scenes([[1000, 4000], [3000, 4000]], [CLEAR, CLEAR | SNOW], ["LC08_a", "LC08_b"], start="2019-07-10")
     kw = dict(bands=["red"], method="bap", target_doy=200 + 10)
-    assert _annual(monkeypatch, cube, **kw).values.ravel()[0] == pytest.approx(0.3)
-    assert _annual(monkeypatch, cube, mask=["cloud", "shadow", "snow"], **kw).values.ravel()[0] == pytest.approx(0.1)
+    # 3.13.0: the default masks snow, so the earlier clear scene wins; without snow in the mask the snow scene does
+    assert _annual(monkeypatch, cube, **kw).values.ravel()[0] == pytest.approx(0.1)
+    assert _annual(monkeypatch, cube, mask=["cloud", "shadow", "cirrus"], **kw).values.ravel()[0] == pytest.approx(0.3)
 
 
 def test_mask_in_spectral_temporal_metrics(monkeypatch):
@@ -200,8 +203,9 @@ def test_mask_in_spectral_temporal_metrics(monkeypatch):
     kw = dict(build=build_spectral_temporal_metrics, indices=["red"], metrics=["median", "count"],
               band_map={"red": "red"})
     base = _annual(monkeypatch, cube, **kw)
-    assert base.attrs["mask"] == "cloud,shadow,cirrus"
-    assert base.sel(band="red_count").values.ravel()[0] == 3
+    assert base.attrs["mask"] == "cloud,shadow,cirrus,snow"     # 3.13.0: snow is in the default
+    assert base.sel(band="red_count").values.ravel()[0] == 2
+    assert _annual(monkeypatch, cube, mask=["cloud", "shadow", "cirrus"], **kw).sel(band="red_count").values.ravel()[0] == 3
     out = _annual(monkeypatch, cube, mask=("cloud", "shadow", "snow"), **kw)
     assert out.attrs["mask"] == "cloud,shadow,snow"
     assert out.sel(band="red_count").values.ravel()[0] == 2
@@ -371,14 +375,18 @@ def test_build_time_series_mask_and_harmonize(monkeypatch):
     values = [[0.2, 0.4], [0.3, 0.5], [0.3, 0.5]]
     qa = [CLEAR, CLEAR | SNOW, CLEAR | WATER]
     plain = _float_stack(monkeypatch, items, values, qa)
-    assert plain.sizes["band"] == 3 and "mask" not in plain.attrs and "harmonized" not in plain.attrs
-    assert np.isfinite(plain.sel(band="red").values).all()      # apply_cloud_mask defaults to False
+    # 3.13.0: a collection with a QA band is masked by default (cloud, shadow, cirrus, snow); False opts out
+    assert plain.sizes["band"] == 3 and plain.attrs["mask"] == "cloud,shadow,cirrus,snow"
+    assert "harmonized" not in plain.attrs
+    assert np.isfinite(plain.sel(band="red").values.ravel()).tolist() == [True, False, True]
+    off = _float_stack(monkeypatch, items, values, qa, apply_cloud_mask=False)
+    assert "mask" not in off.attrs and np.isfinite(off.sel(band="red").values).all()
     masked = _float_stack(monkeypatch, items, values, qa, mask=("cloud", "snow"))
     assert masked.attrs["mask"] == "cloud,snow"
     assert np.isfinite(masked.sel(band="red").values.ravel()).tolist() == [True, False, True]
     default = _float_stack(monkeypatch, items, values, qa, apply_cloud_mask=True)
-    assert default.attrs["mask"] == "cloud,shadow,cirrus"
-    assert np.isfinite(default.sel(band="red").values).all()
+    assert default.attrs["mask"] == "cloud,shadow,cirrus,snow"
+    assert np.isfinite(default.sel(band="red").values.ravel()).tolist() == [True, False, True]
     both = _float_stack(monkeypatch, items, values, qa, mask=["snow"], harmonize="oli_to_etm", fit="ols")
     assert both.attrs["harmonized"] == "OLI -> ETM+: Roy et al. (2016), OLS" and both.attrs["mask"] == "snow"
     s, i = _bandpass.roy_2016_lines("oli_to_etm", "ols")["red"]

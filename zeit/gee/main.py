@@ -183,10 +183,12 @@ def download_gee_timeseries_drive(
         poll_interval (int): Seconds between task-status checks.
         bands (list, optional): Deprecated name of `indices`.
         mask (str or sequence, optional): Classes to mask, from "cloud", "shadow", "cirrus",
-            "snow" and "water" (as in zeit.build_annual_composites). LT-GEE's default maskThese
-            is ("cloud", "shadow", "snow"). An explicit mask uses the STAC builders' QA_PIXEL
-            bits (fill always, dilated cloud and cirrus included when asked); None keeps the
-            former bits 3 (cloud) and 4 (cloud shadow) only.
+            "snow" and "water" (as in zeit.build_annual_composites), or "none" to remove only the
+            pixels without data. Default None (changed in 3.13.0, it masked bits 3 and 4 only): cloud,
+            shadow, cirrus and snow, not water, the convention of all of Zeit, with the STAC builders'
+            QA_PIXEL bits (fill always, dilated cloud, cirrus and the clear bit). Add water with
+            mask=("cloud", "shadow", "cirrus", "snow", "water"). LT-GEE's maskThese is
+            ("cloud", "shadow", "snow").
         harmonize (str, optional): "oli_to_etm" adjusts Landsat 8/9 to ETM+ (Roy et al. 2016,
             what LT-GEE 0.1's harmonizationRoy does with fit="rma"), "etm_to_oli" adjusts
             Landsat 5/7 to OLI. None (default) leaves the sensors as they come, as
@@ -287,10 +289,12 @@ def download_gee_timeseries(
             mean, std, min, max, iqr, count, or a percentile such as 'p10'.
         bands (list, optional): Deprecated name of `indices`.
         mask (str or sequence, optional): Classes to mask, from "cloud", "shadow", "cirrus",
-            "snow" and "water" (as in zeit.build_annual_composites). LT-GEE's default maskThese
-            is ("cloud", "shadow", "snow"). An explicit mask uses the STAC builders' QA_PIXEL
-            bits (fill always, dilated cloud and cirrus included when asked); None keeps the
-            former bits 3 (cloud) and 4 (cloud shadow) only.
+            "snow" and "water" (as in zeit.build_annual_composites), or "none" to remove only the
+            pixels without data. Default None (changed in 3.13.0, it masked bits 3 and 4 only): cloud,
+            shadow, cirrus and snow, not water, the convention of all of Zeit, with the STAC builders'
+            QA_PIXEL bits (fill always, dilated cloud, cirrus and the clear bit). Add water with
+            mask=("cloud", "shadow", "cirrus", "snow", "water"). LT-GEE's maskThese is
+            ("cloud", "shadow", "snow").
         harmonize (str, optional): "oli_to_etm" adjusts Landsat 8/9 to ETM+ (Roy et al. 2016,
             what LT-GEE 0.1's harmonizationRoy does with fit="rma"), "etm_to_oli" adjusts
             Landsat 5/7 to OLI. None (default) leaves the sensors as they come, as

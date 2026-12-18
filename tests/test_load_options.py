@@ -123,17 +123,21 @@ def test_qa_mask_rules():
     codes = np.arange(0, 256, dtype=np.int64)
     expected = {
         "fmask": np.isin(codes, [0, 1]),
-        "landsat_c2": (codes & 0x3B) == 0,
+        # 3.13.0: the default also masks cirrus (bit 2) and needs the clear bit (6); water (bit 7) stays usable
+        "landsat_c2": ((codes & 0x3F) == 0) & ((codes & 0x40) > 0),
         "nonzero": codes != 0,
-        "scl": (codes >= 4) & (codes <= 6),
-        "hls_fmask": (codes != 255) & ((codes & 0x1E) == 0),
+        # 3.13.0: 7 (unclassified) is usable now; 6 (water) still is
+        "scl": (codes >= 4) & (codes <= 7),
+        # 3.13.0: bit 0 (cirrus, reserved in HLS v2.0) is masked too
+        "hls_fmask": (codes != 255) & ((codes & 0x1F) == 0),
     }
     for rule, want in expected.items():
         got = zeit.qa_mask(codes, rule)
         assert got.dtype == bool
         np.testing.assert_array_equal(got, want, err_msg=rule)
         np.testing.assert_array_equal(zeit.qa_mask(xr.DataArray(codes, dims="x"), rule).values, want)
-    assert zeit.qa_mask(np.array([0.0]), "Landsat-C2")[0]
+    assert zeit.qa_mask(np.array([64.0]), "Landsat-C2")[0]   # 3.13.0: the clear bit is needed (0 was usable)
+    assert not zeit.qa_mask(np.array([0.0]), "Landsat-C2")[0]
 
 
 def test_qa_mask_nan_negative_and_nodata():
@@ -150,7 +154,7 @@ def test_qa_mask_lazy_on_dask():
     da = xr.DataArray(np.arange(20.0).reshape(4, 5), dims=("y", "x")).chunk({"y": 2})
     out = zeit.qa_mask(da, "scl")
     assert out.chunks is not None
-    np.testing.assert_array_equal(out.values, (da.values >= 4) & (da.values <= 6))
+    np.testing.assert_array_equal(out.values, (da.values >= 4) & (da.values <= 7))   # 3.13.0: 7 is usable
 
 
 # --- bands= and qa= (compared with the xarray the Janus scripts write today) ----------------------------------------

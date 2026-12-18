@@ -21,6 +21,8 @@ from typing import Any, Callable, Tuple
 
 import numpy as np
 
+from . import _qa
+
 __all__ = ["qc_modis_summary", "qc_modis_state", "qc_sentinel2_scl", "qa_mask", "qa_to_fmask", "QA_RULES"]
 
 # Attributes that describe stored codes, not weights.
@@ -291,15 +293,18 @@ def qc_sentinel2_scl(scl: Any, wmin: float = 0.2, wmid: float = 0.5, wmax: float
     return _apply(scl, _scl, *args)
 
 
-#: The rules of ``qa_mask``: the codes (or bits of the codes) of a quality band that keep an observation.
+#: The rules of ``qa_mask``: the codes (or bits of the codes) of a quality band that keep an observation. The
+#: first four mask cloud, shadow, cirrus and snow by default (not water), see ``mask=``.
 QA_RULES = {
-    "fmask": "Fmask codes: 0 clear land and 1 water are usable; 2 shadow, 3 snow, 4 cloud and 255 fill are not",
-    "landsat_c2": "Landsat Collection 2 QA_PIXEL bits: fill (0), dilated cloud (1), cloud (3), cloud shadow (4) "
-                  "and snow (5) are not usable",
+    "fmask": "Fmask codes: by default 0 clear land and 1 water are usable; 2 shadow, 3 snow, 4 cloud and 255 fill "
+             "are not",
+    "landsat_c2": "Landsat Collection 2 QA_PIXEL bits: by default fill (0), dilated cloud (1), cirrus (2), cloud (3), "
+                  "cloud shadow (4) and snow (5) are not usable, and the clear bit (6) must be set; water (7) is",
     "nonzero": "a generic mask: 0 is masked, anything else is usable",
-    "scl": "Sentinel-2 scene classification (SCL): 4 vegetation, 5 bare soil and 6 water are usable",
-    "hls_fmask": "HLS v2.0 Fmask bits: cloud (1), adjacent to cloud or shadow (2), cloud shadow (3) and snow or "
-                 "ice (4) are not usable, nor 255 (fill)",
+    "scl": "Sentinel-2 scene classification (SCL): by default 3 cloud shadow, 8 and 9 cloud, 10 cirrus and 11 snow "
+           "are not usable, nor 0 to 2; 4 vegetation, 5 bare soil, 6 water and 7 unclassified are",
+    "hls_fmask": "HLS v2.0 Fmask bits: by default cloud (1), adjacent to cloud or shadow (2), cloud shadow (3) and "
+                 "snow or ice (4) are not usable, nor 255 (fill); water (5) is",
     "force": "FORCE QAI bits, FORCE's default SCREEN_QAI: no data (0), cloud state 1 to 3 (1-2), cloud shadow (3), "
              "snow (4), sub-zero (8) and saturation (9) are not usable; water, aerosol, sun and illumination flags are",
 }
@@ -311,39 +316,42 @@ QA_RULES = {
 _FORCE_SCREEN_MASK = 0x1 | 0x6 | 0x8 | 0x10 | 0x100 | 0x200
 
 
-def _usable(c: Any, rule: str) -> Any:
-    """The rule on integer codes ``c`` (numpy or xarray)."""
-    if rule == "fmask":
-        return (c == 0) | (c == 1)
-    if rule == "landsat_c2":
-        return (c & 0x3B) == 0
+_RULE_PRODUCTS = {"fmask": "fmask", "landsat_c2": "landsat_c2", "scl": "scl", "hls_fmask": "hls_fmask"}
+
+
+def _usable(c: Any, rule: str, mask: Any = None) -> Any:
+    """The rule on integer codes ``c`` (numpy or xarray); ``mask`` (see `qa_mask`) for the rules by classes."""
     if rule == "nonzero":
         return c != 0
-    if rule == "scl":
-        return (c >= 4) & (c <= 6)
     if rule == "force":
         return (c & _FORCE_SCREEN_MASK) == 0
-    return (c != 255) & ((c & 0x1E) == 0)  # hls_fmask
+    return _qa.clear(c, _RULE_PRODUCTS[rule], mask)
 
 
-def qa_mask(qa: Any, rule: str) -> Any:
+def qa_mask(qa: Any, rule: str, mask: Any = None) -> Any:
     """The observations a quality band keeps, as a boolean "usable" mask.
 
     The rules are the ones Janus applies to a quality band. A code counts when it is a
     number of 0 or more (fractions are cut to the whole code); NaN, negative values and
     the raster's NoData are never usable.
 
+    Since 3.13.0 the rules by classes (``"fmask"``, ``"landsat_c2"``, ``"scl"``, ``"hls_fmask"``) follow one
+    convention for all of Zeit: by default they mask cloud, shadow, cirrus and snow, not water; ``mask=`` changes
+    it (below). ``"nonzero"`` and ``"force"`` have their own logic and take no ``mask``.
+
     ======================  ================================================================
     ``rule``                Usable
     ======================  ================================================================
     ``"fmask"``             0 (clear land) and 1 (water); 2 shadow, 3 snow, 4 cloud and 255
                             (fill) are masked
-    ``"landsat_c2"``        QA_PIXEL with the bits 0 (fill), 1 (dilated cloud), 3 (cloud),
-                            4 (cloud shadow) and 5 (snow) clear (``code & 0x3B == 0``)
+    ``"landsat_c2"``        QA_PIXEL with the bits 0 (fill), 1 (dilated cloud), 2 (cirrus), 3
+                            (cloud), 4 (cloud shadow) and 5 (snow) clear and the clear bit (6) set
     ``"nonzero"``           any code but 0
-    ``"scl"``               Sentinel-2 SCL 4 (vegetation), 5 (bare soil) and 6 (water)
-    ``"hls_fmask"``         HLS v2.0 Fmask with the bits 1 to 4 (cloud, adjacent, shadow, snow
-                            or ice) clear, and not 255 (fill)
+    ``"scl"``               Sentinel-2 SCL 4 (vegetation), 5 (bare soil), 6 (water) and 7
+                            (unclassified); 0 to 2, 3 shadow, 8 and 9 cloud, 10 cirrus, 11 snow
+                            and above are masked
+    ``"hls_fmask"``         HLS v2.0 Fmask with the bits 0 (cirrus, reserved), 1 to 4 (cloud,
+                            adjacent, shadow, snow or ice) clear, and not 255 (fill)
     ``"force"``             FORCE's QAI (the ``qai`` of ``zeit.level2``) under FORCE's default
                             ``SCREEN_QAI``: bit 0 (no data), bits 1-2 (cloud state 1 buffer, 2
                             opaque, 3 cirrus), 3 (shadow), 4 (snow), 8 (sub-zero) and 9
@@ -358,6 +366,12 @@ def qa_mask(qa: Any, rule: str) -> Any:
         raster (read with ``masked=True``).
     rule
         One of the rules above (case and ``-`` / ``_`` do not matter).
+    mask
+        What the classes rules mask: ``None`` or ``"default"`` (``("cloud", "shadow", "cirrus", "snow")``), a
+        name or names from ``"cloud"``, ``"shadow"``, ``"cirrus"``, ``"snow"``, ``"water"``, or ``"none"`` (or
+        an empty list) to remove only the pixels without data. Add water with ``mask=("cloud", "shadow",
+        "cirrus", "snow", "water")``. Cirrus has no code in ``"fmask"``. With ``"nonzero"`` or ``"force"`` an
+        explicit ``mask`` is an error.
 
     Returns
     -------
@@ -372,6 +386,10 @@ def qa_mask(qa: Any, rule: str) -> Any:
     key = str(rule).lower().replace("-", "_")
     if key not in QA_RULES:
         raise ValueError(f"unknown QA rule {rule!r}; use one of {', '.join(QA_RULES)}")
+    if mask is not None and key in ("nonzero", "force"):
+        raise ValueError(f"mask= does not apply to the rule {key!r}, which has its own logic")
+    if mask is not None:
+        mask = _qa.normalize_mask(mask)   # the error before anything is read
     if isinstance(qa, (str, Path)):
         from ._load import load_raster
 
@@ -383,7 +401,7 @@ def qa_mask(qa: Any, rule: str) -> Any:
         if nodata is not None and not np.isnan(float(nodata)):
             qa = qa.where(qa != nodata)
         valid = qa.notnull() & (qa >= 0)
-        out = valid & _usable(qa.fillna(0).astype("int64"), key)
+        out = valid & _usable(qa.fillna(0).astype("int64"), key, mask)
         out.attrs = {}
         out.encoding = {}
         out.name = "usable"
@@ -394,7 +412,7 @@ def qa_mask(qa: Any, rule: str) -> Any:
     with np.errstate(invalid="ignore"):
         valid = ~np.isnan(values) & (values >= 0) if values.dtype.kind == "f" else values >= 0
     codes = np.where(valid, values, 0).astype(np.int64)
-    return valid & _usable(codes, key)
+    return valid & _usable(codes, key, mask)
 
 
 def _fmask_codes(values: np.ndarray, rule: str) -> np.ndarray:

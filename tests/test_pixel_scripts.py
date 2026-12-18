@@ -41,7 +41,24 @@ def test_qa_to_fmask_other_rules():
 @pytest.mark.parametrize("rule", ["fmask", "landsat_c2", "scl", "hls_fmask", "nonzero"])
 def test_qa_to_fmask_agrees_with_qa_mask(rule):
     codes = np.arange(0, 256)
-    np.testing.assert_array_equal(zeit.qa_to_fmask(codes, rule) <= 1, zeit.qa_mask(codes, rule))
+    fm = zeit.qa_to_fmask(codes, rule) <= 1
+    usable = zeit.qa_mask(codes, rule)
+    # qa_to_fmask (the algorithms' input) is unchanged; qa_mask follows the one convention of 3.13.0 and differs
+    # only where the two rules always differed in what they call clear: Landsat's cirrus bit and clear bit, SCL's
+    # unclassified 7 (Fmask "cloud" for CCDC, usable for qa_mask) and HLS's reserved cirrus bit 0.
+    if rule == "landsat_c2":
+        same = ((codes & 0b100) == 0) & ((codes & 0x40) > 0)
+    elif rule == "scl":
+        same = codes != 7
+    elif rule == "hls_fmask":
+        same = (codes & 1) == 0
+    else:
+        same = np.ones(codes.shape, bool)
+    np.testing.assert_array_equal(fm[same], usable[same])
+    if rule == "landsat_c2":   # where they differ qa_mask is the stricter one
+        assert not usable[~same & fm].any()
+    if rule in ("scl",):
+        assert usable[codes == 7].all()
 
 
 def test_qa_to_fmask_nan_negative_nodata_dask_and_errors():

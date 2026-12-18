@@ -20,6 +20,7 @@ import rioxarray  # noqa: F401  (registers the .rio accessor)
 import xarray as xr
 
 from ._time import dates_from_labels, find_date, to_datetime_index
+from ._qa import normalize_mask as qa_mask_classes
 from .qc import QA_RULES, qa_mask
 
 #: GDAL metadata tag where save_raster stores the dates of the bands.
@@ -63,6 +64,7 @@ def load_raster(
     scale: bool = False,
     qa: Any = None,
     qa_rule: Optional[str] = None,
+    mask: Any = None,
     bands: Optional[Dict[str, Union[int, str]]] = None,
     window: Optional[Tuple[int, int, int, int]] = None,
     pixel: Optional[Tuple[int, int]] = None,
@@ -161,6 +163,15 @@ def load_raster(
     qa_rule
         With ``qa``: how the quality band marks usable observations, one of ``"fmask"``,
         ``"landsat_c2"``, ``"nonzero"``, ``"scl"``, ``"hls_fmask"`` or ``"force"`` (see `zeit.qa_mask`).
+        Since 3.13.0 the rules ``"fmask"``, ``"landsat_c2"``, ``"scl"`` and ``"hls_fmask"`` mask cloud, shadow,
+        cirrus and snow by default (not water).
+    mask
+        With ``qa``: what the quality band masks, as in `zeit.qa_mask`. Default None: cloud, shadow, cirrus and
+        snow (changed in 3.13.0; Landsat's cirrus and clear bit, SCL's 7 and HLS's bit 0 are now handled as in the
+        STAC builders). Names from ``"cloud"``, ``"shadow"``, ``"cirrus"``, ``"snow"``, ``"water"`` choose the
+        classes (water is not masked by default: ``mask=("cloud", "shadow", "cirrus", "snow", "water")``);
+        ``"none"`` (or an empty list) removes only the pixels without data. Not with ``qa_rule="nonzero"`` or
+        ``"force"``, which have their own logic. An explicit ``mask`` without ``qa`` is an error.
     bands
         Bands by role, ``{"blue": 1, "green": 2, "red": 3, "nir": 4}``: name -> band (the
         number of the band in each file, as ``band=``). Returns a ``(time, band, y, x)``
@@ -276,6 +287,12 @@ def load_raster(
             raise ValueError(f"unknown qa_rule {qa_rule!r}; use one of {', '.join(QA_RULES)}")
     elif qa_rule is not None:
         raise ValueError("qa_rule= needs qa= (the quality band)")
+    elif mask is not None:
+        raise ValueError("mask= needs qa= (the quality band) and qa_rule=")
+    if mask is not None:
+        if rule in ("nonzero", "force"):
+            raise ValueError(f"mask= does not apply to qa_rule={rule!r}, which has its own logic")
+        mask = qa_mask_classes(mask)   # the error before anything is read
     win, point = _parse_window(window, pixel)
     if win is not None and (clip is not None or like is not None or crs is not None or res is not None
                             or extent is not None or tap or cutline is not None):
@@ -318,7 +335,7 @@ def load_raster(
     else:
         da = _read(source, band=band, **common)
     if qa is not None:
-        da = _apply_qa(da, source, qa, rule, common)
+        da = _apply_qa(da, source, qa, rule, common, mask)
     if validate is not None:
         _validate(da, validate.lower())
     return da
@@ -511,7 +528,8 @@ def _read_bands(source: Any, bands: Any, common: Dict[str, Any]) -> xr.DataArray
     return cube.transpose(*[d for d in ("time", "band", "y", "x") if d in cube.dims])
 
 
-def _apply_qa(da: xr.DataArray, source: Any, qa: Any, rule: str, common: Dict[str, Any]) -> xr.DataArray:
+def _apply_qa(da: xr.DataArray, source: Any, qa: Any, rule: str, common: Dict[str, Any],
+              classes: Any = None) -> xr.DataArray:
     """The cube where the quality band ``qa`` (a band of ``source``, or another source) keeps the observation."""
     in_source = isinstance(qa, (int, np.integer)) or (
         isinstance(qa, str) and isinstance(source, (xr.DataArray, xr.Dataset)))
@@ -521,7 +539,7 @@ def _apply_qa(da: xr.DataArray, source: Any, qa: Any, rule: str, common: Dict[st
         # the data is on its grid already: the quality band is put on the same one
         kw.update(like=da, crs=None, res=None, clip=None, extent=None, tap=False)
     q = _read(source if in_source else qa, band=qa if in_source else None, **kw)
-    mask = qa_mask(q, rule)
+    mask = qa_mask(q, rule, classes)
     for dim in ("time", "y", "x"):
         if dim in mask.dims:
             if dim not in da.dims or mask.sizes[dim] != da.sizes[dim]:

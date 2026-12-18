@@ -32,9 +32,9 @@ def test_qa_states():
     qa = np.array([CLEAR, 0, 1, CLOUD, 1 << 4, 1 << 1, 21824, 1 << 5], dtype="uint16")
     assert _qa_states(qa, "qa_pixel").tolist() == [2, 0, 0, 1, 1, 1, 2, 0]
     scl = np.array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], dtype="uint16")
-    assert _qa_states(scl, "SCL").tolist() == [0, 0, 0, 1, 2, 2, 2, 2, 1, 1, 1, 2]
+    assert _qa_states(scl, "SCL").tolist() == [0, 0, 0, 1, 2, 2, 2, 2, 1, 1, 1, 0]   # 3.13.0: 11 (snow) is no observation
     fmask = np.array([0, 2, 4, 8, 16, 32, 255], dtype="uint16")
-    assert _qa_states(fmask, "Fmask").tolist() == [2, 1, 1, 1, 2, 2, 0]
+    assert _qa_states(fmask, "Fmask").tolist() == [2, 1, 1, 1, 0, 2, 0]   # 3.13.0: 16 (snow) is no observation
     assert (_qa_states(scl, None) == BAP_CLEAR).all()
 
 

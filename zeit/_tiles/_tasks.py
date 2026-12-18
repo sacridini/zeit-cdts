@@ -244,7 +244,9 @@ def params_digest(command: str, args: Sequence[str], shared: Sequence[dict]) -> 
     for s in shared:
         st = os.stat(s["path"])
         files.append([s["option"], Path(s["path"]).name, st.st_size, probe(s["path"], st.st_size)])
-    text = json.dumps({"command": command, "args": list(args), "shared": files}, sort_keys=True)
+    from ._group import version   # a job resumed with another zeit (other QA mask default) is not mixed
+
+    text = json.dumps({"command": command, "args": list(args), "shared": files, "zeit": version()}, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
 
 

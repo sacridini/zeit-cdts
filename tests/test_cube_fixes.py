@@ -27,7 +27,7 @@ def test_landsat_qa_pixel_bits():
     cases = {
         "clear": (CLEAR, True),
         "clear land L8 (21824)": (21824, True),
-        "clear + snow": (CLEAR | SNOW, True),
+        "clear + snow": (CLEAR | SNOW, False),      # 3.13.0: snow is masked by default
         "clear + water": (CLEAR | WATER, True),
         "clear + shadow": (CLEAR | SHADOW, False),     # the clear bit alone keeps the shadow
         "clear + dilated cloud": (CLEAR | DILATED, False),
@@ -37,6 +37,7 @@ def test_landsat_qa_pixel_bits():
         "fill": (FILL, False),
         "no clear bit": (0, False),
         "snow without the clear bit": (SNOW, False),
+        "clear + water + snow": (CLEAR | WATER | SNOW, False),
     }
     qa = np.array([v for v, _ in cases.values()], dtype="uint16")
     assert _clear_mask(qa, "qa_pixel").tolist() == [ok for _, ok in cases.values()], list(cases)
@@ -44,7 +45,7 @@ def test_landsat_qa_pixel_bits():
 
 
 def test_other_masks_unchanged():
-    assert _clear_mask(np.array([4, 9, 3, 11], dtype="uint16"), "SCL").tolist() == [True, False, False, True]
+    assert _clear_mask(np.array([4, 9, 3, 11], dtype="uint16"), "SCL").tolist() == [True, False, False, False]   # 3.13.0: 11 (snow) is masked by default
     fmask = np.array([0, 2, 8, 255], dtype="uint16")
     assert _clear_mask(fmask, "Fmask").tolist() == [True, False, False, False]
 
@@ -217,16 +218,16 @@ def test_n_clear_and_scenes(monkeypatch):
     qa[1, 0, 0] = CLOUD
     qa[2, 0, 0] = FILL
     qa[:, 1, 1] = 0                   # no clear observation
-    qa[1, 2, 2] = CLEAR | SNOW        # snow counts
+    qa[1, 2, 2] = CLEAR | SNOW        # snow: not counted since 3.13.0
     for method in ("median", "medoid", "bap"):
         out = _annual(monkeypatch, {2019: qa}, method=method, clear_count=True)
         assert out.dims == ("time", "band", "y", "x") and out.shape == (2, 2, 5, 6)
         n = out.n_clear
         assert n.dims == ("time", "y", "x") and n.dtype == np.int16, method
         got = n.values
-        ref = ((qa & 0b11111) == 0) & ((qa & CLEAR) > 0)
+        ref = ((qa & 0b111111) == 0) & ((qa & CLEAR) > 0)
         np.testing.assert_array_equal(got[0], ref.sum(0))
-        assert got[0, 0, 0] == 1 and got[0, 1, 1] == 0 and got[0, 2, 2] == 4
+        assert got[0, 0, 0] == 1 and got[0, 1, 1] == 0 and got[0, 2, 2] == 3
         assert (got[1] == 0).all()               # 2020 had no scenes
         assert np.isnan(out.values[0, :, 1, 1]).all() and np.isfinite(out.values[0, :, 0, 0]).all()
         assert json.loads(out.attrs["scenes"]) == {"2019": ["LC08_scene0", "LC08_scene1", "LC08_scene2",

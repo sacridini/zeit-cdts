@@ -14,32 +14,23 @@ def apply_cloud_mask(image: ee.Image, mask=None) -> ee.Image:
 
     Args:
         image (ee.Image): Landsat Collection 2 Level 2 image.
-        mask (optional): ``None`` masks QA_PIXEL bits 3 (cloud) and 4 (cloud shadow) only.
-            Otherwise the classes to mask, names of ``zeit.cube.MASK_CLASSES`` ("cloud",
-            "shadow", "cirrus", "snow", "water"; a name or a sequence), with the bits of the
-            STAC builders (``zeit.build_annual_composites``): fill (bit 0) always, "cloud"
-            is dilated cloud and cloud (bits 1 and 3) and requires the clear bit 6,
-            "shadow" bit 4, "cirrus" bit 2, "snow" bit 5, "water" bit 7.
+        mask (optional): The classes to mask. ``None`` (changed in 3.13.0, it masked bits 3 and 4 only) is the
+            convention of all of Zeit, as in the STAC builders (``zeit.build_annual_composites``): cloud,
+            shadow, cirrus and snow, not water. A name or a sequence of names of
+            ``zeit.cube.MASK_CLASSES`` ("cloud", "shadow", "cirrus", "snow", "water") chooses the classes;
+            ``"none"`` (or an empty list) removes only the pixels without data. Fill (bit 0) always goes;
+            "cloud" is dilated cloud and cloud (bits 1 and 3) and requires the clear bit 6, "shadow" bit 4,
+            "cirrus" bit 2, "snow" bit 5, "water" bit 7.
 
     Returns:
         ee.Image: Cloud-masked image.
     """
+    from .._qa import landsat_bits
+
     qa = image.select('QA_PIXEL')
-    if mask is None:
-        # Bits 3 (cloud), 4 (cloud shadow)
-        cloud_shadow_bitmask = (1 << 4)
-        clouds_bitmask = (1 << 3)
-
-        clear = (qa.bitwiseAnd(cloud_shadow_bitmask).eq(0)
-                 .And(qa.bitwiseAnd(clouds_bitmask).eq(0)))
-        return image.updateMask(clear)
-
-    from ..cube import _LANDSAT_BITS, _normalize_mask
-
-    mask = _normalize_mask(mask)
-    bad = 1 | sum(b for k, b in _LANDSAT_BITS.items() if k in mask)
+    bad, needs_clear = landsat_bits(mask)
     clear = qa.bitwiseAnd(bad).eq(0)
-    if "cloud" in mask:
+    if needs_clear:
         clear = clear.And(qa.bitwiseAnd(1 << 6).gt(0))
     return image.updateMask(clear)
 
@@ -102,7 +93,8 @@ def get_harmonized_collection(roi: ee.Geometry, start_date: str, end_date: str, 
         roi (ee.Geometry): Region of interest.
         start_date (str): Start date (YYYY-MM-DD).
         end_date (str): End date (YYYY-MM-DD).
-        mask (optional): Classes to mask, as in `apply_cloud_mask` (None: bits 3 and 4).
+        mask (optional): Classes to mask, as in `apply_cloud_mask` (None: cloud, shadow,
+            cirrus and snow, not water; changed in 3.13.0).
         harmonize (str, optional): ``"oli_to_etm"`` adjusts Landsat 8/9 to ETM+ and
             ``"etm_to_oli"`` Landsat 5/7 to OLI, with the lines of Roy et al. (2016)
             (``zeit._bandpass.roy_2016_lines``) applied to the reflectance, folded into the

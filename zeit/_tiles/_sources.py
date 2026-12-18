@@ -152,8 +152,9 @@ def gee_tiles(tiles, *, start_year: int, end_year: int, index: Optional[str] = "
     from ..gee.harmonization import check_mask_harmonize
 
     extra = {}
+    given = mask is not None
     mask = check_mask_harmonize(mask, harmonize, fit)
-    if mask is not None:
+    if given:
         extra["mask"] = list(mask)
     if harmonize is not None:
         extra.update(harmonize=harmonize, fit=fit)

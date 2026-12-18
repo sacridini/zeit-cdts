@@ -31,7 +31,7 @@ try:  # stackstac internals, for the read-error warning only: without them the c
 except ImportError:  # pragma: no cover - another stackstac layout
     AutoParallelRioReader = None
 
-from . import _bandpass
+from . import _bandpass, _qa
 from .indices import INDICES, canonical_index, index_array, parse_metrics, temporal_metrics, DEFAULT_METRICS
 
 # GDAL settings for many concurrent COG range reads: read the header in one request,
@@ -120,12 +120,6 @@ if AutoParallelRioReader is not None:
 else:  # pragma: no cover
     _ZeitReader = None
 
-# Landsat QA_PIXEL bits that must be 0 on a clear pixel: fill, dilated cloud, cirrus, cloud, cloud shadow.
-LANDSAT_BAD_BITS = 0b11111
-
-# Sentinel-2 SCL classes kept as clear: vegetation, bare soil, water, unclassified, snow.
-SCL_CLEAR = [4, 5, 6, 7, 11]
-
 # Sentinel-2 L2A reflectance assets (not SCL, AOT, WVP...).
 _S2_SPECTRAL = re.compile(r"B(0[1-9]|1[0-2]|8A)")
 
@@ -177,56 +171,27 @@ def _stac_band_map(collection_name: str, source: str = "") -> dict:
     return {}
 
 
-#: The classes of the ``mask=`` option of the STAC builders, in canonical order, and what ``mask=None`` masks.
-MASK_CLASSES = ("cloud", "shadow", "cirrus", "snow", "water")
-DEFAULT_MASK = ("cloud", "shadow", "cirrus")
-
-# QA bits of each mask class: Landsat QA_PIXEL (cloud: dilated cloud and cloud; the clear bit 6 is required too),
-# HLS Fmask (cloud: cloud and adjacent to cloud or shadow; bit 0, cirrus, is reserved in HLS v2.0).
-_LANDSAT_BITS = dict(cloud=0b1010, shadow=1 << 4, cirrus=1 << 2, snow=1 << 5, water=1 << 7)
-_FMASK_BITS = dict(cloud=0b110, shadow=1 << 3, cirrus=1, snow=1 << 4, water=1 << 5)
-# Sentinel-2 SCL classes of each mask class.
-_SCL_CLASSES = dict(cloud=(8, 9), shadow=(3,), cirrus=(10,), snow=(11,), water=(6,))
+#: The classes of the ``mask=`` option of the STAC builders, in canonical order, and what ``mask=None`` masks
+#: (cloud, shadow, cirrus and snow since 3.13.0; water stays). One convention for Zeit: see `zeit._qa`.
+MASK_CLASSES = _qa.MASK_CLASSES
+DEFAULT_MASK = _qa.DEFAULT_MASK
+_LANDSAT_BITS = _qa.LANDSAT_BITS
+_FMASK_BITS = _qa.HLS_BITS
+_SCL_CLASSES = _qa.SCL_CLASSES
 
 
-def _normalize_mask(mask) -> Optional[Tuple[str, ...]]:
-    """The ``mask=`` option as a tuple of class names in canonical order (None stays None)."""
-    if mask is None:
-        return None
-    names = [mask] if isinstance(mask, str) else list(mask)
-    given = [str(n).strip().lower() for n in names]
-    unknown = [n for n in given if n not in MASK_CLASSES]
-    if unknown:
-        raise ValueError(f"Unknown mask {unknown}: use names from {list(MASK_CLASSES)}.")
-    return tuple(c for c in MASK_CLASSES if c in given)
+def _normalize_mask(mask) -> Tuple[str, ...]:
+    """The ``mask=`` option as a tuple of class names in canonical order (None is the default mask, "none" is
+    ``()``): `zeit._qa.normalize_mask`."""
+    return _qa.normalize_mask(mask)
 
 
 def _clear_mask(qa: np.ndarray, qa_band: str, mask: Optional[Tuple[str, ...]] = None) -> np.ndarray:
-    """Boolean clear-sky mask from an integer QA array.
+    """Boolean clear-sky mask from an integer QA array: `zeit._qa.clear` of the product of ``qa_band``.
 
-    ``mask=None`` is the default rule below; a tuple of class names (`_normalize_mask`) masks exactly those
-    classes, and the no-data and fill pixels always."""
-    name = qa_band.lower()
-    if mask is not None:
-        if name == "scl":
-            allowed = [4, 5, 7] + [c for k, cls in _SCL_CLASSES.items() if k not in mask for c in cls]
-            return np.isin(qa, allowed)
-        if name == "fmask":
-            bad = sum(b for k, b in _FMASK_BITS.items() if k in mask)
-            return ((qa & bad) == 0) & (qa != 255)
-        bad = 1 | sum(b for k, b in _LANDSAT_BITS.items() if k in mask)
-        clear = (qa & bad) == 0
-        return clear & ((qa & (1 << 6)) > 0) if "cloud" in mask else clear
-    if name == "scl":
-        return np.isin(qa, SCL_CLEAR)
-    if name == "fmask":
-        # HLS Fmask: bits 1 cloud, 2 adjacent to cloud or shadow, 3 cloud shadow; 255 is fill.
-        return ((qa & 0b1110) == 0) & (qa != 255)
-    # Landsat QA_PIXEL (Collection 2, Landsat 4-9): bit 0 fill, 1 dilated cloud, 2 cirrus (8-9 only), 3 cloud,
-    # 4 cloud shadow, 5 snow, 6 clear, 7 water. The clear bit only says that the cloud and dilated cloud bits are
-    # 0, so a cloud shadow, a cirrus and a fill pixel can have it set: they are excluded one by one. Snow and
-    # water are surfaces, not defects (as in Sentinel-2's SCL and HLS's Fmask above), and stay clear.
-    return ((qa & LANDSAT_BAD_BITS) == 0) & ((qa & (1 << 6)) > 0)
+    ``mask=None`` is the default mask (cloud, shadow, cirrus, snow); a tuple of class names
+    (`_normalize_mask`) masks exactly those classes, and the no-data and fill pixels always."""
+    return _qa.clear(qa, _qa.product_of_band(qa_band), mask)
 
 
 def _is_landsat_c2(collection) -> bool:
@@ -237,8 +202,9 @@ def _is_landsat_c2(collection) -> bool:
 
 def _check_mask_harmonize(collection, mask, harmonize, fit, apply_cloud_mask):
     """Validate ``mask``, ``harmonize`` and ``fit`` (before anything is read) and return the normalized mask."""
+    given = mask is not None
     mask = _normalize_mask(mask)
-    if mask is not None and apply_cloud_mask is False:
+    if given and apply_cloud_mask is False and mask not in (DEFAULT_MASK, ()):
         raise ValueError("mask= needs the cloud mask: apply_cloud_mask=False contradicts it (leave it out or True)")
     if fit not in ("rma", "ols"):
         raise ValueError(f"fit must be 'rma' or 'ols', not {fit!r}")
@@ -252,9 +218,9 @@ def _check_mask_harmonize(collection, mask, harmonize, fit, apply_cloud_mask):
     return mask
 
 
-def _mask_attr(mask: Optional[Tuple[str, ...]]) -> str:
-    """``attrs["mask"]``: the classes masked, comma separated."""
-    return ",".join(DEFAULT_MASK if mask is None else mask)
+def _mask_attr(mask) -> str:
+    """``attrs["mask"]``: the classes masked, comma separated ("none": only the no-data)."""
+    return _qa.mask_label(mask)
 
 
 def _harmonized_attr(harmonize: str, fit: str) -> str:
@@ -461,8 +427,11 @@ def build_time_series(
     bands: List of band names to load (e.g., ["red", "green", "blue", "nir"]). For HLS, band
         roles (coastal, blue, green, red, nir, swir1, swir2) are read from each product's
         own asset (nir: L30's B05, S30's B8A) and keep the role's name.
-    apply_cloud_mask: Automatically identify platform and mask out clouds (requires QA band). Default
-        None: True if ``mask`` is given, else False. ``False`` together with ``mask`` is an error.
+    apply_cloud_mask: Mask the observations the collection's QA band flags (see ``mask``). Default None:
+        True when the collection has a known QA band (Sentinel-2's SCL, Landsat's QA_PIXEL, HLS's Fmask),
+        otherwise nothing is masked (no warning). Since 3.13.0 the mask is on by default; ``False`` is the
+        explicit opt-out (no QA band is loaded, nothing is masked). ``False`` together with a ``mask`` of
+        classes is an error. ``True`` on a collection without a known QA band warns.
     resolution: Target spatial resolution in meters (if reprojection is needed).
     validate_items: If True, tests each STAC item's URL before stacking to drop corrupted files.
     access_token: API token for restricted catalogs like Brazil Data Cube (BDC).
@@ -472,8 +441,8 @@ def build_time_series(
         offset applied) with NaN as nodata. Integer types (e.g. "uint16") hold the raw
         digital numbers with 0 as nodata, at half the memory, plus per-scene `scale` and
         `offset` coordinates (time, band) to recover reflectance; the cloud mask can't be
-        applied in place then, so `apply_cloud_mask` must stay False (load the QA band
-        through `bands` instead).
+        applied in place then: the masked digital numbers are set to 0 (the nodata of an integer
+        cube), and the QA band, if there, is masked like the others.
     platforms: Keep only the items of these platforms, e.g. ``["landsat-8", "landsat-9"]``
         (the items' ``platform`` property, spelled ``landsat-5`` ... ``landsat-9`` by Planetary
         Computer and Earth Search). Applied to the items before anything is read.
@@ -488,17 +457,14 @@ def build_time_series(
         resolution, no ``bbox``) the grid is the one of ``"resolution"``: the bounds snapped to
         multiples of ``resolution``, as before.
     mask: What the cloud mask removes, a name or names from ``"cloud"``, ``"shadow"``, ``"cirrus"``,
-        ``"snow"``, ``"water"`` (an unknown name is an error). Default None is the rule of each
-        product as before: Landsat QA_PIXEL's fill, dilated cloud, cirrus, cloud and shadow (needs
-        its clear bit), Sentinel-2 SCL's no data, saturated, dark, shadow, cloud and cirrus classes
-        (kept: vegetation, bare soil, water, unclassified, snow) and HLS Fmask's cloud, adjacent and
-        shadow bits, which is ``("cloud", "shadow", "cirrus")``; snow and water are then kept. A given
-        ``mask`` removes only those classes, and the pixels without data always: Landsat bits 1 and 3
-        (cloud), 4 (shadow), 2 (cirrus), 5 (snow), 7 (water), and bit 6 (clear) must be set when
-        ``"cloud"`` is in it; SCL classes 8 and 9, 3, 10, 11, 6; Fmask bits 1 and 2, 3, 0, 4, 5 (bit
-        0 is reserved in HLS v2.0, so ``"cirrus"`` changes nothing there). LT-GEE masks snow by
-        default: ``mask=("cloud", "shadow", "snow")`` reproduces its ``maskThese``. ``attrs["mask"]``
-        lists the classes masked.
+        ``"snow"``, ``"water"`` (an unknown name is an error). Default None (changed in 3.13.0, it kept snow
+        before) is ``("cloud", "shadow", "cirrus", "snow")``; water is not masked, add it with
+        ``mask=("cloud", "shadow", "cirrus", "snow", "water")``. ``"none"`` (or an empty sequence) removes only
+        the pixels without data. The pixels without data always go. Landsat QA_PIXEL: bits 1 and 3 (cloud), 4
+        (shadow), 2 (cirrus), 5 (snow), 7 (water), and bit 6 (clear) must be set when ``"cloud"`` is in it;
+        Sentinel-2 SCL: classes 8 and 9, 3, 10, 11, 6 (0 to 2 always, 7 unclassified is kept); HLS Fmask: bits 1
+        and 2, 3, 0, 4, 5 (bit 0 is reserved in HLS v2.0, so ``"cirrus"`` changes nothing there). LT-GEE's
+        ``maskThese`` is ``("cloud", "shadow", "snow")``. ``attrs["mask"]`` lists the classes masked.
     harmonize: ``None`` (default), ``"oli_to_etm"`` (Landsat 8 and 9 dates take ETM+'s radiometry) or
         ``"etm_to_oli"`` (Landsat 4, 5 and 7 dates take OLI's), with the lines of Roy et al. (2016,
         Table 2) on the blue, green, red, nir08, swir16 and swir22 bands in reflectance, per scene
@@ -515,9 +481,12 @@ def build_time_series(
     """
     if align not in ("native", "resolution"):
         raise ValueError(f"Unknown align {align!r}. Use 'native' or 'resolution'.")
+    asked = apply_cloud_mask is True or (mask is not None and _normalize_mask(mask) != ())
     mask = _check_mask_harmonize(collection, mask, harmonize, fit, apply_cloud_mask)
     if apply_cloud_mask is None:
-        apply_cloud_mask = mask is not None
+        # On by default where the collection has a QA band; elsewhere nothing is masked, and it warns only if asked.
+        first = collection if isinstance(collection, str) else collection[0]
+        apply_cloud_mask = bool(_qa_band_for(first.lower(), source)) or asked
     hls = [_hls_kind(c) for c in ([collection] if isinstance(collection, str) else collection)]
     if all(hls) and len(hls) > 1:
         if bands is None or any(b not in HLS_ROLES["l30"] for b in bands if b != "Fmask"):
@@ -536,11 +505,6 @@ def build_time_series(
         renames = {roles[b]: b for b in bands if b in roles}
         bands = [roles.get(b, b) for b in bands]
     integer_output = np.issubdtype(np.dtype(dtype), np.integer)
-    if integer_output and apply_cloud_mask:
-        raise ValueError(
-            "apply_cloud_mask needs a float dtype (masked pixels become NaN). "
-            "Use dtype='float32', or load the QA band through `bands` and mask it yourself."
-        )
     if integer_output and harmonize is not None:
         raise ValueError("harmonize needs a float dtype (it works on reflectance): use dtype='float32'.")
     
@@ -734,7 +698,8 @@ def build_time_series(
         valid_mask = xr.apply_ufunc(_clear_mask, qa.fillna(0).astype("uint16"),
                                     kwargs={"qa_band": qa_band, "mask": mask},
                                     dask="parallelized", output_dtypes=[bool])
-        cube = cube.where(valid_mask)
+        # Float cubes hold NaN where masked, integer ones 0 (their nodata).
+        cube = cube.where(valid_mask, np.dtype(dtype).type(0)) if integer_output else cube.where(valid_mask)
         cube.attrs["mask"] = _mask_attr(mask)
             
         print(f"Applied semantic cloud mask using QA band '{qa_band}'")
@@ -813,7 +778,7 @@ def _composite_block(raw, band_idx, qa_idx, qa_band, scale, offset, method, coun
     raw: ``(time, band, y, x)`` integer array, 0 = nodata.
     scale, offset: ``(time, len(band_idx))`` per-scene factors (they differ between
         scenes when a provider changes processing baseline; a harmonization is folded into them).
-    mask: the classes the QA band masks (`_clear_mask`); None the default rule.
+    mask: the classes the QA band masks (`_clear_mask`); None the default mask.
     Returns ``(len(band_idx), y, x)`` float32 reflectance; with ``count``, one more layer: the
     pixel's clear observations (`_clear_count`).
     """
@@ -941,14 +906,15 @@ def _qa_states(qa: np.ndarray, qa_band: Optional[str], mask: Optional[Tuple[str,
     HLS Fmask's cloud, adjacent and shadow bits (1-3). Clear is what `_clear_mask` keeps; the rest (no data, a
     defective pixel, a dark area...) is neither.
 
-    With a ``mask`` (`_normalize_mask`), clear is what `_clear_mask` keeps and only the cloud classes in it make
-    clouds: a pixel masked as snow or water is no observation, and does not lower the score of its neighbours.
+    Clear is what `_clear_mask` keeps for the ``mask`` (None: the default mask, `_normalize_mask`) and only the
+    cloud classes in it (cloud, shadow, cirrus) make clouds: a pixel masked as snow or water is no observation,
+    and does not lower the score of its neighbours.
     """
     if qa_band is None:
         return np.full(qa.shape, BAP_CLEAR, dtype="uint8")
     clear = _clear_mask(qa, qa_band, mask)
     name = qa_band.lower()
-    sky = DEFAULT_MASK if mask is None else tuple(c for c in mask if c in DEFAULT_MASK)
+    sky = _qa.sky_classes(mask)
     if name == "scl":
         cloud = np.isin(qa, [c for k in sky for c in _SCL_CLASSES[k]])
     elif name == "fmask":
@@ -1155,8 +1121,9 @@ def _stm_cube(cube, layers, assets, qa_band, metrics, mask=None, harmonize=None,
     )
 
 
-def _need_qa_for_mask(mask, qa_band, collection) -> None:
-    if mask is not None and qa_band is None:
+def _need_qa_for_mask(asked, qa_band, collection) -> None:
+    """A mask asked for with ``mask=`` (``asked``) needs a known QA band."""
+    if asked and qa_band is None:
         raise ValueError(f"mask= needs a known QA band (Sentinel-2's SCL, Landsat's QA_PIXEL, HLS's Fmask): "
                          f"{collection!r} has none")
 
@@ -1296,9 +1263,9 @@ def build_annual_composites(
         multi-band median, keeping bands consistent) or "bap" (the best available pixel:
         each pixel's clear observation of the highest score, all its bands from that one
         date; see below).
-    apply_cloud_mask: Mask clouds and shadows with the collection's QA band (Landsat's
-        QA_PIXEL: fill, dilated cloud, cirrus, cloud and cloud shadow must be 0 and clear 1;
-        snow and water stay clear). ``False`` together with ``mask`` is an error.
+    apply_cloud_mask: Mask with the collection's QA band (default True; since 3.13.0 it masks cloud, shadow,
+        cirrus and snow, not water: see ``mask``). ``False`` is the explicit opt-out, nothing is masked.
+        ``False`` together with a ``mask`` of classes is an error.
     platforms: Keep only the scenes of these platforms, e.g. ``["landsat-8", "landsat-9"]``
         (as in `build_time_series`).
     slc_off: Keep the Landsat 7 scenes acquired after its scan line corrector failed
@@ -1313,9 +1280,10 @@ def build_annual_composites(
         composite and costs a few array operations, but a consumer that computes the composite
         and ``n_clear`` in two separate calls reads the scenes twice; so it is opt-in.
     mask: What the QA band masks: a name or names from "cloud", "shadow", "cirrus", "snow", "water" (as in
-        `build_time_series`, which lists the QA bits of each). Default None is the rule above, ``("cloud",
-        "shadow", "cirrus")``; ``("cloud", "shadow", "snow")`` reproduces what LT-GEE masks by default
-        (``maskThese``); an empty list masks only the pixels without data. With ``method="bap"``, a pixel
+        `build_time_series`, which lists the QA bits of each). Default None (changed in 3.13.0, it kept snow
+        before) is ``("cloud", "shadow", "cirrus", "snow")``, water stays: add it with ``mask=("cloud", "shadow",
+        "cirrus", "snow", "water")``; ``("cloud", "shadow", "snow")`` is LT-GEE's ``maskThese``; ``"none"`` (or an
+        empty list) masks only the pixels without data. With ``method="bap"``, a pixel
         masked as snow or water is no observation (and does not lower its neighbours' score); the cloud
         distance comes from the cloud classes in ``mask``. ``attrs["mask"]`` lists the classes masked.
         A mask needs a collection with a known QA band.
@@ -1359,9 +1327,10 @@ def build_annual_composites(
     if not bands:
         raise ValueError("Provide the bands to composite, e.g. ['nir08', 'swir22'].")
 
+    asked = bool(apply_cloud_mask) and mask is not None and _normalize_mask(mask) != ()
     mask = _check_mask_harmonize(collection, mask, harmonize, fit, apply_cloud_mask)
     qa_band = _qa_band_for(collection.lower(), source) if apply_cloud_mask else None
-    _need_qa_for_mask(mask, qa_band, collection)
+    _need_qa_for_mask(asked, qa_band, collection)
     load = list(bands) + ([qa_band] if qa_band and qa_band not in bands else [])
     out_bands = list(bands)
     if method == "bap":
@@ -1425,12 +1394,14 @@ def build_spectral_temporal_metrics(
     metrics: median, mean, std, min, max, iqr, count, or a percentile such as "p10".
     band_map: Asset name of each band role, e.g. {"nir": "B8A"}. Known for Landsat
         Collection 2 and Sentinel-2 L2A on Planetary Computer and Earth Search.
-    apply_cloud_mask: Mask clouds and shadows with the collection's QA band. ``False`` together with ``mask``
-        is an error.
+    apply_cloud_mask: Mask with the collection's QA band (default True; since 3.13.0 it masks cloud, shadow,
+        cirrus and snow, not water: see ``mask``). ``False`` is the explicit opt-out, nothing is masked.
+        ``False`` together with a ``mask`` of classes is an error.
     mask: What the QA band masks: a name or names from "cloud", "shadow", "cirrus", "snow", "water" (as in
-        `build_time_series`, which lists the QA bits of each). Default None is ``("cloud", "shadow",
-        "cirrus")``; ``("cloud", "shadow", "snow")`` reproduces what LT-GEE masks by default
-        (``maskThese``); an empty list masks only the pixels without data. ``attrs["mask"]`` lists
+        `build_time_series`, which lists the QA bits of each). Default None (changed in 3.13.0, it kept snow
+        before) is ``("cloud", "shadow", "cirrus", "snow")``, water stays: add it with ``mask=("cloud", "shadow",
+        "cirrus", "snow", "water")``; ``("cloud", "shadow", "snow")`` is LT-GEE's ``maskThese``; ``"none"`` (or an
+        empty list) masks only the pixels without data. ``attrs["mask"]`` lists
         the classes masked. A mask needs a collection with a known QA band.
     harmonize, fit: ``harmonize="oli_to_etm"`` takes the Landsat 8 and 9 scenes to ETM+'s radiometry
         (``"etm_to_oli"``: Landsat 4, 5 and 7 to OLI's) with the lines of Roy et al. (2016, Table 2) on
@@ -1474,9 +1445,10 @@ def build_spectral_temporal_metrics(
             assets.append(asset)
     assets = list(dict.fromkeys(assets))
 
+    asked = bool(apply_cloud_mask) and mask is not None and _normalize_mask(mask) != ()
     mask = _check_mask_harmonize(collection, mask, harmonize, fit, apply_cloud_mask)
     qa_band = _qa_band_for(col, source) if apply_cloud_mask else None
-    _need_qa_for_mask(mask, qa_band, collection)
+    _need_qa_for_mask(asked, qa_band, collection)
     load = assets + ([qa_band] if qa_band and qa_band not in assets else [])
     out_bands = [f"{name}_{m}" for name, _ in layers for m in metrics]
     return _annual_stack(

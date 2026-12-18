@@ -83,10 +83,18 @@ def _ops(calls, name, op):
     return [args for n, o, args in calls if n == name and o == op]
 
 
-def test_default_mask_is_bits_3_and_4(monkeypatch):
+def test_default_mask_is_the_convention_of_zeit(monkeypatch):
+    # 3.13.0: cloud, shadow, cirrus and snow (not water), with fill and the clear bit; it was bits 3 and 4 only
     calls = _collection(monkeypatch)
-    assert sorted(a[0] for a in _ops(calls, "LC08", "bitwiseAnd")) == [8, 16]
-    assert not [c for c in calls if c[1] in ("gt", "multiply", "add", "addBands")]
+    assert [a[0] for a in _ops(calls, "LC08", "bitwiseAnd")] == [1 | 0b1010 | 16 | 4 | 32, 64]
+    assert not [c for c in calls if c[1] in ("multiply", "add", "addBands")]
+
+
+def test_mask_none_removes_only_the_fill(monkeypatch):
+    calls = _collection(monkeypatch, mask="none")
+    for name in ("LC08", "LC09", "LE07", "LT05"):
+        assert [a[0] for a in _ops(calls, name, "bitwiseAnd")] == [1]
+        assert not _ops(calls, name, "gt")
 
 
 @pytest.mark.parametrize("mask, bad, clear_bit", [

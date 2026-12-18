@@ -35,7 +35,7 @@ def test_clear_mask():
     qa = np.array([CLEAR, 0, CLEAR | 8, 21824, CLEAR | 16], dtype="uint16")  # 21824: L8 clear land; 8 cloud, 16 shadow
     assert _clear_mask(qa, "qa_pixel").tolist() == [True, False, False, True, False]
     scl = np.array([4, 8, 9, 3, 6, 11], dtype="uint16")
-    assert _clear_mask(scl, "scl").tolist() == [True, False, False, False, True, True]
+    assert _clear_mask(scl, "scl").tolist() == [True, False, False, False, True, False]   # 3.13.0: 11 (snow) is masked by default
 
 
 def _raw_block(rng, t=6, ny=5, nx=4):
@@ -206,9 +206,10 @@ def test_errors_as_nodata_patterns():
     assert not exception_matches(RasterioIOError("AccessDenied: Anonymous users cannot invoke requests against Requester Pays buckets."), ERRORS_AS_NODATA)
 
 
-def test_integer_dtype_rejects_in_place_cloud_mask():
+def test_integer_dtype_still_refuses_harmonize():
+    # 3.13.0: an integer cube is masked in place (masked digital numbers become 0); harmonize still needs floats
     with pytest.raises(ValueError, match="float dtype"):
-        build_time_series(bbox=[0, 0, 1, 1], apply_cloud_mask=True, dtype="uint16")
+        build_time_series(collection="landsat-c2-l2", bbox=[0, 0, 1, 1], harmonize="oli_to_etm", dtype="uint16")
 
 
 def test_build_annual_composites(monkeypatch):
@@ -390,9 +391,9 @@ def test_hls_qa_band_map_and_fmask():
     assert _qa_band_for("hls2-s30", "planetary_computer") == "Fmask" == _qa_band_for("hls2-l30")
     assert _stac_band_map("hls2-l30")["nir"] == "B05" and _stac_band_map("hls2-l30")["swir1"] == "B06"
     assert _stac_band_map("hls2-s30")["nir"] == "B8A" and _stac_band_map("hls2-s30")["swir1"] == "B11"
-    # Fmask: bit 1 cloud, 2 adjacent, 3 shadow; 4 snow, 5 water and 6-7 aerosol stay clear; 255 fill
+    # Fmask: bit 1 cloud, 2 adjacent, 3 shadow and (3.13.0) 4 snow are masked; 5 water and 6-7 aerosol stay clear; 255 fill
     qa = np.array([0, 64, 2, 4, 8, 16, 32, 192 + 32, 255], dtype="uint16")
-    assert _clear_mask(qa, "Fmask").tolist() == [True, True, False, False, False, True, True, True, False]
+    assert _clear_mask(qa, "Fmask").tolist() == [True, True, False, False, False, False, True, True, False]
 
 
 def test_item_scale_offset_hls():
