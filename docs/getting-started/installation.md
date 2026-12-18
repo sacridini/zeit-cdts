@@ -4,7 +4,7 @@
 
 ## Standard Installation
 
-The easiest way to install Zeit is via Python's package manager, `pip`. We provide pre-compiled binaries (wheels) for Windows, macOS, and Linux (x86_64 and aarch64, glibc 2.28 or newer), supporting Python 3.9 and newer. Because we distribute pre-compiled binaries, **you do not need a compiler** (Rust or any other) installed on your machine for the standard installation. The wheels run the compiled core on all your cores on every system, macOS included.
+The easiest way to install Zeit is via Python's package manager, `pip`. We provide pre-compiled binaries (wheels) for Windows, macOS, and Linux (x86_64 and aarch64, glibc 2.28 or newer), supporting Python 3.11 and newer. Because we distribute pre-compiled binaries, **you do not need a compiler** (Rust or any other) installed on your machine for the standard installation. The wheels run the compiled core on all your cores on every system, macOS included.
 
 ```bash
 pip install zeit-cdts
@@ -69,7 +69,7 @@ If you need to modify the Rust core, use the latest unreleased features, or buil
 
 ### Requirements
 
-*   Python 3.9+
+*   Python 3.11+
 *   A Rust toolchain (stable), installed with [rustup](https://rustup.rs):
     ```bash
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # Linux and macOS

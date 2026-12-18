@@ -8,7 +8,7 @@ To start contributing to the Zeit codebase, you will need to set up a local deve
 
 ### Prerequisites
 
-* Python 3.9+
+* Python 3.11+
 * A Rust toolchain (stable, from [rustup](https://rustup.rs)) for the compiled core.
 
 ### Setup Instructions

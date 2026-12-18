@@ -40,3 +40,7 @@ The Earth Engine downloads' old rule (bits 3 and 4 only) has no equivalent name.
 ### Cached tiles
 
 The tile recipe key includes the Zeit version, so the tiles cached by 3.12 or earlier are rebuilt on the first run.
+
+### Python 3.11 or newer
+
+Zeit 3.13 needs Python 3.11 or newer. Python 3.9 and 3.10 have reached their end of life, and no wheels are built for them. On an older Python, `pip` keeps installing Zeit 3.12.

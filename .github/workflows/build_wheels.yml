@@ -27,8 +27,10 @@ jobs:
         env:
           # Sem 32 bits (i686/win32), PyPy, os builds free-threaded (cp314t), que o módulo
           # não declara suportar, e o Python 3.15 até o numba e o torch terem wheels
-          # para ele; o cibuildwheel 4 já não constrói o Python 3.8.
-          CIBW_SKIP: "*i686 *win32 cp3??t-* cp315-*"
+          # para ele. Do 3.11 em diante (requires-python): o 3.9 e o 3.10 chegaram ao
+          # fim de vida, e cada versão de Python a mais custa ~35 MB por release no
+          # limite de 10 GB do projeto no PyPI.
+          CIBW_SKIP: "*i686 *win32 cp39-* cp310-* cp3??t-* cp315-*"
           # Cada wheel construído é instalado num ambiente limpo e testado com a suíte
           # inteira, num Python por sistema (os outros são testados a partir do código
           # no workflow Tests). O musllinux fica de fora: o torch não tem wheels para ele.
@@ -37,7 +39,7 @@ jobs:
           # Os contêineres manylinux e musllinux não têm Rust; as máquinas Windows e macOS têm.
           CIBW_BEFORE_ALL_LINUX: "curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal"
           CIBW_ENVIRONMENT_LINUX: 'PATH="$HOME/.cargo/bin:$PATH"'
-          CIBW_TEST_SKIP: "cp39-* cp310-* cp311-* cp313-* cp314-* *musllinux*"
+          CIBW_TEST_SKIP: "cp311-* cp313-* cp314-* *musllinux*"
           # No contêiner manylinux, o torch só de CPU (o do PyPI traz gigabytes de CUDA).
           CIBW_BEFORE_TEST_LINUX: "pip install torch --index-url https://download.pytorch.org/whl/cpu"
 
@@ -84,3 +86,7 @@ jobs:
 
       - name: Publish package to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # Um upload interrompido (o limite de tamanho do projeto, uma queda de rede)
+          # pode ser refeito: os arquivos que já estão no PyPI são pulados.
+          skip-existing: true

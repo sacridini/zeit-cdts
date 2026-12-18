@@ -63,7 +63,7 @@ Built on a compiled core written in Rust (parallel across all cores, outside the
 ```bash
 pip install zeit-cdts
 ```
-*(Note: Wheels are provided for Windows, Linux (x86_64 and aarch64), and macOS, Python 3.9 and newer, multi-threaded on all three. Building from source needs a Rust toolchain; see [Installation](https://sacridini.github.io/zeit-cdts/getting-started/installation/).)*
+*(Note: Wheels are provided for Windows, Linux (x86_64 and aarch64), and macOS, Python 3.11 and newer, multi-threaded on all three. Building from source needs a Rust toolchain; see [Installation](https://sacridini.github.io/zeit-cdts/getting-started/installation/).)*
 
 **New in 2.3:** PyTorch is optional. `zeit.ai` needs `pip install "zeit-cdts[ai]"`; everything else installs without its gigabytes. And zeit on a cluster: a Slurm job uses every processor it is given without `--jobs`, `zeit slurm` writes a job array over a folder of tiles (resubmitting what failed, requeueing at the time limit), `zeit fetch` downloads beforehand for nodes without internet access, `zeit doctor` says what zeit finds, and container images for Apptainer are published at each version. See [Zeit on a Cluster](https://sacridini.github.io/zeit-cdts/tutorials/hpc-slurm/).
 
