@@ -1,5 +1,8 @@
-# Base image with PyTorch and CUDA support pre-installed
-FROM pytorch/pytorch:2.1.2-cuda12.1-cudnn8-devel
+# Base image with PyTorch and CUDA support pre-installed. Python 3.12 (Zeit needs 3.11 or
+# newer); CUDA 12.6 runs on the drivers of most clusters. The runtime image, not the devel one:
+# nothing here compiles CUDA code, and the devel image (~15 GB compressed) does not fit on a
+# GitHub runner's disk.
+FROM pytorch/pytorch:2.14.1-cuda12.6-cudnn9-runtime
 
 # Set working directory
 WORKDIR /app

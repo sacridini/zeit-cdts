@@ -17,7 +17,7 @@ On a cluster, Apptainer runs them without root: `apptainer pull zeit.sif docker:
 
 We provide two Dockerfiles, built the same way but on different base images:
 
-* **`Dockerfile`** — based on the official PyTorch image with CUDA support (`pytorch/pytorch:2.1.2-cuda12.1-cudnn8-devel`), for GPU hosts.
+* **`Dockerfile`** — based on the official PyTorch image with CUDA support (`pytorch/pytorch:2.14.1-cuda12.6-cudnn9-runtime`, Python 3.12), for GPU hosts.
 * **`Dockerfile.cpu`** — based on the slim, multi-arch `python:3.11-slim` image with a CPU-only PyTorch wheel, for machines without an NVIDIA GPU. Because it has no CUDA dependency, this one builds and runs **natively on Apple Silicon (arm64) Macs**, with no emulation.
 
 Both images include:
