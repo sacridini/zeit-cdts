@@ -48,6 +48,38 @@ ROY_2016 = {
             "nir": (1.0073, -0.0021), "swir1": (1.0171, -0.0030), "swir2": (0.9949, 0.0029)},
 }
 
+#: Roy et al. (2016), Table 2 (surface reflectance), OLI -> ETM+ by ordinary least squares:
+#: ETM+ = intercept + slope * OLI. Read from LT-GEE 0.1 (eMapR/LT-GEE, LandTrendr.js before
+#: commit 5d70f99), where it sits commented beside the RMA line, "least squares OLI to ETM+".
+#: The OLS line of one direction is not the inverse of the other's, so it has its own table;
+#: the RMA line is symmetric, and OLI -> ETM+ by RMA is ``ROY_2016["rma"]`` inverted, which
+#: is what LT-GEE 0.1's ``harmonizationRoy`` does: ETM+ = (OLI - intercept) / slope.
+ROY_2016_OLI_TO_ETM_OLS = {
+    "blue": (0.8850, 0.0183), "green": (0.9317, 0.0123), "red": (0.9372, 0.0123),
+    "nir": (0.8339, 0.0448), "swir1": (0.8639, 0.0306), "swir2": (0.9165, 0.0116),
+}
+
+#: Directions of ``roy_2016_lines`` and the sensors each one adjusts.
+ROY_DIRECTIONS = {"oli_to_etm": ("OLI",), "etm_to_oli": ("ETM", "TM")}
+
+
+def roy_2016_lines(direction: str, fit: str = "rma") -> Dict[str, Tuple[float, float]]:
+    """The line per band role of Roy et al. (2016), as ``out = slope * in + intercept``.
+
+    ``direction`` is ``"etm_to_oli"`` (applied to ETM+ and TM dates) or ``"oli_to_etm"``
+    (applied to OLI dates, Landsat 8 and 9); ``fit`` is ``"rma"`` or ``"ols"``. Reflectance
+    0-1: an intercept is multiplied by the data's scale (10000 for reflectance x 10000).
+    """
+    if direction not in ROY_DIRECTIONS:
+        raise ValueError(f"direction must be one of {sorted(ROY_DIRECTIONS)}, not {direction!r}")
+    if fit not in ("rma", "ols"):
+        raise ValueError(f"fit must be 'rma' or 'ols', not {fit!r}")
+    if direction == "etm_to_oli":
+        return dict(ROY_2016[fit])
+    if fit == "ols":
+        return dict(ROY_2016_OLI_TO_ETM_OLS)
+    return {role: (1.0 / a, -b / a) for role, (a, b) in ROY_2016["rma"].items()}
+
 #: Platform names (STAC's ``platform``, Earth Engine's ``SPACECRAFT_ID``, scene ids...) -> sensor.
 _SENSORS = [
     (r"sentinel[-_ ]?2a|^s2a\b", "S2A"), (r"sentinel[-_ ]?2b|^s2b\b", "S2B"), (r"sentinel[-_ ]?2c|^s2c\b", "S2C"),
@@ -289,6 +321,9 @@ def _one(data: Any, *, sensor: Any, etm: Optional[str], bands: Any, scale: Any, 
         raise ValueError("the cube is HLS, whose Sentinel-2 dates are already bandpass-adjusted to OLI")
     if cube.attrs.get("bandpass_adjusted"):
         raise ValueError(f"the cube is already bandpass-adjusted ({cube.attrs['bandpass_adjusted']})")
+    if cube.attrs.get("harmonized"):
+        raise ValueError(f"the cube is already harmonized between Landsat sensors ({cube.attrs['harmonized']}): "
+                         "a second adjustment would be applied on top of it")
     if "scale" in cube.coords and np.issubdtype(cube.dtype, np.integer):
         raise ValueError("bandpass_adjust needs reflectance: the cube holds digital numbers with per-scene scale and "
                          "offset; build it with a float dtype (build_time_series' default)")

@@ -5,7 +5,7 @@ import concurrent.futures
 from typing import Optional, Sequence, Tuple, Union
 from ..indices import DEFAULT_METRICS, INDICES, NORMALIZED_DIFFERENCES, canonical_index, parse_metrics
 from .auth import initialize_gee
-from .harmonization import get_harmonized_collection
+from .harmonization import check_mask_harmonize, get_harmonized_collection
 from .composites import create_annual_medoid
 from .downloader import download_gee_image
 from .roi import resolve_roi
@@ -151,6 +151,9 @@ def download_gee_timeseries_drive(
     delete_after: bool = True,
     poll_interval: int = 15,
     bands: Optional[list] = None,
+    mask: Union[str, Sequence[str], None] = None,
+    harmonize: Optional[str] = None,
+    fit: str = "rma",
 ) -> list:
     """
     Downloads an annual-medoid time series via GEE batch Export.image.toDrive
@@ -179,11 +182,22 @@ def download_gee_timeseries_drive(
             locally, so a multi-tile batch doesn't fill up Drive quota.
         poll_interval (int): Seconds between task-status checks.
         bands (list, optional): Deprecated name of `indices`.
+        mask (str or sequence, optional): Classes to mask, from "cloud", "shadow", "cirrus",
+            "snow" and "water" (as in zeit.build_annual_composites). LT-GEE's default maskThese
+            is ("cloud", "shadow", "snow"). An explicit mask uses the STAC builders' QA_PIXEL
+            bits (fill always, dilated cloud and cirrus included when asked); None keeps the
+            former bits 3 (cloud) and 4 (cloud shadow) only.
+        harmonize (str, optional): "oli_to_etm" adjusts Landsat 8/9 to ETM+ (Roy et al. 2016,
+            what LT-GEE 0.1's harmonizationRoy does with fit="rma"), "etm_to_oli" adjusts
+            Landsat 5/7 to OLI. None (default) leaves the sensors as they come, as
+            LT-GEE 0.2.0 does on Collection 2.
+        fit (str): "rma" (default) or "ols", the regression of Roy et al.'s lines.
 
     Returns:
         list[str]: Local file paths successfully downloaded.
     """
     indices = _resolve_indices(indices, bands)
+    mask = check_mask_harmonize(mask, harmonize, fit)
     initialize_gee(project=project)
 
     geom = resolve_roi(roi)
@@ -196,7 +210,7 @@ def download_gee_timeseries_drive(
     # index first would collapse medoid selection to 1D distance-to-median
     # in index space -- a different, non-standard criterion for which
     # candidate scene wins a given year.
-    col = get_harmonized_collection(geom, start_date, end_date)
+    col = get_harmonized_collection(geom, start_date, end_date, mask=mask, harmonize=harmonize, fit=fit)
 
     start_year = int(start_date.split('-')[0])
     end_year = int(end_date.split('-')[0])
@@ -244,6 +258,9 @@ def download_gee_timeseries(
     project: Optional[str] = None,
     metrics: Sequence[str] = DEFAULT_METRICS,
     bands: Optional[list] = None,
+    mask: Union[str, Sequence[str], None] = None,
+    harmonize: Optional[str] = None,
+    fit: str = "rma",
 ) -> None:
     """
     Downloads time series data from Google Earth Engine.
@@ -269,10 +286,21 @@ def download_gee_timeseries(
         metrics (list): With composite_type='stm', the statistics to export: median,
             mean, std, min, max, iqr, count, or a percentile such as 'p10'.
         bands (list, optional): Deprecated name of `indices`.
+        mask (str or sequence, optional): Classes to mask, from "cloud", "shadow", "cirrus",
+            "snow" and "water" (as in zeit.build_annual_composites). LT-GEE's default maskThese
+            is ("cloud", "shadow", "snow"). An explicit mask uses the STAC builders' QA_PIXEL
+            bits (fill always, dilated cloud and cirrus included when asked); None keeps the
+            former bits 3 (cloud) and 4 (cloud shadow) only.
+        harmonize (str, optional): "oli_to_etm" adjusts Landsat 8/9 to ETM+ (Roy et al. 2016,
+            what LT-GEE 0.1's harmonizationRoy does with fit="rma"), "etm_to_oli" adjusts
+            Landsat 5/7 to OLI. None (default) leaves the sensors as they come, as
+            LT-GEE 0.2.0 does on Collection 2.
+        fit (str): "rma" (default) or "ols", the regression of Roy et al.'s lines.
     """
     if composite_type not in ('annual', 'dense', 'stm'):
         raise NotImplementedError(f"Composite type '{composite_type}' is not currently supported.")
     indices = _resolve_indices(indices, bands)
+    mask = check_mask_harmonize(mask, harmonize, fit)
     if composite_type == 'stm':
         metrics = parse_metrics(metrics, extended=False)
     initialize_gee(project=project)
@@ -283,7 +311,7 @@ def download_gee_timeseries(
     os.makedirs(out_dir, exist_ok=True)
     
     print("Preparing harmonized collection...")
-    col = get_harmonized_collection(geom, start_date, end_date)
+    col = get_harmonized_collection(geom, start_date, end_date, mask=mask, harmonize=harmonize, fit=fit)
 
     start_year = int(start_date.split('-')[0])
     end_year = int(end_date.split('-')[0])

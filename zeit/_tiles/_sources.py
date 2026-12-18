@@ -26,7 +26,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 KINDS = ("raster", "stac_annual", "gee_annual")
 URL = re.compile(r"^(https?|s3|gs|az|abfs|oss)://", re.I)
 STAC_OPTIONS = {"source", "collection", "start_year", "end_year", "season", "bands", "cloud_cover_max", "method",
-                "apply_cloud_mask", "resolution", "epsg", "chunksize"}
+                "apply_cloud_mask", "resolution", "epsg", "chunksize", "mask", "harmonize", "fit"}
 DTYPES = ("int16", "int32", "float32")
 
 
@@ -114,7 +114,7 @@ def stac_tiles(tiles, *, index: Optional[str] = None, scale: float = 10000.0, dt
     minimum); ``dtype="float32"`` writes them as they are.
     ``**options``: of ``build_annual_composites``: ``source``, ``collection``,
     ``start_year``, ``end_year``, ``season``, ``bands``, ``cloud_cover_max``, ``method``,
-    ``apply_cloud_mask``, ``resolution``, ``epsg``, ``chunksize``. Without ``epsg``, each tile
+    ``apply_cloud_mask``, ``resolution``, ``epsg``, ``chunksize``, ``mask``, ``harmonize``, ``fit``. Without ``epsg``, each tile
     is built in its own UTM zone (so that ``resolution``, 30 by default, is in metres)."""
     from ..gee.roi import roi_bounds
 
@@ -139,19 +139,29 @@ def utm_epsg(lon: float, lat: float) -> int:
 
 
 def gee_tiles(tiles, *, start_year: int, end_year: int, index: Optional[str] = "NBR", project: Optional[str] = None,
-              method: str = "auto", scale: float = 10000.0, dtype: Optional[str] = "int16") -> TileSources:
+              method: str = "auto", scale: float = 10000.0, dtype: Optional[str] = "int16",
+              mask=None, harmonize: Optional[str] = None, fit: str = "rma") -> TileSources:
     """Annual medoid composites from Earth Engine, downloaded by each computer for the tiles
     it processes (``zeit.gee.download_gee_timeseries``, composite_type="annual"). Every
     computer needs Earth Engine credentials (``earthengine authenticate``).
 
     ``tiles``: Landsat WRS-2 ids (``"217/076"``), Sentinel-2 ids, boxes or a dict
     ``{name: tile}``. ``index``: one index (``"NBR"``), or None for the six SR bands.
-    ``scale``, ``dtype``: as in ``stac_tiles``."""
+    ``scale``, ``dtype``: as in ``stac_tiles``. ``mask``, ``harmonize``, ``fit``: as in
+    ``download_gee_timeseries`` (left out of the recipe when not given)."""
+    from ..gee.harmonization import check_mask_harmonize
+
+    extra = {}
+    mask = check_mask_harmonize(mask, harmonize, fit)
+    if mask is not None:
+        extra["mask"] = list(mask)
+    if harmonize is not None:
+        extra.update(harmonize=harmonize, fit=fit)
     recipes = {}
     for name, tile in _named(tiles).items():
         roi = tile if isinstance(tile, str) else [float(v) for v in tile]
         recipes[name] = {"kind": "gee_annual", "roi": roi, "start_year": int(start_year), "end_year": int(end_year),
-                         "project": project, "method": method, **_compact_args(index, scale, dtype)}
+                         "project": project, "method": method, **_compact_args(index, scale, dtype), **extra}
     return TileSources(recipes)
 
 
@@ -181,8 +191,15 @@ def check_recipe(recipe: Any) -> None:
         if not isinstance(recipe["options"], dict) or set(recipe["options"]) - STAC_OPTIONS:
             raise ValueError("bad options in a tile recipe")
     else:
-        if set(recipe) != {"kind", "roi", "start_year", "end_year", "project", "method", "index", "scale", "dtype"}:
+        base = {"kind", "roi", "start_year", "end_year", "project", "method", "index", "scale", "dtype"}
+        if not base <= set(recipe) <= base | {"mask", "harmonize", "fit"}:
             raise ValueError("bad gee_annual recipe")
+        if "mask" in recipe and not (isinstance(recipe["mask"], list)
+                                     and all(isinstance(m, str) for m in recipe["mask"])):
+            raise ValueError("bad mask in a tile recipe")
+        if ("harmonize" in recipe) != ("fit" in recipe) or recipe.get("harmonize", "oli_to_etm") not in (
+                "oli_to_etm", "etm_to_oli") or recipe.get("fit", "rma") not in ("rma", "ols"):
+            raise ValueError("bad harmonize or fit in a tile recipe")
         roi = recipe["roi"]
         if not (isinstance(roi, str) and re.fullmatch(r"[\w/ ]+", roi)
                 or isinstance(roi, list) and len(roi) == 4 and all(isinstance(v, (int, float)) for v in roi)):
@@ -263,7 +280,8 @@ def build(recipe: dict, out: Union[str, Path], cores: int = 0) -> None:
         start, end = recipe["start_year"], recipe["end_year"]
         download_gee_timeseries(recipe["roi"], f"{start}-01-01", f"{end}-12-31", tmp, method=recipe["method"],
                                 composite_type="annual", indices=[recipe["index"]] if recipe["index"] else None,
-                                project=recipe["project"])
+                                project=recipe["project"], mask=recipe.get("mask"),
+                                harmonize=recipe.get("harmonize"), fit=recipe.get("fit", "rma"))
         layers, times = [], []
         for year in range(start, end + 1):
             path = Path(tmp) / f"landsat_medoid_{year}.tif"
