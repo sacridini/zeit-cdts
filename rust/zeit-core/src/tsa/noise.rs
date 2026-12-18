@@ -64,6 +64,17 @@ impl Arithmetic {
 /// `d` (after), as the `float` FORCE stores.
 #[inline]
 fn residual(arith: Arithmetic, m: i16, e: i16, d: i16, ce_m: i32, ce_e: i32, ce_d: i32) -> f32 {
+    if arith == Arithmetic::Force && ce_d != ce_e {
+        // int32 where it cannot overflow: |d - e| <= 65535 and |slope| <= |d - e|, so with |dce|, |dt| <= 16384
+        // |slope * dt| < 2^30 and the whole expression is below 2^31; the values are those of the i64 below
+        let dce = i64::from(ce_d) - i64::from(ce_e);
+        let dt = i64::from(ce_m) - i64::from(ce_e);
+        if dce.abs() <= 16384 && dt.abs() <= 16384 {
+            let (m, e, d) = (i32::from(m), i32::from(e), i32::from(d));
+            let r = m - (d - e) / dce as i32 * dt as i32 - e;
+            return (r.unsigned_abs() as f64) as f32;
+        }
+    }
     let (m, e, d) = (i64::from(m), i64::from(e), i64::from(d));
     if ce_d == ce_e {
         let v = match arith {
@@ -96,6 +107,7 @@ fn screen_series(
     arith: Arithmetic,
 ) -> (u64, u64) {
     let nt = dat.len();
+    let (msk, removed, ce) = (&mut msk[..nt], &mut removed[..nt], &ce[..nt]); // one length, for the bounds checks
     let mut rel_noise = INT_MAX;
     let mut noise = INT_MAX;
     let mut n = nt;
@@ -117,10 +129,8 @@ fn screen_series(
             let mut valid_right = false;
 
             // the previous and the next valid observation, the search resuming at t_left
-            let mut t = t_left;
-            while t < nt {
-                if !msk[t] {
-                    t += 1;
+            for (t, &valid) in msk.iter().enumerate().skip(t_left) {
+                if !valid {
                     continue;
                 }
                 if t < t_mid {
@@ -139,7 +149,6 @@ fn screen_series(
                         break;
                     }
                 }
-                t += 1;
             }
 
             if !valid_left || !valid_right {
@@ -216,6 +225,96 @@ fn screen_series(
     (nout, nadd)
 }
 
+fn check(dat: usize, valid: usize, n_pixels: usize, nt: usize, ce: &[i32], above: f32, below: f32) -> Result<(), String> {
+    if dat != n_pixels * nt || valid != n_pixels * nt {
+        return Err("dat and valid must be n_pixels x nt".into());
+    }
+    if ce.len() != nt {
+        return Err("one day (ce) for each date".into());
+    }
+    if !(above >= 0.0) || !(below >= 0.0) || !above.is_finite() || !below.is_finite() {
+        return Err("above and below must be finite and not negative".into());
+    }
+    Ok(())
+}
+
+/// Pixels per block of `screen_noise_cube`: the block (3 bytes per value: int16 and two masks) stays in the
+/// cache of a core while its series are screened.
+const BLOCK: usize = 64;
+
+/// `screen_noise_batch` for the layout of a cube, `dat` and `valid` (nt, pixels) C-order (the time axis
+/// first, as `cube.reshape(t, -1)`): no transposition by the caller. The returned mask has the same layout.
+/// Each thread takes blocks of pixels, copies them to series (a transposition in a buffer that stays in
+/// the cache), screens each series with `screen_series` and writes the masks back; the result is that of
+/// `screen_noise_batch` on the transposed arrays.
+#[allow(clippy::too_many_arguments)]
+pub fn screen_noise_cube(
+    dat: &[i16],
+    valid: &[bool],
+    nt: usize,
+    n_pixels: usize,
+    ce: &[i32],
+    above: f32,
+    below: f32,
+    nodata: i16,
+    arith: Arithmetic,
+    n_jobs: i32,
+) -> Result<(Vec<bool>, u64, u64), String> {
+    check(dat.len(), valid.len(), n_pixels, nt, ce, above, below)?;
+    if (above == 0.0 && below == 0.0) || nt < 3 || n_pixels == 0 {
+        return Ok((valid.to_vec(), 0, 0));
+    }
+    let mut out = vec![false; nt * n_pixels];
+    let shared = parallel::Shared::new(&mut out);
+    let (nout, nadd) = (AtomicU64::new(0), AtomicU64::new(0));
+    let n_blocks = n_pixels.div_ceil(BLOCK);
+    let work = |(d, m, r): &mut (Vec<i16>, Vec<bool>, Vec<bool>), b: usize| {
+        let p0 = b * BLOCK;
+        let w = BLOCK.min(n_pixels - p0);
+        for t in 0..nt {
+            let (src_d, src_v) = (&dat[t * n_pixels + p0..][..w], &valid[t * n_pixels + p0..][..w]);
+            for p in 0..w {
+                d[p * nt + t] = src_d[p];
+                m[p * nt + t] = src_v[p];
+            }
+        }
+        let (mut o, mut a) = (0u64, 0u64);
+        for p in 0..w {
+            let (po, pa) = screen_series(
+                &d[p * nt..(p + 1) * nt],
+                &mut m[p * nt..(p + 1) * nt],
+                &mut r[..nt],
+                ce,
+                above,
+                below,
+                nodata,
+                arith,
+            );
+            o += po;
+            a += pa;
+        }
+        for t in 0..nt {
+            // SAFETY: the blocks cover disjoint columns, so these w elements of row t belong to this block only
+            let dst = unsafe { shared.slice_mut(t * n_pixels + p0..t * n_pixels + p0 + w) };
+            for p in 0..w {
+                dst[p] = m[p * nt + t];
+            }
+        }
+        nout.fetch_add(o, Ordering::Relaxed);
+        nadd.fetch_add(a, Ordering::Relaxed);
+    };
+    let init = || (vec![0i16; BLOCK * nt], vec![false; BLOCK * nt], vec![false; nt]);
+    let threads = parallel::threads(n_jobs);
+    if threads == 1 {
+        let mut buf = init();
+        (0..n_blocks).for_each(|b| work(&mut buf, b));
+    } else {
+        use rayon::prelude::*;
+        parallel::pool(threads).install(|| (0..n_blocks).into_par_iter().for_each_init(init, |buf, b| work(buf, b)));
+    }
+    Ok((out, nout.into_inner(), nadd.into_inner()))
+}
+
 /// The mask after the noise filter of every series: `dat` (pixels, nt) int16 (`nodata` marks a missing
 /// value), `valid` (pixels, nt) the mask of the quality screening (true: usable), `ce` the day of each
 /// date (FORCE's calendar). Returns the new mask (pixels, nt) and the totals of observations removed
@@ -234,15 +333,7 @@ pub fn screen_noise_batch(
     arith: Arithmetic,
     n_jobs: i32,
 ) -> Result<(Vec<bool>, u64, u64), String> {
-    if dat.len() != n_pixels * nt || valid.len() != n_pixels * nt {
-        return Err("dat and valid must be n_pixels x nt".into());
-    }
-    if ce.len() != nt {
-        return Err("one day (ce) for each date".into());
-    }
-    if !(above >= 0.0) || !(below >= 0.0) || !above.is_finite() || !below.is_finite() {
-        return Err("above and below must be finite and not negative".into());
-    }
+    check(dat.len(), valid.len(), n_pixels, nt, ce, above, below)?;
     let mut out = valid.to_vec();
     if (above == 0.0 && below == 0.0) || nt < 3 || n_pixels == 0 {
         return Ok((out, 0, 0));
@@ -407,6 +498,61 @@ mod tests {
         assert_eq!(one, four);
         assert!(!one.0[5] && !one.0[nt + 9]);
         assert_eq!(one.1, 2);
+    }
+
+    #[test]
+    fn the_int32_residual_is_the_int64_one() {
+        let mut s = 99u64;
+        let mut next = move || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 33) as i64
+        };
+        let ext = [i16::MIN, i16::MAX, 0, -1, 1];
+        for i in 0..200_000 {
+            let v = |n: &mut dyn FnMut() -> i64| if i % 3 == 0 { ext[(n() % 5) as usize] } else { (n() % 65536 - 32768) as i16 };
+            let (m, e, d) = (v(&mut next), v(&mut next), v(&mut next));
+            let span = [3i64, 400, 16384, 16385, 40000][(next() % 5) as usize];
+            let ce_e = 700000 + (next() % 1000) as i32;
+            let ce_d = ce_e + (next() % span) as i32 - (if i % 7 == 0 { span / 2 } else { 0 }) as i32;
+            let ce_m = ce_e + (next() % span) as i32 - (if i % 11 == 0 { span / 2 } else { 0 }) as i32;
+            let r = residual(Arithmetic::Force, m, e, d, ce_m, ce_e, ce_d);
+            let (m, e, d) = (i64::from(m), i64::from(e), i64::from(d));
+            let want = if ce_d == ce_e {
+                (m as f64 - (d - e) as f64 / 2.0).abs() as f32
+            } else {
+                let (dce, dt) = (i64::from(ce_d) - i64::from(ce_e), i64::from(ce_m) - i64::from(ce_e));
+                ((m - (d - e) / dce * dt - e) as f64).abs() as f32
+            };
+            assert_eq!(r, want);
+        }
+    }
+
+    #[test]
+    fn the_cube_layout_is_the_batch_transposed() {
+        // 150 series (blocks of 64 and a partial one), gaps in the days, noise, spikes and masked dates
+        let (nt, np) = (40usize, 150usize);
+        let mut s = 12345u64;
+        let mut next = move || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 33) as i64
+        };
+        let mut ce = Vec::new();
+        let mut day = 730000;
+        for _ in 0..nt {
+            day += 1 + (next() % 20) as i32 * if next() % 7 == 0 { 2000 } else { 1 }; // some gaps beyond the int32 fast path
+            ce.push(day);
+        }
+        let dat: Vec<i16> = (0..np * nt).map(|_| (1000 + next() % 200 + if next() % 30 == 0 { 3000 } else { 0 }) as i16).collect();
+        let valid: Vec<bool> = (0..np * nt).map(|_| next() % 5 != 0).collect();
+        let tr = |v: &[bool]| (0..nt).flat_map(|t| (0..np).map(move |p| (t, p))).map(|(t, p)| v[p * nt + t]).collect::<Vec<_>>();
+        let tr16 = |v: &[i16]| (0..nt).flat_map(|t| (0..np).map(move |p| (t, p))).map(|(t, p)| v[p * nt + t]).collect::<Vec<_>>();
+        for arith in [Arithmetic::Force, Arithmetic::Float] {
+            let (m, o, a) = screen_noise_batch(&dat, &valid, np, nt, &ce, 3.0, 1.0, -9999, arith, 1).unwrap();
+            for jobs in [1, 3] {
+                let (mc, oc, ac) = screen_noise_cube(&tr16(&dat), &tr(&valid), nt, np, &ce, 3.0, 1.0, -9999, arith, jobs).unwrap();
+                assert_eq!((tr(&m), o, a), (mc, oc, ac));
+            }
+        }
     }
 
     #[test]

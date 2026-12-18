@@ -93,13 +93,13 @@ def main(argv=None):
         print(f"zeit.screen_noise, {jobs} threads: {best:.3f} s (removed {out.attrs['removed']}, restored {out.attrs['restored']})")
         rows.append((jobs, best))
     ce = zeit._tsa._force_calendar(pd.DatetimeIndex(dates))
-    d = np.ascontiguousarray(band.reshape(nt, -1).T)
-    v = np.ascontiguousarray(valid.reshape(nt, -1).T)
+    d = np.ascontiguousarray(band.reshape(nt, -1))
+    v = np.ascontiguousarray(valid.reshape(nt, -1))
     for jobs in args.jobs:
         args_core = (d, v, ce, 3.0, 1.0, -9999, "force", jobs)
-        _core.tsa.screen_noise_batch(*args_core)
-        best = min(_timed(lambda: _core.tsa.screen_noise_batch(*args_core)) for _ in range(args.reps))
-        print(f"core only (series already transposed), {jobs} threads: {best:.3f} s")
+        _core.tsa.screen_noise_cube(*args_core)
+        best = min(_timed(lambda: _core.tsa.screen_noise_cube(*args_core)) for _ in range(args.reps))
+        print(f"core only (the (time, pixels) arrays as they are), {jobs} threads: {best:.3f} s")
     if args.compute:
         print("\nFORCE's compute stage, the filter on less off (minimum of the runs):")
         for nc, (b, n, diff) in sorted(force_filter_seconds(args.compute).items()):

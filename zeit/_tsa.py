@@ -979,6 +979,8 @@ def _force_calendar(index: pd.DatetimeIndex) -> np.ndarray:
 def _as_int16(block: np.ndarray, scale: Optional[float]) -> np.ndarray:
     """The values the filter reads, FORCE's ``short``: times ``scale``, truncated towards zero, NaN as no-data
     (-9999), clipped to the 16 bits."""
+    if block.dtype == np.int16 and scale is None:
+        return block
     if scale is None and block.dtype.kind in "iu":
         return np.clip(block, -32768, 32767).astype(np.int16)
     x = np.asarray(block, dtype=np.float64)
@@ -989,16 +991,21 @@ def _as_int16(block: np.ndarray, scale: Optional[float]) -> np.ndarray:
 
 
 def _noise_block(dat, valid, ce, scale, above, below, arithmetic, n_jobs):
+    return _noise_block_counts(dat, valid, ce, scale, above, below, arithmetic, n_jobs)[0]
+
+
+def _noise_block_counts(dat, valid, ce, scale, above, below, arithmetic, n_jobs):
+    """The new mask, and the numbers of observations removed and restored (counted by the core)."""
     from . import _core
 
     t, ny, nx = dat.shape
     valid = np.asarray(valid, dtype=bool)
     if dat.size == 0:
-        return valid.copy()
-    d = np.ascontiguousarray(_as_int16(dat, scale).reshape(t, -1).T)
-    v = np.ascontiguousarray(valid.reshape(t, -1).T)
-    mask, _, _ = _core.tsa.screen_noise_batch(d, v, ce, above, below, _NODATA, arithmetic, n_jobs)
-    return np.ascontiguousarray(mask.T).reshape(t, ny, nx)
+        return valid.copy(), 0, 0
+    d = _as_int16(dat, scale).reshape(t, -1)
+    v = valid.reshape(t, -1)
+    mask, removed, restored = _core.tsa.screen_noise_cube(d, v, ce, above, below, _NODATA, arithmetic, n_jobs)
+    return mask.reshape(t, ny, nx), int(removed), int(restored)
 
 
 def _noise_band(cube: xr.DataArray, band: Union[str, int]):
@@ -1196,7 +1203,7 @@ def screen_noise(data: Any, valid: Any, *, above: float = 3.0, below: float = 1.
         v = v.rechunk(d.chunks)
         out = da.map_blocks(_noise_block, d, v, *args, dtype=bool, meta=np.empty((0, 0, 0), bool))
     else:
-        out = _noise_block(np.asarray(d), np.asarray(valid), *args)
+        out, n_removed, n_restored = _noise_block_counts(np.asarray(d), np.asarray(valid), *args)
 
     attrs = {"algorithm": "screen_noise", "above": float(above), "below": float(below), "arithmetic": arithmetic}
     if band_name is not None:
@@ -1204,9 +1211,8 @@ def screen_noise(data: Any, valid: Any, *, above: float = 3.0, below: float = 1.
     if scale is not None:
         attrs["scale"] = float(scale)
     if not lazy:
-        before = np.asarray(valid, dtype=bool)
-        attrs["removed"] = int((before & ~out).sum())
-        attrs["restored"] = int((~before & out).sum())
+        attrs["removed"] = n_removed
+        attrs["restored"] = n_restored
     coords = {"time": cube.time.values}
     for name in ("y", "x", "spatial_ref"):
         if name in cube.coords:

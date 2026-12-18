@@ -322,11 +322,11 @@ FORCE's TSI with the filter differs from the one without it in 100% of the pixel
 
 | | FORCE (filter on less off) | Zeit, `screen_noise` | Gain | Zeit, the core's call alone |
 |:---|---:|---:|---:|---:|
-| 1 thread | 2.75 | 3.74 | 0.7x | 3.23 |
-| 6 threads | 0.58 | 1.08 | 0.5x | 0.58 |
-| 8 threads | | 0.98 | | 0.46 |
+| 1 thread | 2.75 | 2.63 | 1.0x | 2.64 |
+| 6 threads | 0.58 | 0.48 | 1.2x | 0.47 |
+| 8 threads | | 0.38 | | 0.39 |
 
-(FORCE's compute stage: 1.47 s without and 4.22 s with the filter with 1 thread, 0.40 and 0.98 s with 6.) **Zeit is slower than FORCE here**: the core alone takes 17% longer with 1 thread and the same time with 6, and the call adds 0.5 s that is not the filter (the int16 conversion and the transposes of a (325, 250,000) cube into series, and back). The filter is a per-pixel loop that FORCE writes in C with OpenMP, Zeit the same arithmetic in Rust; nothing was tuned for the time, and the filter is one pass over the series (0.6-3.7 s on this cube). `benchmarks/vs_originals/force_noise_timing.py`.
+(FORCE's compute stage: 1.47 s without and 4.22 s with the filter with 1 thread, 0.40 and 0.98 s with 6.) **Zeit is as fast as FORCE here, and a little faster with 6 threads.** The same arithmetic as FORCE's loop in Rust, and the masks are the same (the tests above are unchanged). The core reads the cube as it is, (time, pixels), with no transposition by the caller: each thread copies a block of 64 pixels into series in a buffer that stays in its cache, screens them and writes the masks back; the residual runs in int32 where it cannot overflow (the int64 expression otherwise, a unit test compares the two on 200,000 draws), and the counts of removed and restored come from the core. Before that the call took 3.74 s with 1 thread and 1.08 s with 6 (the core alone 3.23 and 0.58 s: 0.5 s of the call went to the int16 conversion and to the transposes of a (325, 250,000) cube into series and back). `benchmarks/vs_originals/force_noise_timing.py`.
 
 ### Tasseled Cap vs RStoolbox and FORCE
 

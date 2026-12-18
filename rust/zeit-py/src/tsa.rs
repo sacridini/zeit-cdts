@@ -352,6 +352,38 @@ fn screen_noise_batch<'py>(
     Ok((PyArray1::from_vec(py, mask).reshape([n_pixels, nt])?, nout, nadd))
 }
 
+/// `screen_noise_batch` for the layout of a cube: `dat` and `valid` (time, pixels), C-order (as
+/// `cube.reshape(t, -1)`), and the new mask in the same layout; the series are transposed in the cache of each
+/// thread, not by the caller.
+#[pyfunction]
+#[pyo3(signature = (dat, valid, ce, above = 3.0, below = 1.0, nodata = -9999, arithmetic = "force", n_jobs = -1))]
+#[allow(clippy::too_many_arguments)]
+fn screen_noise_cube<'py>(
+    py: Python<'py>,
+    dat: PyReadonlyArray2<'py, i16>,
+    valid: PyReadonlyArray2<'py, bool>,
+    ce: PyArrayLike1<'py, i32, AllowTypeChange>,
+    above: f32,
+    below: f32,
+    nodata: i16,
+    arithmetic: &str,
+    n_jobs: i32,
+) -> PyResult<(Bound<'py, PyArray2<bool>>, u64, u64)> {
+    let arith = Arithmetic::parse(arithmetic).map_err(PyValueError::new_err)?;
+    let (dv, vv) = (dat.as_array(), valid.as_array());
+    if dv.dim() != vv.dim() {
+        return Err(PyValueError::new_err("dat and valid must have the same shape (time, pixels)"));
+    }
+    let (nt, n_pixels) = dv.dim();
+    let (d, v) = (c_order(&dv), c_order(&vv));
+    let (d, v): (&[i16], &[bool]) = (&d, &v);
+    let ce: Vec<i32> = ce.as_array().iter().copied().collect();
+    let (mask, nout, nadd) = py
+        .detach(|| noise::screen_noise_cube(d, v, nt, n_pixels, &ce, above, below, nodata, arith, n_jobs))
+        .map_err(PyValueError::new_err)?;
+    Ok((PyArray1::from_vec(py, mask).reshape([nt, n_pixels])?, nout, nadd))
+}
+
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let m = PyModule::new(py, "tsa")?;
     m.add("__doc__", "Statistics of time series and their folds, standardization, interpolation")?;
@@ -365,5 +397,6 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     m.add_function(wrap_pyfunction!(cso_batch, &m)?)?;
     m.add_function(wrap_pyfunction!(polar_batch, &m)?)?;
     m.add_function(wrap_pyfunction!(screen_noise_batch, &m)?)?;
+    m.add_function(wrap_pyfunction!(screen_noise_cube, &m)?)?;
     Ok(m)
 }
