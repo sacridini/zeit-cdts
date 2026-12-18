@@ -4538,6 +4538,25 @@ sensors, date_range, doy_range, name)`.
   pública no lugar do núcleo.
 - O executor da 29f usa `calendar="force"`.
 
+**29e½: o que foi feito (2026-12-18, sem release)**
+
+- `interpolate(..., period=None, calendar="standard" | "force")`, `polar_metrics(..., calendar=None)`
+  e `polar_coordinates(..., calendar=None)`.
+  - Com `"force"`, os dias e a grade estão no `ce` (`tsa-hl.c:489` e `:943`).
+  - Os rótulos seguem o `ce2date` (`date-cl.c:275-291`), então nunca caem num 29 de fevereiro.
+  - O período do harmônico passa a 365, como o FORCE (`interpolate-hl.c:580-666`).
+  - O `attrs["calendar"]` leva o modo da TSI ao `polar_metrics`.
+  - O núcleo não mudou.
+- Os folds (`fold-hl.c`) já casavam pelo doy de 365 dias.
+- **Contra o `force-higher-level`, pela função pública:**
+  - a TSI tem 114 de 114 datas com os rótulos do FORCE (eram 50) e fica igual ou ±1;
+  - o `interp`, o `polar`, o `pct`, o `noise` e o `writer` ficam iguais ou ±1, com os números de
+    antes.
+- **Achado: o float32 antes do truncamento.** Uma TSI em float32 deixa o `polar_metrics` em float32,
+  que arredonda 4999,99999 para 5000 antes do truncamento do FORCE. Isso dá ±1 em cerca de 0,7% do
+  VGM, e o erro passa para o TRO e o CAO. **A 29f calcula em float64 o que vai ser truncado.** A
+  docstring avisa.
+
 **29f, o executor do `.prm` de TSA.** `zeit.force_tsa(prm, *, n_jobs=8)` e `zeit force-tsa
 arquivo.prm` no CLI. Dá para rodar os cinco arquivos como estão. A cola é difícil, como na 25:
 

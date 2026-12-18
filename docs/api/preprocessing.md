@@ -1288,8 +1288,8 @@ Ported from the time series analysis of [FORCE](https://github.com/davidfrantz/f
 zeit.interpolate(
     data, method="rbf", *, step=16, start=None, end=None, times=None,
     sigma=(8, 16, 32), cutoff=0.95, window=16, modes=3, trend=True,
-    fit=None, period=365.25, dates=None, band=None, nodata="auto",
-    chunks=None, n_jobs=-1,
+    fit=None, period=None, calendar="standard", dates=None, band=None,
+    nodata="auto", chunks=None, n_jobs=-1,
 )
 ```
 
@@ -1317,7 +1317,8 @@ The grid is FORCE's: from `start` (default the first date) every `step` days, `f
 | `modes` | `int` | `3` | Harmonic: the number of harmonics (1-3). |
 | `trend` | `bool` | `True` | Harmonic: add an offset-and-slope term. |
 | `fit` | `(date, date)` | `None` | Harmonic: the window the model is fit on (inclusive). Default: the whole series. |
-| `period` | `float` | `365.25` | Harmonic: the period in days. |
+| `period` | `float` | `None` | Harmonic: the period in days. `None`: 365.25 (the real year), or 365 with `calendar="force"`, as FORCE. |
+| `calendar` | `str` | `"standard"` | `"standard"`: real days. `"force"`: FORCE's calendar of 365 days a year (`ce = year * 365 + doy`, 29 February sharing day 60 with 1 March): the observations, `start`, `end`, `times` and `fit` are put on it, the grid is `ce_min + i * step` and the dates are the ones FORCE writes (the `ce` converted back, never a 29 February). It reproduces FORCE's TSI after a leap day; the result carries `attrs["calendar"] = "force"`, which `polar_metrics` and `polar_coordinates` read. |
 | `dates` | list | `None` | Date of each time step, for inputs that carry none. |
 | `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN, as in [`smooth`](#smooth). |
@@ -1331,12 +1332,13 @@ The grid is FORCE's: from `start` (default the first date) every `step` days, `f
 **Differences from FORCE**, all deliberate:
 
 - The output is float, not FORCE's int16: no rounding to the data's scale and no clipping.
-- The harmonic's period is 365.25 days, the real year; FORCE counts 365 on a calendar without leap days. The time is centered and scaled inside and the system solved by Cholesky on balanced columns, which does not change the fit.
+- The harmonic's period is 365.25 days, the real year, by default; FORCE counts 365 on a calendar without leap days, which `calendar="force"` does too. In the default calendar the grid steps in real days: from the first 29 February its dates and values are not FORCE's (use `calendar="force"`). The time is centered and scaled inside and the system solved by Cholesky on balanced columns, which does not change the fit.
 - A pixel whose harmonic IRLS cycles without converging (about 1 in 100 in the benchmark, found by the core) is left out of the comparison with FORCE: neither implementation settles on a fit, and a handful of them differ from FORCE by more than 1. A pixel with fewer valid observations in `fit` than coefficients is NaN.
 
 ```python
 ndvi = zeit.load_raster("S2_ndvi_2018_2022.tif")                   # (time, y, x), clouds as NaN
-tsi = zeit.interpolate(ndvi, "rbf", step=16)                       # FORCE's default grid
+tsi = zeit.interpolate(ndvi, "rbf", step=16)                       # FORCE's default grid, in real days
+tsi_force = zeit.interpolate(ndvi, "rbf", step=16, calendar="force")   # FORCE's 365-day calendar: its TSI to the day
 daily = zeit.interpolate(ndvi, "linear", times=pd.date_range("2020", "2021", freq="D"))
 nrt = zeit.interpolate(ndvi, "harmonic", fit=("2018-01-01", "2020-12-31"), end="2022-12-31")
 ```

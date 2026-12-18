@@ -132,7 +132,7 @@ keep = zeit.screen_noise(boa, valid, band="red")      # ABOVE_NOISE = 3, BELOW_N
 # 3. only now the index, NaN where the mask says, then the series steps
 ndvi = zeit.compute_indices(boa / 10000, ["NDVI"]).sel(band="NDVI")
 tss = ndvi.where(keep)                                   # FORCE's TSS
-tsi = zeit.interpolate(tss, "rbf", step=16)              # TSI
+tsi = zeit.interpolate(tss, "rbf", step=16, calendar="force")   # TSI, on FORCE's calendar
 fby = zeit.temporal_metrics(tsi, ["mean", "max"], by="year")   # FBY
 ```
 
@@ -154,7 +154,7 @@ When the input is the datacube FORCE's Level 2 writes (`datacube-definition.prj`
 cube = zeit.load_force_ard("level2", tiles="tiles.til", sensors=["SEN2A", "SEN2B"],
                            bands=["RED", "NIR"], above_noise=3, below_noise=1)   # (time, band, y, x), NaN where masked
 ndvi = zeit.compute_indices(cube / 10000, ["NDVI"]).sel(band="NDVI")
-tsi = zeit.interpolate(ndvi, "rbf", step=16)
+tsi = zeit.interpolate(ndvi, "rbf", step=16, calendar="force")
 ```
 
 The result is equal, value for value, to calling `qa_mask`, `screen_noise` and `.where(keep)` by hand on the same files. **Which band the filter reads follows `bands`**, as in FORCE: the shortest wavelength of the bands loaded (red for `bands=["RED", "NIR"]`, which is `INDEX = NDVI`; blue when `bands=None` or `EVI`); `noise_band="RED"` chooses it. Two sensors on one day (Sentinel-2A and 2B) stay two observations, as in FORCE.
@@ -179,7 +179,7 @@ The result is equal, value for value, to calling `qa_mask`, `screen_noise` and `
 cube = zeit.load_force_ard("level2", tiles="tiles.til", sensors=["SEN2A", "SEN2B"], bands=["RED", "NIR"],
                            above_noise=3, below_noise=1)
 ndvi = zeit.compute_indices(cube / 10000, ["NDVI"]).sel(band="NDVI") * 10000     # FORCE's scale
-tsi = zeit.interpolate(ndvi, "rbf", step=16)
+tsi = zeit.interpolate(ndvi, "rbf", step=16, calendar="force")
 fby = zeit.temporal_metrics(tsi, ["mean"], by="year")
 
 for product, name in ((ndvi, "TSS"), (tsi, "TSI")):
@@ -203,7 +203,7 @@ zeit.save_force_tsa(zeit.linear_trend(fby.sel(metric="mean")), "higher", name="T
 | `OUTPUT_TRO`, `OUTPUT_CAO` | `linear_trend`, `cat` of a polar metric | `TRO`, `CAO` |
 | `OUTPUT_PCT` | `polar_coordinates` | `PCX`, `PCY` |
 
-**A calendar difference to know.** `zeit.interpolate(step=16)` steps in real days; FORCE steps in its 365-day calendar, where 29 February and 1 March are the same day. Up to the first 29 February the two TSI are the same (95.7% equal and 97.8% within 1 on the Sentinel-2A comparison cube, the RBF's rounding); after it the dates are not the same days and the values are not comparable (2.6% equal), and the polar metrics need the regular real-day step that FORCE's relabelled TSI does not have. The comparison with FORCE below builds the TSI on FORCE's calendar with the core; a series that must equal FORCE's after a leap day needs that, or the cube cut at 29 February.
+**FORCE's calendar.** FORCE counts 365 days a year: 29 February and 1 March are the same day, and its 16-day grid steps over that calendar. `zeit.interpolate(step=16)` steps in real days by default, so from the first 29 February its dates and values are not FORCE's (on the Sentinel-2A comparison cube only 50 of 114 dates coincide, and the 64 after 29 February 2020 are 2.6% equal). To reproduce FORCE's TSI use `zeit.interpolate(ndvi, "rbf", step=16, calendar="force")`: the observations and the grid are counted in FORCE's days and the dates are the ones FORCE writes (never a 29 February), 114 of 114 dates and every value equal or within 1 (the RBF's rounding). The result is marked `calendar="force"` in its `attrs`, and `zeit.polar_metrics` and `zeit.polar_coordinates` read it from there (their `calendar=` argument says it when the attribute is lost, e.g. after going through numpy): the steps of that TSI are regular in FORCE's days, not in real days. `temporal_metrics(by=...)` needs no argument: it already counts the day of the year, the week and the month as FORCE does (29 February is day 60).
 
 ## Differences from FORCE
 

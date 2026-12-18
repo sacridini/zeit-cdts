@@ -300,8 +300,9 @@ def _interp_block(block, t_in, t_out, kwargs, n_jobs, dtype):
 def interpolate(data: Any, method: str = "rbf", *, step: int = 16, start: Any = None, end: Any = None,
                 times: Optional[Sequence[Any]] = None, sigma: Sequence[float] = (8, 16, 32), cutoff: float = 0.95,
                 window: float = 16, modes: int = 3, trend: bool = True, fit: Optional[Sequence[Any]] = None,
-                period: float = 365.25, dates: Optional[Sequence[Any]] = None, band: Union[str, int, None] = None,
-                nodata: Union[float, str, None] = "auto", chunks: Any = None, n_jobs: int = -1) -> Any:
+                period: Optional[float] = None, calendar: str = "standard", dates: Optional[Sequence[Any]] = None,
+                band: Union[str, int, None] = None, nodata: Union[float, str, None] = "auto", chunks: Any = None,
+                n_jobs: int = -1) -> Any:
     """Interpolates each pixel's series to a regular grid of dates, or to any dates (FORCE's TSI).
 
     Parameters
@@ -324,7 +325,8 @@ def interpolate(data: Any, method: str = "rbf", *, step: int = 16, start: Any = 
     step, start, end
         The regular grid, as FORCE's: from ``start`` (default the first date, at midnight) every
         ``step`` days, ``floor((end - start + 1) / step)`` dates, ``end`` being the last date by
-        default. No date is made after ``end``.
+        default. No date is made after ``end``. With ``calendar="force"`` the steps are counted on FORCE's
+        calendar (see ``calendar``) and the dates are the ones FORCE writes.
     times
         Any dates for the result, instead of the grid (``step``, ``start`` and ``end`` are then
         not allowed).
@@ -336,9 +338,17 @@ def interpolate(data: Any, method: str = "rbf", *, step: int = 16, start: Any = 
     modes, trend, fit, period
         ``harmonic``: the number of harmonics, an offset-and-slope term, the fit window ``(first,
         last)`` as dates (inclusive; default all the series), and the period in days (the default
-        365.25 is the real year; FORCE counts 365 days on a calendar without leap days). A pixel
-        with fewer valid observations in ``fit`` than coefficients is NaN. The time is centered
+        365.25, the real year, with the standard calendar and 365 with ``calendar="force"``, as FORCE). A
+        pixel with fewer valid observations in ``fit`` than coefficients is NaN. The time is centered
         and scaled inside, which does not change the fit.
+    calendar
+        ``"standard"`` (default): the days are real days. ``"force"``: FORCE's calendar of 365 days a year, where
+        ``ce = year * 365 + doy`` and 29 February shares day 60 with 1 March. The observations, ``start``, ``end``,
+        ``times`` and ``fit`` are put on it, the grid is ``ce_min + i * step`` for ``floor((ce_max - ce_min + 1) /
+        step)`` steps (``tsa-hl.c``) and each date is the ``ce`` converted back as FORCE does (``ce2date``, which
+        never gives a 29 February). Use it to reproduce FORCE's TSI: after a 29 February the real-day grid and
+        FORCE's differ by a day (and so do the values). The series is marked ``calendar="force"`` in ``attrs``,
+        which ``zeit.polar_metrics`` and ``zeit.polar_coordinates`` read.
     dates, band, nodata, chunks, n_jobs
         As for ``zeit.mann_kendall``.
 
@@ -362,11 +372,21 @@ def interpolate(data: Any, method: str = "rbf", *, step: int = 16, start: Any = 
     method = str(method).lower()
     if method not in _METHODS:
         raise ValueError(f"method must be one of {_METHODS}, got {method!r}")
+    calendar = _check_calendar(calendar)
+    force = calendar == "force"
     cube, pixel = _series_cube(data, dates=dates, band=band, chunks=chunks, need_dates=True, nodata=nodata)
     index = pd.DatetimeIndex(cube.time.values)
     if len(index) == 0 or index.isna().any():
         raise ValueError("interpolate needs a date for every step")
-    if (np.diff(_ns(index)) < 0).any():
+
+    origin = int(_force_calendar(index[:1])[0]) if force else int(_ns(index)[0])
+
+    def day_of(idx):  # days from the series' first date: real days, or FORCE's ce
+        idx = pd.DatetimeIndex(idx)
+        return (_force_calendar(idx).astype(np.float64) - origin if force else (_ns(idx) - origin) / _DAY_NS)
+
+    t_all = day_of(index)
+    if (np.diff(t_all) < 0).any():
         raise ValueError("interpolate needs dates that do not decrease")
 
     if times is not None:
@@ -375,6 +395,7 @@ def interpolate(data: Any, method: str = "rbf", *, step: int = 16, start: Any = 
         new = pd.DatetimeIndex(pd.to_datetime(np.asarray(times)))
         if new.isna().any():
             raise ValueError("times has a missing date")
+        t_new = day_of(new)
     else:
         step = int(step)
         if step < 1:
@@ -382,14 +403,21 @@ def interpolate(data: Any, method: str = "rbf", *, step: int = 16, start: Any = 
         first = pd.Timestamp(start) if start is not None else index[0]
         last = pd.Timestamp(end) if end is not None else index[-1]
         first, last = first.tz_localize(None).normalize(), last.tz_localize(None).normalize()
-        n = (int((last - first).days) + 1) // step
+        if force:
+            ce_first, ce_last = (int(_force_calendar(pd.DatetimeIndex([x]))[0]) for x in (first, last))
+            n = (ce_last - ce_first + 1) // step
+        else:
+            n = (int((last - first).days) + 1) // step
         if n < 1:
             raise ValueError(f"no date in the grid: start {first.date()}, end {last.date()}, step {step}")
-        new = first + pd.to_timedelta(np.arange(n) * step, unit="D")
+        if force:
+            ce_new = ce_first + np.arange(n, dtype=np.int64) * step
+            new, t_new = _ce_dates(ce_new), ce_new - origin
+        else:
+            new = first + pd.to_timedelta(np.arange(n) * step, unit="D")
+            t_new = day_of(new)
 
-    origin = _ns(index)[0]
-    t_in = (_ns(index) - origin) / _DAY_NS
-    t_out = (_ns(new) - origin) / _DAY_NS
+    t_in, t_out = t_all, np.asarray(t_new, dtype=np.float64)
     params = {"method": method}
     if method == "rbf":
         sig = [float(x) for x in sigma]
@@ -405,18 +433,20 @@ def interpolate(data: Any, method: str = "rbf", *, step: int = 16, start: Any = 
     elif method == "harmonic":
         if modes not in (1, 2, 3):
             raise ValueError(f"modes must be 1, 2 or 3, got {modes}")
+        period = (365.0 if force else 365.25) if period is None else period
         if period <= 0:
             raise ValueError(f"period must be positive, got {period}")
         lo, hi = -np.inf, np.inf
         if fit is not None:
             if len(fit) != 2:
                 raise ValueError("fit must be (first date, last date)")
-            f0, f1 = (_ns(pd.DatetimeIndex([pd.Timestamp(x)]))[0] for x in fit)
-            lo, hi = (f0 - origin) / _DAY_NS, (f1 - origin) / _DAY_NS
+            f0, f1 = (day_of(pd.DatetimeIndex([pd.Timestamp(x)]))[0] for x in fit)
+            lo, hi = f0, f1
             if hi < lo:
                 raise ValueError("fit must be (first date, last date), in order")
         params.update(modes=int(modes), trend=bool(trend), fit_lo=float(lo), fit_hi=float(hi), period=float(period))
     attrs = {k: v for k, v in params.items() if k not in ("fit_lo", "fit_hi")}
+    attrs["calendar"] = calendar
     if method == "harmonic" and fit is not None:
         attrs["fit"] = [str(pd.Timestamp(x).date()) for x in fit]
     if times is None:
@@ -785,7 +815,7 @@ def _polar_block(block, ce, step, names, start, mid, end, adaptive, n_jobs, dtyp
 
 def polar_metrics(data: Any, metrics: Sequence[str] = ("VSS", "VPS", "VES", "VSA", "RMR", "IGS"), *,
                   start: float = 0.2, mid: float = 0.5, end: float = 0.8, adaptive: bool = True,
-                  dates: Optional[Sequence[Any]] = None, band: Union[str, int, None] = None,
+                  calendar: Optional[str] = None, dates: Optional[Sequence[Any]] = None, band: Union[str, int, None] = None,
                   nodata: Union[float, str, None] = "auto", chunks: Any = None, n_jobs: int = -1) -> xr.DataArray:
     """The polar phenology metrics of each pixel and year (FORCE's POL: the polarmetrics of Brooks et al. 2020).
 
@@ -818,6 +848,14 @@ def polar_metrics(data: Any, metrics: Sequence[str] = ("VSS", "VPS", "VES", "VSA
         POL_START_THRESHOLD, POL_MID_THRESHOLD, POL_END_THRESHOLD: 0.2, 0.5, 0.8), each in (0, 1).
     adaptive
         Fine-tune the start of each year's season from its own mean vector (FORCE's POL_ADAPTIVE).
+    calendar
+        ``"standard"``: the steps must be a constant number of real days apart. ``"force"``: they must be a
+        constant number of days of FORCE's calendar (365 days a year, 29 February sharing day 60 with 1 March) apart,
+        which is what the dates of ``zeit.interpolate(..., calendar="force")`` (FORCE's TSI) are: after a 29 February
+        their gap in real days is one more than before. The default (``None``) is the calendar recorded in the
+        ``attrs`` of the series by ``zeit.interpolate`` (``"standard"`` when there is none); the attribute is
+        lost when the series goes through numpy or a file, then pass ``calendar="force"``. The days of the year of
+        the metrics are FORCE's in both.
     dates, band, nodata, chunks, n_jobs
         As for ``zeit.mann_kendall``.
 
@@ -826,7 +864,8 @@ def polar_metrics(data: Any, metrics: Sequence[str] = ("VSS", "VPS", "VES", "VSA
     xarray.DataArray
         ``(metric, year, y, x)``: one band per calendar year from the first date's to the last's,
         float32 for float32 input, else float64, with the metrics unrounded (FORCE writes them as
-        truncated 16-bit integers). A season belongs to the year it ends in when the long-term start of
+        truncated 16-bit integers). To truncate them as FORCE does, pass a float64 cube: float32 rounds
+        a value such as 4999.99999 to 5000 before the truncation, which then gives 5000, not 4999. A season belongs to the year it ends in when the long-term start of
         the year is before day 182, else to the year after it begins (as FORCE: ``y = s`` if the day of
         the start is before 182, else ``s + 1``), so with ``n`` years there are ``n - 1`` seasons and
         the first or the last year is NaN. ``zeit.linear_trend(out.sel(metric="DSS"))`` is FORCE's TRO
@@ -901,7 +940,7 @@ def polar_metrics(data: Any, metrics: Sequence[str] = ("VSS", "VPS", "VES", "VSA
 
     Examples
     --------
-    >>> tsi = zeit.interpolate(ndvi * 10000, "rbf", step=16)          # FORCE's TSI
+    >>> tsi = zeit.interpolate(ndvi * 10000, "rbf", step=16, calendar="force")   # FORCE's TSI
     >>> pol = zeit.polar_metrics(tsi, ["DSS", "DES", "VPS", "IGS"])  # (metric, year, y, x)
     >>> sos_trend = zeit.linear_trend(pol.sel(metric="DSS"))         # days per year
     """
@@ -924,11 +963,20 @@ def polar_metrics(data: Any, metrics: Sequence[str] = ("VSS", "VPS", "VES", "VSA
     index = pd.DatetimeIndex(cube.time.values)
     if len(index) < 3 or index.isna().any():
         raise ValueError("polar_metrics needs a date for every step and at least 3 steps")
-    gaps = np.diff(_ns(index))
-    if gaps[0] <= 0 or (gaps != gaps[0]).any() or gaps[0] % _DAY_NS:
+    calendar = _calendar_of(cube, calendar)
+    if calendar == "force":
+        gaps = np.diff(_force_calendar(index).astype(np.int64))
+        ok = gaps[0] > 0 and (gaps == gaps[0]).all()
+        step = int(gaps[0])
+    else:
+        gaps = np.diff(_ns(index))
+        ok = gaps[0] > 0 and (gaps == gaps[0]).all() and not gaps[0] % _DAY_NS
+        step = int(gaps[0] // _DAY_NS)
+    if not ok:
         raise ValueError("polar_metrics needs a regular series, a constant step of whole days (the dates are not "
-                         "evenly spaced): interpolate it first with zeit.interpolate(data, step=...)")
-    step = int(gaps[0] // _DAY_NS)
+                         "evenly spaced): interpolate it first with zeit.interpolate(data, step=...)"
+                         + ("; calendar='force' counts FORCE's days (29 February is 1 March)" if calendar == "force" else
+                            "; a TSI made with calendar='force' needs calendar='force' here"))
     years = index.year.values
     first = int(years[0])
     ny = int(years[-1]) - first + 1
@@ -957,7 +1005,8 @@ def polar_metrics(data: Any, metrics: Sequence[str] = ("VSS", "VPS", "VES", "VSA
                 coords[name] = cube.coords[name]
     result = xr.DataArray(out, dims=("metric", "year", "y", "x"), coords=coords, name="polar_metrics",
                           attrs={"algorithm": "polar_metrics", "start": float(start), "mid": float(mid),
-                                 "end": float(end), "adaptive": int(bool(adaptive)), "step": step})
+                                 "end": float(end), "adaptive": int(bool(adaptive)), "step": step,
+                                 "calendar": calendar})
     if pixel:
         return result.squeeze(("y", "x"), drop=True)
     if cube.rio.crs is not None:
@@ -975,8 +1024,8 @@ def _coordinates_block(block, ce, n_jobs):
     return np.ascontiguousarray(out.transpose(1, 2, 0)).reshape(2, t, h, w)
 
 
-def polar_coordinates(tsi: Any, *, dates: Optional[Sequence[Any]] = None, band: Union[str, int, None] = None,
-                      nodata: Union[float, str, None] = "auto", chunks: Any = None,
+def polar_coordinates(tsi: Any, *, calendar: Optional[str] = None, dates: Optional[Sequence[Any]] = None,
+                      band: Union[str, int, None] = None, nodata: Union[float, str, None] = "auto", chunks: Any = None,
                       n_jobs: int = -1) -> xr.DataArray:
     """The polar coordinates of each pixel's series (FORCE's PCT: the products PCX and PCY).
 
@@ -994,6 +1043,10 @@ def polar_coordinates(tsi: Any, *, dates: Optional[Sequence[Any]] = None, band: 
         A ``(time, y, x)`` cube (in memory or dask), anything ``zeit.load_raster`` reads, a numpy
         ``(time, y, x)`` with ``dates``, or one pixel's series; typically the output of ``zeit.interpolate``
         (FORCE's TSI), but any series with dates works. A ``(time, band, y, x)`` cube needs ``band``.
+    calendar
+        ``"standard"`` or ``"force"``, as for ``zeit.polar_metrics`` (default: the one recorded by
+        ``zeit.interpolate``). The angle is the day of the year of FORCE's calendar in both, so the values do not
+        change; the argument is checked and recorded in ``attrs``.
     dates, band, nodata, chunks, n_jobs
         As for ``zeit.polar_metrics``.
 
@@ -1007,7 +1060,7 @@ def polar_coordinates(tsi: Any, *, dates: Optional[Sequence[Any]] = None, band: 
 
     Examples
     --------
-    >>> tsi = zeit.interpolate(ndvi * 10000, "rbf", step=16)          # FORCE's TSI
+    >>> tsi = zeit.interpolate(ndvi * 10000, "rbf", step=16, calendar="force")   # FORCE's TSI
     >>> pct = zeit.polar_coordinates(tsi)                             # (component, time, y, x)
     >>> pcx, pcy = pct.sel(component="x"), pct.sel(component="y")
     """
@@ -1016,6 +1069,7 @@ def polar_coordinates(tsi: Any, *, dates: Optional[Sequence[Any]] = None, band: 
 
     refuse(tsi, "zeit.polar_coordinates")
     cube, pixel = _series_cube(tsi, dates=dates, band=band, chunks=chunks, need_dates=True, nodata=nodata)
+    calendar = _calendar_of(cube, calendar)
     index = pd.DatetimeIndex(cube.time.values)
     if len(index) < 1 or index.isna().any():
         raise ValueError("polar_coordinates needs a date for every step")
@@ -1045,7 +1099,7 @@ def polar_coordinates(tsi: Any, *, dates: Optional[Sequence[Any]] = None, band: 
             if name in cube.coords:
                 coords[name] = cube.coords[name]
     result = xr.DataArray(out, dims=("component", "time", "y", "x"), coords=coords, name="polar_coordinates",
-                          attrs={"algorithm": "polar_coordinates"})
+                          attrs={"algorithm": "polar_coordinates", "calendar": calendar})
     if pixel:
         return result.squeeze(("y", "x"), drop=True)
     if cube.rio.crs is not None:
@@ -1062,6 +1116,36 @@ def _force_calendar(index: pd.DatetimeIndex) -> np.ndarray:
     1 March, 31 December of a leap year is day 365), as int32."""
     doy = _CUM[index.month.values - 1] + index.day.values
     return (index.year.values.astype(np.int64) * 365 + doy).astype(np.int32)
+
+
+def _ce_dates(ce: np.ndarray) -> pd.DatetimeIndex:
+    """The dates FORCE prints for its ``ce`` (``ce2date`` of ``date-cl.c``): year ``floor(ce / 365)`` and the day of
+    its non-leap table (a multiple of 365 is 31 December of the year before), so a 29 February never comes out."""
+    ce = np.asarray(ce, dtype=np.int64)
+    year = ce // 365
+    doy = ce - year * 365
+    year = np.where(doy == 0, year - 1, year)
+    doy = np.where(doy == 0, 365, doy)
+    month = np.searchsorted(_CUM, doy, side="left")  # _CUM[month - 1] < doy <= _CUM[month] (365 for December)
+    day = doy - _CUM[month - 1]
+    return pd.DatetimeIndex(pd.to_datetime({"year": year, "month": month, "day": day}))
+
+
+_CALENDARS = ("standard", "force")
+
+
+def _check_calendar(calendar: Any) -> str:
+    calendar = str(calendar).lower()
+    if calendar not in _CALENDARS:
+        raise ValueError(f"calendar must be one of {_CALENDARS}, got {calendar!r}")
+    return calendar
+
+
+def _calendar_of(cube: xr.DataArray, calendar: Optional[str]) -> str:
+    """The calendar asked for, else the one ``zeit.interpolate`` recorded in the series, else ``"standard"``."""
+    if calendar is None:
+        calendar = cube.attrs.get("calendar", "standard")
+    return _check_calendar(calendar)
 
 
 def _as_int16(block: np.ndarray, scale: Optional[float]) -> np.ndarray:

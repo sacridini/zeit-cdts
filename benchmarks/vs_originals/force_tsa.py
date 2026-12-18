@@ -47,8 +47,9 @@ runs ``noise_off``, ``noise_tss``, ``noise_rbf`` and ``noise_rbf_off``. The TSS 
 ``NOISE=1 force_tsa.sh``: TSI, STM, the five folds, trends and changes, the 39 polar metrics with TRO and CAO, PCT; 137 files per
 sensor): Zeit's products are written to a temporary folder and each file is opened by FORCE's own file name; it compares the
 shape, type, no data, CRS, geotransform, blocks, compression, interleave and band descriptions, the FORCE-domain metadata, the
-datacube-definition.prj and the values (equal, within +-1, no data on one side only). The TSI is made with the core on FORCE's
-365-day calendar (the public ``zeit.interpolate`` steps in real days, see ``_public_tsi``); trends and changes read FORCE's own
+datacube-definition.prj and the values (equal, within +-1, no data on one side only). The TSI is made with the public
+``zeit.interpolate(..., calendar="force")`` (FORCE's 365-day calendar; ``_public_tsi`` also measures the default real-day grid,
+which differs after a 29 February), the polar metrics and coordinates by the public functions on it; trends and changes read FORCE's own
 folds and polar metrics. The known differences (the bands the continuous days rescale in the CAO of the nine polar dates, and the
 LOSS whose offset differs by 1) are counted apart.
 
@@ -266,6 +267,7 @@ def _left_out(title, got, want, capped):
 
 
 def part_interp(jobs):
+    import zeit
     from zeit import _core
 
     # FORCE's TSS (int16, -9999 missing) at its own dates and calendar (365 days a year, so period 365)
@@ -289,13 +291,23 @@ def part_interp(jobs):
                                    period=365.0)),
     ]
     configs = [c for c in configs if (ref.REF / "out" / c[0]).exists()]
-    print(f"interpolation: {v.shape[0]} pixels x {v.shape[1]} dates -> {len(grid)} dates ({jobs} threads)")
+    # the same, as the public function takes it: zeit.interpolate(calendar="force"); the harmonic period is FORCE's 365 by default
+    fits = {"int_harmonic": ("2018-01-01", "2022-12-31"), "int_harmonic_part": ("2018-01-01", "2020-12-31")}
+    public = {name: {k: val for k, val in kw.items() if k in ("method", "sigma", "cutoff", "window", "modes", "trend")}
+              | ({"fit": fits[name]} if name in fits else {}) for name, kw in configs}
+    cube = _tss_cube(a, dates)
+    print(f"interpolation: {v.shape[0]} pixels x {v.shape[1]} dates -> {len(grid)} dates ({jobs} threads), "
+          f"zeit.interpolate(calendar='force')")
     for config, kw in configs:
         t0 = time.perf_counter()
-        out = np.asarray(_core.tsa.interp_batch(v, t_in, grid, n_jobs=jobs, **kw))  # (pixels, grid)
+        pub = zeit.interpolate(cube, step=16, start=POL_FIRST_DATE_ISO, end=POL_LAST_DATE_ISO, calendar="force", nodata=None,
+                               n_jobs=jobs, **public[config])
+        out = np.asarray(pub.values).reshape(len(pub), -1).T        # (pixels, grid)
         seconds = time.perf_counter() - t0
         want, bands = ref.load(config, "TSI")
         assert len(bands) == len(grid), (config, len(bands), len(grid))
+        assert [t.strftime("%Y%m%d") for t in pd.DatetimeIndex(pub.time.values)] == [b[:8] for b in bands], \
+            f"{config}: the dates of zeit.interpolate(calendar='force') are not FORCE's"
         print(f"{config}: Zeit {seconds * 1000:.1f} ms")
         got = trunc16(out.T)
         skip = None
@@ -308,7 +320,9 @@ def part_interp(jobs):
         if config == "int_harmonic_part":
             # the NRT product: TSS - prediction for the dates after the fit, only where TSS is valid
             late = t_in > fit_part[1]
-            pred = np.asarray(_core.tsa.interp_batch(v, t_in, t_in[late], n_jobs=jobs, **kw))
+            late_dates = cube.time.values[late]
+            pred = np.asarray(zeit.interpolate(cube, calendar="force", times=late_dates, nodata=None, n_jobs=jobs,
+                                               **public[config]).values).reshape(len(late_dates), -1).T
             nrt = trunc16((v[:, late] - pred).T)
             want_nrt, nbands = ref.load(config, "NRT")
             assert len(nbands) == int(late.sum()), (len(nbands), int(late.sum()))
@@ -878,19 +892,26 @@ POLAR_CONFIGS = {
 
 
 def polar_zeit(jobs, adaptive, config="int_rbf", thresholds=(0.2, 0.5, 0.8), first=POL_FIRST_DATE, v=None):
-    """Zeit's core on FORCE's own TSI (or on ``v``, ``(pixels, dates)``, Zeit's own): ``(metrics, years, pixels)`` floats
-    (NaN where Zeit has none), the TSI's ``ce`` relative to the first year, and the seconds."""
-    from zeit import _core
+    """``zeit.polar_metrics(..., calendar="force")`` of FORCE's own TSI (or of ``v``, ``(pixels, dates)``, Zeit's own), dated as
+    FORCE prints the steps of its grid (``_ce_date``): ``(metrics, years, pixels)`` floats (NaN where Zeit has none), the TSI's
+    ``ce`` relative to the first year, and the seconds."""
+    import xarray as xr
+    import zeit
 
     if v is None:
         v, _, _ = tsi(config)
     grid = ref.tsi_grid(ref.ce_of(first), ref.ce_of(POL_LAST_DATE), POL_STEP).astype(np.int64)
     assert len(grid) == v.shape[1], (len(grid), v.shape)
     ce = grid - (POL_FIRST_DATE // 10000) * 365
+    # float64: the TSI is exact in int16, and for float32 input the public function returns float32 (the metrics rounded to 24 bits
+    # before the truncation FORCE does: a VGM of 4999.99999 becomes 5000), which the float64 core output did not
+    cube = xr.DataArray(v.T.reshape(len(grid), -1, 1).astype(np.float64), dims=("time", "y", "x"),
+                        coords={"time": pd.DatetimeIndex([_ce_date(c) for c in grid])})
     t0 = time.perf_counter()
-    out = np.asarray(_core.tsa.polar_batch(v.astype(np.float32), ce, POL_STEP, _polar_names(), *thresholds,
-                                           adaptive, jobs))  # (pixels, metrics, years)
-    return out.transpose(1, 2, 0), ce, time.perf_counter() - t0
+    out = zeit.polar_metrics(cube, _polar_names(), start=thresholds[0], mid=thresholds[1], end=thresholds[2], adaptive=adaptive,
+                             calendar="force", nodata=None, n_jobs=jobs).values   # (metrics, years, pixels, 1)
+    seconds = time.perf_counter() - t0
+    return out.reshape(out.shape[0], out.shape[1], -1), ce, seconds
 
 
 def force_scale(zeit_out):
@@ -1356,17 +1377,29 @@ def _chain_finite(boa, red, nir):
     return (ratio >= -1) & (ratio <= 1)
 
 
-def _tsi_from(tss, dates, jobs):
-    """Zeit's RBF interpolation of a TSS ``(dates, y, x)`` int16 (-9999 missing) onto FORCE's 16-day grid: the TSI as the
-    int16 FORCE keeps, ``(grid, pixels)``, and the grid's size."""
-    from zeit import _core
+def _tss_cube(tss, dates):
+    """A TSS ``(dates, ...)`` int16 (-9999 missing; ``dates`` as YYYYMMDD, any suffix after them) as a float ``(time, y, x)``
+    DataArray (NaN missing)."""
+    import xarray as xr
 
-    v = tss.reshape(tss.shape[0], -1).T.astype(np.float64)
+    v = np.asarray(tss).reshape(len(dates), -1, 1).astype(np.float64)
     v[v == NODATA] = np.nan
-    t_in = np.array([ref.ce_of(d) for d in dates], dtype=np.float64)
-    grid = ref.tsi_grid(ref.ce_of(POL_FIRST_DATE), ref.ce_of(POL_LAST_DATE), POL_STEP).astype(np.float64)
-    out = np.asarray(_core.tsa.interp_batch(v, t_in, grid, method="rbf", sigma=[8.0, 16.0, 32.0], cutoff=0.95, n_jobs=jobs))
-    return trunc16(out.T), len(grid)
+    return xr.DataArray(v, dims=("time", "y", "x"), coords={"time": pd.to_datetime([str(d)[:8] for d in dates], format="%Y%m%d")})
+
+
+def _tsi_public(tss, dates, jobs, calendar="force"):
+    """``zeit.interpolate`` (RBF, step 16) of a TSS ``(dates, ...)`` int16 over FORCE's range, in the given calendar: the DataArray."""
+    import zeit
+
+    return zeit.interpolate(_tss_cube(tss, dates), "rbf", step=POL_STEP, start=POL_FIRST_DATE_ISO, end=POL_LAST_DATE_ISO,
+                            calendar=calendar, nodata=None, n_jobs=jobs)
+
+
+def _tsi_from(tss, dates, jobs):
+    """The public RBF interpolation of a TSS ``(dates, y, x)`` int16 (-9999 missing) onto FORCE's 16-day grid
+    (``calendar="force"``): the TSI as the int16 FORCE keeps, ``(grid, pixels)``, and the grid's size."""
+    out = _tsi_public(tss, dates, jobs)
+    return trunc16(out.values.reshape(len(out), -1)), len(out)
 
 
 def _noise_products(sensor, config, tss, dates, jobs, label):
@@ -1504,7 +1537,7 @@ def _pct_zeit(v, dates, shape, jobs):
     ny, nx = shape
     cube = xr.DataArray(v.T.reshape(len(dates), ny, nx).astype(np.float32), dims=("time", "y", "x"),
                         coords={"time": dates})
-    out = zeit.polar_coordinates(cube, nodata=None, n_jobs=jobs).values.reshape(2, len(dates), -1)
+    out = zeit.polar_coordinates(cube, calendar="force", nodata=None, n_jobs=jobs).values.reshape(2, len(dates), -1)
     return trunc16(out)
 
 
@@ -1582,13 +1615,12 @@ def _force_file(ref_dir, suffix, cube, dim):
 
 def _writer_products(folder, sensor, jobs, ref_dir):
     """Zeit's side of ``noise_writer``: ``load_force_ard`` (the filter on) -> NDVI x 10000 -> TSS, and from the TSS everything FORCE
-    writes: the RBF TSI on FORCE's grid of continuous days (the core, as in the part ``noise``), the STM, the five folds and the
-    polar coordinates (``temporal_metrics`` and ``polar_coordinates`` of that TSI, truncated to 16 bits as FORCE keeps it) and the
-    39 polar metrics (the core on it). The trend and the change (``linear_trend`` and ``cat``, Zeit's) read FORCE's own folds and
-    polar metrics (its int16 files), as the parts ``trend`` and ``polar`` do, so that the +-1 of a mean or of a season does not
-    propagate to them: what is measured there is Zeit's trend and change and the writer. ``zeit.interpolate`` is not used for the
-    TSI: it steps in real days, FORCE in its 365-day calendar, and after a 29 February the dates and the values differ
-    (``_public_tsi`` measures it). Returns ``(cube, tss, [save_force_tsa kwargs])``."""
+    writes through the public functions: the RBF TSI (``zeit.interpolate(..., calendar="force")``, FORCE's 365-day calendar: the
+    default real-day grid differs after a 29 February, ``_public_tsi`` measures it), the STM, the five folds, the polar coordinates
+    (``temporal_metrics`` and ``polar_coordinates`` of that TSI, truncated to 16 bits as FORCE keeps it) and the 39 polar metrics
+    (``polar_metrics``, which reads the calendar from the TSI). The trend and the change (``linear_trend`` and ``cat``, Zeit's) read
+    FORCE's own folds and polar metrics (its int16 files), as the parts ``trend`` and ``polar`` do, so that the +-1 of a mean or of a
+    season does not propagate to them: what is measured there is Zeit's trend and change and the writer. Returns ``(cube, tss, [save_force_tsa kwargs])``."""
     import xarray as xr
     import zeit
 
@@ -1601,13 +1633,15 @@ def _writer_products(folder, sensor, jobs, ref_dir):
     tss = np.trunc(ndvi).astype("float32")                                  # the cube keeps its time, sensor, y and x
     dates = [int(d) for d in cube.time.dt.strftime("%Y%m%d").values]
     shape = tss.shape[1:]
-    zt, ngrid = _tsi_from(trunc16(tss.values).astype(np.int16), dates, jobs)           # (grid, pixels) int
+    pub = _tsi_public(trunc16(tss.values).astype(np.int16), dates, jobs)               # zeit.interpolate(calendar="force")
     grid = ref.tsi_grid(ref.ce_of(POL_FIRST_DATE), ref.ce_of(POL_LAST_DATE), POL_STEP)
-    assert ngrid == len(grid)
-    labels = pd.DatetimeIndex([_ce_date(c) for c in grid])
-    coords = {"time": labels, "y": cube["y"].values, "x": cube["x"].values}
+    ngrid = len(grid)
+    assert len(pub) == ngrid and list(pub.time.values) == [np.datetime64(_ce_date(c), "ns") for c in grid], \
+        "the public TSI's grid or dates are not FORCE's"
+    zt = trunc16(pub.values.reshape(ngrid, -1))                                         # (grid, pixels) int, as FORCE keeps it
+    coords = {"time": pub.time.values, "y": cube["y"].values, "x": cube["x"].values}
     values = np.where(zt == NODATA, np.nan, zt).astype(np.float32).reshape(ngrid, *shape)
-    tsi = xr.DataArray(values, dims=("time", "y", "x"), coords=coords, attrs={"algorithm": "interpolate"})
+    tsi = xr.DataArray(values, dims=("time", "y", "x"), coords=coords, attrs=dict(pub.attrs))   # keeps calendar="force"
     items = [dict(product=tss, name="TSS"), dict(product=tsi, name="TSI")]
     items.append(dict(product=zeit.temporal_metrics(tsi, STM_ZEIT, n_jobs=jobs), name="STM"))
     for code, by in FOLD_BY.items():
@@ -1618,13 +1652,9 @@ def _writer_products(folder, sensor, jobs, ref_dir):
         items.append(dict(product=zeit.linear_trend(fold_f, n_jobs=jobs), name=trend_code))
         items.append(dict(product=zeit.cat(fold_f, penalty=False, n_jobs=jobs), name=cat_code))
     names = _polar_names()
-    v = zt.T.astype(np.float64)
-    v[v == NODATA] = np.nan
-    out, _, _ = polar_zeit(jobs, True, v=v)                                    # (metrics, years, pixels)
-    years = np.arange(POL_FIRST_DATE // 10000, POL_LAST_DATE // 10000 + 1)
-    pol = xr.DataArray(out.reshape(len(names), len(years), *shape).astype(np.float32), dims=("metric", "year", "y", "x"),
-                       coords={"metric": names, "year": years, "y": coords["y"], "x": coords["x"]},
-                       attrs={"algorithm": "polar_metrics", "adaptive": 1})
+    pol = zeit.polar_metrics(tsi, names, nodata=None, n_jobs=jobs)           # the calendar is read from tsi.attrs
+    assert pol.attrs["calendar"] == "force"
+    years = pol.year.values
     items.append(dict(product=pol, name="POL"))
     # FORCE's POL files: the dates in continuous days (what the change reads) and, for the trend, from 1 January of each year
     pol_ce = xr.concat([_force_file(ref_dir, f"_{m}-POL.tif", cube, "year") for m in names], dim=xr.DataArray(names, dims="metric"))
@@ -1637,27 +1667,36 @@ def _writer_products(folder, sensor, jobs, ref_dir):
         cao[m] = zeit.cat(pol_ce.sel(metric=m), penalty=False, n_jobs=jobs)
     items.append(dict(product=tro, name="TRO", series=pol_jan))
     items.append(dict(product=cao, name="CAO"))
-    items.append(dict(product=zeit.polar_coordinates(tsi, n_jobs=jobs), name="PCT"))
+    items.append(dict(product=zeit.polar_coordinates(tsi, nodata=None, n_jobs=jobs), name="PCT"))
     return cube, tss, items
 
 
 def _public_tsi(tss, ref_dir, jobs):
-    """What ``zeit.interpolate(step=16)`` (real days) does to the TSI against FORCE's (365-day calendar): the share equal and
-    within +-1 of the bands before and after the first 29 February, and how many dates it labels differently."""
+    """The public ``zeit.interpolate(step=16)`` against FORCE's TSI, in both calendars. ``calendar="force"`` (what the products use)
+    must label every date as FORCE does and agree within +-1 on all of them; ``"standard"`` (real days, the default) is measured as
+    information: the dates it labels as FORCE and the share equal and within +-1 before and after the first 29 February."""
     import rasterio
-    import zeit
 
-    pub = zeit.interpolate(tss, "rbf", step=POL_STEP, start=POL_FIRST_DATE_ISO, end=POL_LAST_DATE_ISO, n_jobs=jobs)
     f = next(ref_dir.glob("*_TSI.tif"))
     with rasterio.open(f) as ds:
         want, bands = ds.read().astype(np.int64), list(ds.descriptions)
-    got = trunc16(pub.values).astype(np.int64)
-    same_label = np.array([d == t.strftime("%Y%m%d") for d, t in zip(bands, pd.DatetimeIndex(pub.time.values))])
-    before = np.array([b < "20200229" for b in bands])
-    print(f"  zeit.interpolate (real-day grid) against FORCE's TSI: {int(same_label.sum())} of {len(bands)} dates labelled as FORCE")
-    for label, sel in (("before 29 February 2020", before), ("from 29 February 2020", ~before)):
-        d = np.abs(got[sel] - want[sel])
-        print(f"    {label}: {int(sel.sum())} steps, equal {100.0 * (d == 0).mean():.2f} %, within +-1 {100.0 * (d <= 1).mean():.2f} %")
+    raw = trunc16(tss.values).astype(np.int16)                         # the TSS as FORCE keeps it (NaN: -9999)
+    dates = [d.strftime("%Y%m%d") for d in pd.DatetimeIndex(tss.time.values)]
+    for calendar in ("force", "standard"):
+        pub = _tsi_public(raw, dates, jobs, calendar)
+        got = trunc16(pub.values).astype(np.int64).reshape(want.shape)
+        same_label = np.array([d == t.strftime("%Y%m%d") for d, t in zip(bands, pd.DatetimeIndex(pub.time.values))])
+        print(f"  zeit.interpolate(calendar={calendar!r}) against FORCE's TSI: {int(same_label.sum())} of {len(bands)} dates labelled "
+              f"as FORCE ({len(pub)} steps)")
+        before = np.array([b < "20200229" for b in bands])
+        for label, sel in ((("before 29 February 2020", before), ("from 29 February 2020", ~before)) if calendar == "standard"
+                           else (("all dates", np.ones(len(bands), bool)),)):
+            d = np.abs(got[sel] - want[sel])
+            print(f"    {label}: {int(sel.sum())} steps, equal {100.0 * (d == 0).mean():.4f} %, within +-1 {100.0 * (d <= 1).mean():.4f} %, "
+                  f"max |dif| {int(d.max())}")
+            if calendar == "force" and (d.max() > 1 or int(same_label.sum()) != len(bands)):
+                _failed.append(f"writer: zeit.interpolate(calendar='force') differs from FORCE's TSI (max {int(d.max())}, "
+                               f"{int(same_label.sum())} of {len(bands)} dates)")
 
 
 def _tags(ds, bidx=0):

@@ -533,8 +533,8 @@ References: Müller, H., Rufin, P., Griffiths, P., Barros Siqueira, A. J., & Hos
 ```python
 zeit.polar_metrics(
     data, metrics=('VSS', 'VPS', 'VES', 'VSA', 'RMR', 'IGS'), *,
-    start=0.2, mid=0.5, end=0.8, adaptive=True, dates=None, band=None,
-    nodata="auto", chunks=None, n_jobs=-1,
+    start=0.2, mid=0.5, end=0.8, adaptive=True, calendar=None,
+    dates=None, band=None, nodata="auto", chunks=None, n_jobs=-1,
 )
 ```
 
@@ -548,6 +548,7 @@ The polar phenology metrics of each pixel and year: FORCE's POL (`polar-hl.c`, F
 | `metrics` | sequence of `str` | `("VSS", "VPS", "VES", "VSA", "RMR", "IGS")` | Any of the 39 names in the table below, upper or lower case. |
 | `start`, `mid`, `end` | `float` | `0.2`, `0.5`, `0.8` | The fractions of the season's accumulated value that mark its start, middle and end (FORCE's `POL_START_THRESHOLD`, `POL_MID_THRESHOLD` and `POL_END_THRESHOLD`), each between 0 and 1. |
 | `adaptive` | `bool` | `True` | Fine-tune the start of each year's season from its own mean vector, not the long-term one (FORCE's `POL_ADAPTIVE`). |
+| `calendar` | `str` | `None` | `"standard"`: the steps are a constant number of real days apart. `"force"`: a constant number of days of FORCE's calendar (365 days a year, 29 February is day 60 with 1 March) apart, which is what [`interpolate(..., calendar="force")`](preprocessing.md#interpolate) gives (FORCE's TSI). `None`: the one recorded in `attrs["calendar"]` by `interpolate`, else `"standard"`; pass it when the attribute was lost (numpy, a file). The days of the year of the metrics are FORCE's in both. |
 | `dates` | list | `None` | Date of each time step, for inputs that carry none. |
 | `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN, as in [`mann_kendall`](#mann_kendall). |
@@ -595,7 +596,7 @@ The 39 metrics. A *date* counts days from 1 January of the band's year (365 days
 - **`STANDARDIZE_POL` does nothing in FORCE** and does not exist here: use [`standardize`](preprocessing.md#standardize).
 
 ```python
-tsi = zeit.interpolate(ndvi * 10000, "rbf", step=16)           # FORCE's TSI
+tsi = zeit.interpolate(ndvi * 10000, "rbf", step=16, calendar="force")   # FORCE's TSI
 pol = zeit.polar_metrics(tsi, ["DSS", "DES", "VPS", "IGS"])    # (metric, year, y, x)
 sos_trend = zeit.linear_trend(pol.sel(metric="DSS"))           # days per year, along year
 ```
@@ -607,7 +608,8 @@ Reference: Brooks, B.-G. J., Lee, D. C., Pomara, L. Y., & Hargrove, W. W. (2020)
 <!-- sig: zeit.polar_coordinates -->
 ```python
 zeit.polar_coordinates(
-    tsi, *, dates=None, band=None, nodata="auto", chunks=None, n_jobs=-1,
+    tsi, *, calendar=None, dates=None, band=None, nodata="auto",
+    chunks=None, n_jobs=-1,
 )
 ```
 
@@ -618,6 +620,7 @@ The polar coordinates of each pixel's series: FORCE's PCT, the products `PCX` an
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `tsi` | `DataArray`, path, `ndarray`, list or `pd.Series` | required | A `(time, y, x)` cube (typically the output of [`interpolate`](preprocessing.md#interpolate), FORCE's TSI), a numpy array with `dates=`, or one pixel's series. |
+| `calendar` | `str` | `None` | `"standard"` or `"force"`, as for [`polar_metrics`](#polar_metrics); `None` reads `attrs["calendar"]` of the series. The angle is the day of the year of FORCE's calendar in both, so the values do not change; the choice is checked and recorded in `attrs`. |
 | `dates` | list | `None` | Date of each time step, for inputs that carry none. |
 | `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN, as in [`mann_kendall`](#mann_kendall). |
@@ -634,7 +637,7 @@ The polar coordinates of each pixel's series: FORCE's PCT, the products `PCX` an
 - **`OUTPUT_PCT` alone writes zeros in FORCE.** `polar_ts` returns at once when no POL, TRO or CAO product is asked for, so PCX and PCY stay 0: ask for one of them too. Zeit has no such dependence.
 
 ```python
-tsi = zeit.interpolate(ndvi * 10000, "rbf", step=16)        # FORCE's TSI
+tsi = zeit.interpolate(ndvi * 10000, "rbf", step=16, calendar="force")   # FORCE's TSI
 pct = zeit.polar_coordinates(tsi)                           # (component, time, y, x)
 pcx = pct.sel(component="x")
 ```
