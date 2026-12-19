@@ -4876,6 +4876,19 @@ tem o MSS. O `find_l1c`/`download_l1c` do Landsat depende disso; decidir a fonte
 
 Falta o usuário escolher entre essas.
 
+*(2026-12-19, decisão:* "qualquer uma que não precise ser manual".*)* Todas pedem uma conta criada
+uma vez. Depois disso, a escolhida é o **AWS `usgs-landsat`** (*requester pays*), sem nenhum passo
+manual:
+
+- A busca pelo STAC do LandsatLook é aberta e devolve os `s3://usgs-landsat/...` de cada banda.
+- A leitura e o download podem ir pelo GDAL (`/vsis3/`, `AWS_REQUEST_PAYER=requester`) com as
+  credenciais do usuário, sem `boto3`.
+- São os mesmos arquivos do USGS (COG, `MTL.txt`, `ANG.txt`), que o `force-l2ps` lê como estão. O
+  Earth Engine não entrega o `MTL`, e o Landsat do Copernicus é processado pela ESA.
+- O custo é de centavos por cena. O Zeit não deve baixar nada sem `requester_pays=True` explícito.
+- Faltam as credenciais da AWS: não há `~/.aws` nesta máquina. Sem elas, a 29j avança até o
+  aceite com dados sintéticos e para antes da comparação com o `force-l2ps`.
+
 O aceite é contra o `force-l2ps` nas mesmas cenas (L8 e L9; L5 e L7 depois), produto a produto, e
 contra o L2 do USGS como referência independente, como na 23g.
 
