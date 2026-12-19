@@ -4971,6 +4971,42 @@ contra o L2 do USGS como referência independente, como na 23g.
   - o `IMPULSE_NOISE` e o `BUFFER_NODATA`;
   - a aceitação contra o `force-l2ps`, que precisa das credenciais.
 
+**29j parte 2: o que foi feito (2026-12-19, sem release).** O ramo Landsat do Fmask 4.7 no core
+(`rust/zeit-core/src/fmask/`), para TM, ETM+ e OLI/TIRS:
+
+- `FmaskParameters::for_sensor` (enum `Sensor`), com os valores do `.m`: OLI 0,3/17,5/90 m,
+  TM e ETM+ 0/10/150 m. O padrão continua o do S2.
+- A BT entra em `DetectSnow` (`bt < 1000`), `DetectPotentialPixels` (`bt < 2700`; sem a banda
+  de cirrus no TM/ETM+, não há o teste), `DetectPotentialCloud` (`probwTemperature`,
+  `NormalizeBT` com a regra de distância do `stratiedSampleHanlder`, `problTemperature`, o teste
+  de nuvem fria) e `DetectPotentialFalsePositivePixels` (`graythresh` da BT).
+  - Ficam no novo `thermal.rs` e em `quantile`/`graythresh_otsu` do `mlab.rs`.
+- A sombra usa a geometria do Landsat (`getSensorViewGeo`, `getRealCloudPosition`) e a altura
+  pela temperatura (`Tsimilar 0,3`, `Tbuffer 0,95`).
+- O ramo do S2 não mudou: as funções antigas chamam as novas sem BT. Os 42 testes antigos
+  passam sem mudança. As comparações do S2 com o Octave (`fmask4.py` e `fmask4_shadow.py`)
+  foram rodadas de novo, sem diferença.
+- Binding: `fmask_run.run_fmask(..., sensor=, bt=)` e o submódulo `_core.fmask_landsat`, usado só
+  no benchmark. Ainda não há API pública: ela vem com a montagem do `level2` do Landsat.
+- Comparação com os `.m` originais no Octave (`benchmarks/vs_originals/fmask4_landsat.py`):
+  - 7 cenas sintéticas, 10 casos: L8, L7 e L5, com e sem DEM, nuvens quentes e frias, neve,
+    água, saturação;
+  - 278 comparações e 25,97 milhões de valores, 0 diferenças;
+  - o `NormalizeBT` com DEM difere em ~1e-12 centésimo de grau, porque o `regress` usa QR e o
+    Rust usa a forma fechada;
+  - o Octave levou 81 min (o `rangesearch`). O Rust roda cada cena em menos de 0,4 s.
+- Ressalvas (em `docs/benchmarks/vs-originals.md`):
+  - o `graythresh` de referência é um shim escrito da documentação do MATLAB, porque o do Octave
+    trata o vetor como histograma;
+  - o sorteio é o mesmo gerador nos dois lados, não o `rng(1)` do MATLAB;
+  - a entrada é a do FORCE, arredondada para int16, enquanto o `nd2toarbt.m` usa float32. O
+    efeito disso não foi medido.
+- Comparação com o FORCE: ainda não. O FORCE usa o seu próprio `cloud-ll.c`, que não é o Fmask
+  4.7, então a comparação com o `force-l2ps` entra na parte 4, sobre o produto inteiro.
+- Testes: `cargo test fmask` com 47 testes e `tests/test_fmask_landsat_core.py` com 8; mais os
+  testes de fmask/level2 do pytest, 145 no total.
+- Próximo: a parte 3, a montagem do `level2` do Landsat.
+
 **29k, a detecção de cirrus do FORCE no `level2`** (pedida pelo usuário em 2026-12-19 para
 registro; ainda não começada). Hoje o Fmask do Zeit nunca marca cirrus (estado 3 do QAI). O
 FORCE marca, e na granule sintética da 29h foram 5,98 milhões de pixels.
