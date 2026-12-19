@@ -242,6 +242,8 @@ cube = zeit.load_force_ard(root='ard', sensors=['SEN2A'], start='2018-01-01', en
 
 **The 16 bits.** FORCE keeps the index, the TSI and the folds as 16-bit integers, and what is computed from them (the folds from the TSI, the trends from the folds, the polar metrics from the TSI, the trend of those from the metrics) reads the integers, truncated toward zero. The executor does the same: every one of those steps is cut to 16 bits before the next one reads it, and the trends read the polar metrics as FORCE does, the dates in continuous days.
 
+**Files of an older FORCE.** A `.prm` written for a FORCE before 3.11 usually lacks keys that 3.11 added, and FORCE 3.11 refuses it ("parameter X was not set"). Zeit reads it, gives the missing keys FORCE's template defaults and lists them in a warning; the keys of the older FORCE (`LSP`, `BLOCK_SIZE`, ...) are accepted while they ask for no product. Five such files of a real project run this way and give FORCE's products ([the comparison](../benchmarks/vs-originals.md#the-executor-against-force-higher-level)).
+
 ### What each parameter does
 
 `runs`: Zeit runs it. `refused`: the file is not run and the error names the key (only when it is set to something that matters: `ADAPTIVE_RANGE = FALSE` is not refused). `ignored`: read, checked and without effect on the products. The table is the one of `zeit.force_prm.parameter_table()`.

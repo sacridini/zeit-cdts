@@ -4680,6 +4680,39 @@ O desenho:
 - **No site**, uma seção "De um `.prm` do FORCE ao Zeit" no tutorial `force_tsa.md`: cada
   parâmetro com a função e o argumento que o fazem, e a linha na página de validação.
 
+**29g: o que foi feito (2026-12-19, sem release)**
+
+- `benchmarks/vs_originals/force_prm_real.py` (`prepare <pasta>` e `compare`) e
+  `force_prm_real.sh` (o FORCE no WSL).
+  - Os `.prm` são lidos da pasta do usuário e não entram no repositório.
+  - As cópias trocam só o necessário: as pastas, o tile (`FILE_TILE` e `X/Y_TILE_RANGE`), os
+    threads (1/6/1) e o `RESOLUTION` (10 → 30, o pixel do cubo).
+  - A comparação usa a classificação pixel a pixel do `force_tsa_run.py`.
+- **Achado: o FORCE 3.11.00 recusa os cinco arquivos como estão.** Faltam 22 chaves que a 3.11
+  exige ("parameter X was not set").
+  - O Zeit os lê com os padrões do template e um aviso.
+  - Na comparação, as 22 chaves entram nas duas cópias com os valores do `force-parameter`.
+  - Duas exceções: o `CHUNK_SIZE = 0 0` do template, que o próprio FORCE recusa, vira
+    `3000 3000`; o `TARGET_SENSOR` é o que o Zeit deriva de `SENSORS`.
+  - O `indeces_short` tem `DIR_HIGHER` e `DIR_PROVENANCE` vazios no arquivo e é recusado pelos
+    dois lados.
+- **Resultado nos cubos de ruído** (SEN2A para os quatro de Sentinel-2, LND08 para o
+  `LND_base`). São 8 execuções: os 5 arquivos e 3 companheiras que gravam o TSI para a
+  classificação.
+  - 56 arquivos, 59,1 milhões de valores, **0 sem explicação**. A estrutura é igual em todos, e o
+    SEN2B sem arquivos é aceito pelos dois.
+  - O `pheno_short` (POL, TRO, CAO, PCT) dá 95,97% igual e 96,49% a ±1, por causa dos 275.213
+    valores do `in_ce`, mais 216 de propagação do ±1 do TSI.
+  - Os outros dão 99,98-100% igual e 100% a ±1.
+  - O FORCE levou de 0,45 a 5,5 s; o Zeit, de 2,7 a 9,5 s (o custo fixo do leitor, ver a 29f).
+- `linear_trend` e `cat` leem o `(metric, year, y, x)` do `polar_metrics` com `dim="year"`: o TRO e
+  o CAO do executor batem.
+- **No site:** a seção "A project's own parameter files" na página de validação e o parágrafo
+  "Files of an older FORCE" no tutorial.
+- **Não feito:** o tile real de Sentinel-2 com ARD do `force-level2` ("se der"). Isso pede baixar
+  cenas L1C e rodar o Level 2 do FORCE. Fica para quando houver ARD real do projeto.
+- Com isso a **parte A da fase 29 está completa**. A parte B (29h-29j) só se pedida.
+
 ### Parte B: o Level 2 (só se o ARD também sair do Zeit)
 
 **29h, a grade de datacube e o recorte em tiles.** `zeit.datacube_grid(definition)` lê ou monta a

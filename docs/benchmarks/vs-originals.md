@@ -377,6 +377,19 @@ What this comparison found and fixed: the standard deviation, skewness and kurto
 python benchmarks/vs_originals/force_tsa_run.py --jobs 8     # the folders of force_tsa.sh and NOISE=1 force_tsa.sh (SEN2A, LND08)
 ```
 
+**A project's own parameter files.** Five TSA `.prm` files of a real project (Landsat 8 NIR monthly folds; Sentinel-2 indices with the RBF TSS and TSI; EVI polar metrics with their trends, changes and polar coordinates; EVI folds) were run as they are, with only what must change for the cube: the folders, the tile (`FILE_TILE`, `X_TILE_RANGE`, `Y_TILE_RANGE`), the threads, and `RESOLUTION` (the cube's pixels are 30 m). They were written for a FORCE before 3.11:
+
+- `zeit.read_force_prm` reads four of them as they are, with a warning for the 14 keys of the older FORCE (off, without effect) and the 22 keys they lack, which take the template's defaults; it refuses the fifth, whose `DIR_HIGHER` and `DIR_PROVENANCE` are empty in the file;
+- FORCE 3.11.00 refuses all five as they are ("parameter X was not set" for the 22 keys), so for the comparison those keys are added to both copies with the values of FORCE's own template (`force-parameter`), and `CHUNK_SIZE` is set to the tile (the template's `0 0` is refused by FORCE).
+
+On the Sentinel-2A and Landsat 8 noise cubes (with a companion run writing the TSI for the three that do not, for the classification), every file of FORCE is in Zeit's folder with the same structure and every value is equal or within 1, apart from the known differences above: 56 files, 59.1 million values, 0 unexplained. The polar run is 95.97% equal and 96.49% within 1 because of the 275,213 values of the change of the polar dates that FORCE's `in_ce` rescales; the rest are 99.98-100% equal and 100% within 1. FORCE took 0.45-5.5 s a run and Zeit 2.7-9.5 s.
+
+```bash
+python benchmarks/vs_originals/force_prm_real.py prepare <folder>   # reads the originals, writes the adapted copies
+wsl -e bash -lc 'bash benchmarks/vs_originals/force_prm_real.sh'   # FORCE on each copy
+python benchmarks/vs_originals/force_prm_real.py compare --jobs 8
+```
+
 ### Tasseled Cap vs RStoolbox and FORCE
 
 [`tasseled_cap`](../api/preprocessing.md#tasseled_cap) is compared with **FORCE 3.11.00**'s `TC-BRIGHT`, `TC-GREEN`, `TC-WET` and `TC-DI` (one matrix, Crist 1985, for every sensor) and with the R package **RStoolbox 1.0.2.2**'s `tasseledCap` (a matrix per sensor).

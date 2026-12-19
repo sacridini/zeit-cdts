@@ -259,11 +259,12 @@ def borrowed_tsi(base_prm_dir, work, key):
     return mask, names
 
 
-def report_one(r, base, work, times, tsi_sets):
+def report_one(r, base, work, times, tsi_sets, borrowed=None):
+    """``borrowed``: (tsi pixels, names of their runs) given by the caller (force_prm_real.py) instead of ``borrowed_tsi``."""
     name, rep, secs, mem, text = r["name"], r["rep"], r["secs"], r["mem"], r["text"]
     tile = "X0000_Y0000"
     key = tsi_key(text)
-    tsi, srcs = borrowed_tsi(base / "prm", work, key)
+    tsi, srcs = borrowed if borrowed is not None else borrowed_tsi(base / "prm", work, key)
     undef = r["undef"]
     only_f, only_z, structure, meta, values = compare(r["force_dir"], r["zeit_dir"], name, tsi, undef)
     tsi_sets.append((name, srcs, None if tsi is None else int(tsi.sum()), None if undef is None else int(undef.sum())))
