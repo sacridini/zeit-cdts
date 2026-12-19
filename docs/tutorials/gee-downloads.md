@@ -148,6 +148,32 @@ download_gee_timeseries(
 - **Dense stacks & file naming.** In `composite_type="dense"`, overlapping Sentinel-2 granules from the same UTC date and `SENSING_ORBIT_NUMBER` are mosaicked into a single image before `toBands()` so each overpass corresponds to one observation in `sentinel2_dense_stack.tif` and `sentinel2_dates.csv`. Annual and STM outputs are named `sentinel2_medoid_<year>.tif` and `sentinel2_stm_<year>.tif` (Landsat keeps `landsat_*` and `ccdc_dates.csv`).
 - **Resolution & size.** Default `scale=10` (m). At 10 m, large regions produce multi-gigabyte images per year and may automatically route to Google Drive under `method="auto"`. A warning is emitted when the estimated single-image uncompressed float32 size exceeds 1 GB.
 
+## HLS (`sensor="hls"`)
+
+Pass `sensor="hls"` to `download_gee_timeseries` or `download_gee_timeseries_drive` to merge NASA's Harmonized Landsat and Sentinel-2 v2.0 collections (`NASA/HLS/HLSL30/v002` and `NASA/HLS/HLSS30/v002`) into a single 30 m time series sorted chronologically. Earth Engine already applies the `0.0001` reflectance scale at ingestion, so the bands are stored directly as float surface reflectance (`scale=1.0, offset=0.0`) and are **not** multiplied by `1e-4`.
+
+```python
+from zeit.gee import download_gee_timeseries
+
+download_gee_timeseries(
+    roi="23KPQ",                # MGRS tile (WRS-2 path/row is rejected for HLS)
+    start_date="2020-01-01",
+    end_date="2024-12-31",
+    out_dir="./hls_dense",
+    sensor="hls",
+    composite_type="dense",
+    indices=["NDVI", "NBR", "NDFI"],
+    scale=30,                   # default for HLS
+    project="my-gcp-project",
+)
+# -> ./hls_dense/hls_dense_stack.tif, ./hls_dense/hls_dates.csv (Date,Ordinal_Day,Sensor)
+```
+
+- **Band mapping.** L30 maps `B2, B3, B4, B5, B6, B7` and S30 maps `B2, B3, B4, B8A, B11, B12` to `blue, green, red, nir, swir1, swir2`. Because HLS is harmonized to the Landsat OLI bandpass, `NDFI` is supported alongside all other indices.
+- **Masking (`Fmask`).** Uses `Fmask` with Zeit's unified bits (`255` fill always removed; `cirrus`: bit 0, reserved in v2.0; `cloud`: bits 1 and 2 adjacent; `shadow`: bit 3; `snow`: bit 4; `water`: bit 5). `mask="none"` keeps every non-fill pixel.
+- **Per-observation sensor tag & outputs.** Each image carries the `'hls_sensor'` property (`"L30"` or `"S30"`). Dense downloads write `hls_dense_stack.tif` and `hls_dates.csv` with columns `Date,Ordinal_Day,Sensor`. Annual and STM outputs are named `hls_medoid_<year>.tif` and `hls_stm_<year>.tif`.
+- **Unsupported options.** `harmonize`, `cloud`, and `nir` are rejected before contacting Earth Engine.
+
 ## Large areas: export to Google Drive
 
 For state-level or national-scale analyses, downloading data directly over the internet in real-time might fail due to API payload limits or simply take too long.

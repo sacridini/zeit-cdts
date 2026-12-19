@@ -5071,23 +5071,17 @@ Implementado em `zeit.gee.harmonization`: `apply_sentinel2_cs_plus_mask`, `apply
     mascarados por `cs_plus`, `scl` e `both`, e a STM de um ano com cada uma, ao lado da mesma
     STM do Planetary Computer com o SCL. É o número que diz quanto o Cloud Score+ vale.
 
-### 30d, o HLS (`sensor="hls"`)
+### 30d, o HLS (`sensor="hls"`) — **Feito**
 
-- **As coleções.** `NASA/HLS/HLSL30/v002` e `NASA/HLS/HLSS30/v002` (conferir os IDs e os nomes das
-  bandas no catálogo do GEE). Juntas, uma série só a 30 m, com o ajuste de banda e o BRDF do HLS
-  já aplicados. É o mais próximo do que o FORCE faz ao misturar os sensores.
+- **As coleções.** `NASA/HLS/HLSL30/v002` e `NASA/HLS/HLSS30/v002` (IDs e bandas conferidos no catálogo oficial STAC do GEE em `earthengine-stac.storage.googleapis.com`). Juntas, uma série só a 30 m, com o ajuste de banda e o BRDF do HLS já aplicados. É o mais próximo do que o FORCE faz ao misturar os sensores.
 - **As bandas por papel:**
   - L30: B2, B3, B4, B5 (nir), B6, B7;
   - S30: B2, B3, B4, B8A (nir), B11, B12.
 
-  A escala é `× 1e-4` nas duas. Conferir se o GEE já aplica o scale.
-- **A máscara.** O `Fmask` do HLS com os bits que os construtores do STAC já usam
-  (`hls_fmask`: cirro 0, nuvem 1, adjacente 2, sombra 3, neve 4, água 5), e o `mask=` e o
-  `buffer=` da 28 por cima.
-- **O sensor de cada data** fica numa propriedade (`"L30"` ou `"S30"`) e no CSV das datas, para
-  quem quiser separar depois.
-- **Testes:** os mapas de bandas, a união das duas coleções ordenada no tempo e a máscara pelo
-  `FakeEE`.
+  Conferido no catálogo do GEE: ambas as coleções já vêm com a escala `0.0001` aplicada na ingestão (`gee:scale` ausente; visualização usa `min: 0.01, max: 0.18`), então `_GEE_SCALE["hls"] = (1.0, 0.0)` (sem multiplicar por `1e-4`).
+- **A máscara.** O `Fmask` do HLS com os bits que os construtores do STAC já usam (`hls_fmask`: cirro 0, nuvem 1, adjacente 2, sombra 3, neve 4, água 5; preenchimento `255` sempre removido), via `mask=`. (`buffer=` fica para quando a 28c entrar no GEE.)
+- **O sensor de cada data** fica na propriedade `hls_sensor` (`"L30"` ou `"S30"`) e na coluna `Sensor` de `hls_dates.csv`, para quem quiser separar depois.
+- **Testes:** `tests/test_gee_hls.py` cobre mapas de bandas, propriedade `hls_sensor`, união das duas coleções ordenada no tempo, máscara `Fmask` pelo `FakeEE`, ausência de multiplicação por `1e-4`, `NDFI` liberado, `hls_dates.csv` com `Sensor`, validações antes do EE e receita `gee_tiles`.
 
 ### O que não entra
 

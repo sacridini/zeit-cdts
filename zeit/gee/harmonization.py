@@ -3,7 +3,7 @@ import warnings
 
 import ee
 
-SENSORS = ("landsat", "sentinel2")
+SENSORS = ("landsat", "sentinel2", "hls")
 _COMMON_BANDS = ['SR_B2', 'SR_B3', 'SR_B4', 'SR_B5', 'SR_B6', 'SR_B7']
 _ROLES = ('blue', 'green', 'red', 'nir', 'swir1', 'swir2')
 # Collection 2 Level 2 digital number -> reflectance: reflectance = _DN_SCALE * DN + _DN_OFFSET
@@ -15,6 +15,12 @@ _CS_PLUS_COLLECTION = "GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED"
 _S2_CLOUD_MODES = ("cs_plus", "scl", "both")
 _CS_BANDS = ("cs_cdf", "cs")
 _S2_NIR_BANDS = ("B8A", "B8")
+
+# HLS v2.0 collections (surface reflectance already scaled at Earth Engine ingestion)
+_HLS_L30_COLLECTION = "NASA/HLS/HLSL30/v002"
+_HLS_S30_COLLECTION = "NASA/HLS/HLSS30/v002"
+_HLS_L30_BANDS = ("B2", "B3", "B4", "B5", "B6", "B7")
+_HLS_S30_BANDS = ("B2", "B3", "B4", "B8A", "B11", "B12")
 
 
 def apply_cloud_mask(image: ee.Image, mask=None) -> ee.Image:
@@ -276,6 +282,27 @@ def check_sensor_options(
             warn_cs_scl=False,
         )
 
+    if sensor_norm == "hls":
+        if harmonize is not None:
+            raise ValueError("harmonize is only supported for sensor='landsat', not sensor='hls'.")
+        if cloud is not None:
+            raise ValueError("cloud is only supported for sensor='sentinel2', not sensor='hls'.")
+        if nir is not None:
+            raise ValueError("nir is only supported for sensor='sentinel2', not sensor='hls'.")
+        norm_mask = normalize_mask(mask)
+        return dict(
+            sensor="hls",
+            mask=norm_mask,
+            effective_cloud=None,
+            cs_band=cs_band,
+            cs_threshold=cs_threshold,
+            nir=None,
+            scale=30 if scale_val is None else scale_val,
+            harmonize=None,
+            fit=fit,
+            warn_cs_scl=False,
+        )
+
     # sentinel2
     if harmonize is not None:
         raise ValueError("harmonize is only supported for sensor='landsat', not sensor='sentinel2'.")
@@ -402,6 +429,62 @@ def deduplicate_by_date_orbit(col: ee.ImageCollection) -> ee.ImageCollection:
     return ee.ImageCollection.fromImages(keys.map(_mosaic_key)).sort("system:time_start")
 
 
+def _hls_fmask_clear(image: ee.Image, mask=None):
+    """Boolean clear-sky mask image from HLS v2.0 Fmask using Zeit's unified classes."""
+    from .._qa import HLS_BITS, normalize_mask
+
+    classes = normalize_mask(mask)
+    fmask = image.select("Fmask")
+    clear = fmask.neq(255)
+    bad = sum(HLS_BITS[c] for c in classes)
+    if bad:
+        clear = clear.And(fmask.bitwiseAnd(bad).eq(0))
+    return clear
+
+
+def apply_hls_mask(image: ee.Image, mask=None) -> ee.Image:
+    """Apply Zeit's unified Fmask cloud/shadow/cirrus/snow/water mask to an HLS v2.0 image."""
+    return image.updateMask(_hls_fmask_clear(image, mask))
+
+
+def get_hls_collection(
+    roi: ee.Geometry,
+    start_date: str,
+    end_date: str,
+    *,
+    mask=None,
+) -> ee.ImageCollection:
+    """Merged HLS v2.0 (`NASA/HLS/HLSL30/v002` + `NASA/HLS/HLSS30/v002`) collection masked with Fmask.
+
+    Both collections already store float surface reflectance (the 0.0001 scale is applied at
+    Earth Engine ingestion). Selected bands are renamed to ``blue, green, red, nir, swir1, swir2``
+    as float32, each image carries ``'hls_sensor'`` (``"L30"`` or ``"S30"``), and the merged
+    collection is sorted by ``'system:time_start'``.
+    """
+    check_sensor_options("hls", mask=mask)
+    out_bands = list(_ROLES)
+
+    def _prepare_l30(image: ee.Image) -> ee.Image:
+        return (
+            apply_hls_mask(image, mask)
+            .select(list(_HLS_L30_BANDS), out_bands)
+            .toFloat()
+            .set("hls_sensor", "L30")
+        )
+
+    def _prepare_s30(image: ee.Image) -> ee.Image:
+        return (
+            apply_hls_mask(image, mask)
+            .select(list(_HLS_S30_BANDS), out_bands)
+            .toFloat()
+            .set("hls_sensor", "S30")
+        )
+
+    l30 = ee.ImageCollection(_HLS_L30_COLLECTION).filterBounds(roi).filterDate(start_date, end_date).map(_prepare_l30)
+    s30 = ee.ImageCollection(_HLS_S30_COLLECTION).filterBounds(roi).filterDate(start_date, end_date).map(_prepare_s30)
+    return l30.merge(s30).sort("system:time_start")
+
+
 def get_sensor_collection(
     roi: ee.Geometry,
     start_date: str,
@@ -429,6 +512,8 @@ def get_sensor_collection(
     )
     if cfg["sensor"] == "landsat":
         return get_harmonized_collection(roi, start_date, end_date, mask=mask, harmonize=harmonize, fit=fit)
+    if cfg["sensor"] == "hls":
+        return get_hls_collection(roi, start_date, end_date, mask=mask)
     return get_sentinel2_collection(
         roi,
         start_date,

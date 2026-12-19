@@ -22,10 +22,13 @@ from .drive_sync import submit_drive_export, wait_and_download_task
 _GEE_BANDS = {
     "landsat": dict(blue="SR_B2", green="SR_B3", red="SR_B4", nir="SR_B5", swir1="SR_B6", swir2="SR_B7"),
     "sentinel2": dict(blue="blue", green="green", red="red", nir="nir", swir1="swir1", swir2="swir2"),
+    "hls": dict(blue="blue", green="green", red="red", nir="nir", swir1="swir1", swir2="swir2"),
 }
 _GEE_SCALE = {
     "landsat": (2.75e-05, -0.2),
     "sentinel2": (1e-4, 0.0),
+    # Earth Engine already ingests NASA/HLS/HLSL30/v002 and HLSS30/v002 as float reflectance.
+    "hls": (1.0, 0.0),
 }
 _SR_BANDS = list(_GEE_BANDS["landsat"].values())
 
@@ -38,14 +41,15 @@ def _compute_indices(img: "ee.Image", indices: list, sensor: str = "landsat") ->
     """Select SR bands and indices from a sensor image.
 
     Indices are computed on surface reflectance using the sensor's scale and offset
-    (Landsat C2 L2: x 2.75e-05, - 0.2; Sentinel-2 harmonized: x 1e-4, + 0.0).
+    (Landsat C2 L2: x 2.75e-05, - 0.2; Sentinel-2 harmonized: x 1e-4, + 0.0;
+    HLS v2.0: already float surface reflectance, scale 1.0, offset 0.0).
     Requested SR bands stay as they come. Image properties (system:time_start...) are kept.
     """
     sensor_norm = str(sensor).lower()
     band_map = _GEE_BANDS[sensor_norm]
     band_list = list(band_map.values())
     scale, offset = _GEE_SCALE[sensor_norm]
-    refl = img.select(band_list).multiply(scale).add(offset)
+    refl = img.select(band_list) if (scale, offset) == (1.0, 0.0) else img.select(band_list).multiply(scale).add(offset)
     band = lambda role: refl.select(band_map[role])
     out = img.select([])
     for b in indices:
@@ -54,7 +58,7 @@ def _compute_indices(img: "ee.Image", indices: list, sensor: str = "landsat") ->
             src_name = band_map.get(str(b).lower(), b)
             out = out.addBands(img.select([src_name]))
             continue
-        if name == "NDFI" and sensor_norm != "landsat":
+        if name == "NDFI" and sensor_norm == "sentinel2":
             raise ValueError(
                 "NDFI is not supported for sensor='sentinel2': Souza et al. (2005) endmembers are Landsat-specific."
             )
@@ -158,7 +162,7 @@ def compute_stm(col: "ee.ImageCollection", indices: Optional[list] = None,
     indices: Indices and SR bands, as in `download_gee_timeseries` (default: the six SR
         bands).
     metrics: as in `zeit.indices.parse_metrics`.
-    sensor: ``"landsat"`` (default) or ``"sentinel2"``.
+    sensor: ``"landsat"`` (default), ``"sentinel2"`` or ``"hls"``.
 
     Indices are computed on every image first, then each metric is taken over time with
     one combined reducer. Bands are named "<band>_<metric>" (e.g. "NDVI_p10"), ordered
@@ -450,22 +454,25 @@ def download_gee_timeseries(
             return
 
         import pandas as pd
-        from datetime import datetime
+        from datetime import datetime, timezone
 
         dates_list = []
         ordinal_dates = []
 
         for ms in dates_ms:
-            dt = datetime.utcfromtimestamp(ms / 1000.0)
+            dt = datetime.fromtimestamp(ms / 1000.0, timezone.utc)
             dates_list.append(dt.strftime('%Y-%m-%d'))
             ordinal_dates.append(dt.toordinal())
 
         # Save to CSV
         csv_path = os.path.join(out_dir, dates_filename)
-        df = pd.DataFrame({
+        csv_data = {
             'Date': dates_list,
             'Ordinal_Day': ordinal_dates
-        })
+        }
+        if sensor_name == "hls":
+            csv_data['Sensor'] = col.aggregate_array('hls_sensor').getInfo()
+        df = pd.DataFrame(csv_data)
         df.to_csv(csv_path, index=False)
         print(f"Saved dates to: {csv_path}")
 

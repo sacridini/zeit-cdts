@@ -230,12 +230,12 @@ def check_recipe(recipe: Any) -> None:
                 "oli_to_etm", "etm_to_oli") or recipe.get("fit", "rma") not in ("rma", "ols"):
             raise ValueError("bad harmonize or fit in a tile recipe")
         sensor = recipe.get("sensor", "landsat")
-        if sensor not in ("landsat", "sentinel2"):
+        if sensor not in ("landsat", "sentinel2", "hls"):
             raise ValueError("bad sensor in a tile recipe")
-        if sensor == "landsat" and (set(recipe) & {"cloud", "cs_band", "cs_threshold", "nir"}):
-            raise ValueError("bad Sentinel-2 options for landsat in a tile recipe")
+        if sensor != "sentinel2" and (set(recipe) & {"cloud", "cs_band", "cs_threshold", "nir"}):
+            raise ValueError(f"bad Sentinel-2 options for {sensor} in a tile recipe")
         if sensor != "landsat" and "harmonize" in recipe:
-            raise ValueError("bad harmonize option for sentinel2 in a tile recipe")
+            raise ValueError(f"bad harmonize option for {sensor} in a tile recipe")
         if "cloud" in recipe and recipe["cloud"] not in ("cs_plus", "scl", "both"):
             raise ValueError("bad cloud in a tile recipe")
         if "cs_band" in recipe and recipe["cs_band"] not in ("cs_cdf", "cs"):
