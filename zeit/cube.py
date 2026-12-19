@@ -31,7 +31,7 @@ try:  # stackstac internals, for the read-error warning only: without them the c
 except ImportError:  # pragma: no cover - another stackstac layout
     AutoParallelRioReader = None
 
-from . import _bandpass, _qa
+from . import _bandpass, _qa, _tsa
 from .indices import INDICES, canonical_index, index_array, parse_metrics, temporal_metrics, DEFAULT_METRICS
 
 # GDAL settings for many concurrent COG range reads: read the header in one request,
@@ -231,6 +231,73 @@ def _need_qa_for_buffer(buf_map: Mapping, qa_band: Optional[str], collection) ->
     if buf_map and qa_band is None:
         raise ValueError(f"buffer= needs a known QA band (Sentinel-2's SCL, Landsat's QA_PIXEL, HLS's Fmask): "
                          f"{collection!r} has none")
+
+
+def _check_noise(noise) -> Optional[Tuple[float, float]]:
+    """Validate ``noise=`` (FORCE's ``(above, below)`` thresholds) before any network call."""
+    if noise is None:
+        return None
+    if isinstance(noise, (str, bytes, Mapping)) or not isinstance(noise, Sequence) or len(noise) != 2:
+        raise ValueError(f"noise must be None or a 2-tuple (above, below) of finite non-negative numbers, got {noise!r}")
+    out = []
+    for label, val in zip(("above", "below"), noise):
+        if isinstance(val, (bool, np.bool_)) or not isinstance(val, (int, float, np.integer, np.floating)):
+            raise ValueError(f"noise {label} threshold must be a finite non-negative number, got {val!r}")
+        fval = float(val)
+        if not math.isfinite(fval) or fval < 0.0:
+            raise ValueError(f"noise {label} threshold must be a finite non-negative number, got {val!r}")
+        out.append(fval)
+    return (out[0], out[1])
+
+
+def _noise_attr(noise_pair: Tuple[float, float]) -> str:
+    """``attrs["noise"]`` label, e.g. ``"above=3,below=1"``."""
+    return f"above={noise_pair[0]:g},below={noise_pair[1]:g}"
+
+
+def _blue_band_for(collection, source: str = "") -> Optional[str]:
+    """Asset name of the collection's blue band (or role ``'blue'`` for multi-collection HLS lists)."""
+    if isinstance(collection, (list, tuple)):
+        if collection and all(_hls_kind(str(c)) for c in collection):
+            return "blue"
+        col = str(collection[0]).lower() if collection else ""
+    else:
+        col = str(collection).lower()
+    return _stac_band_map(col, source).get("blue")
+
+
+def _find_blue_band(bands: Optional[Sequence[str]], collection, source: str = "") -> Optional[str]:
+    """Return the blue band already present in ``bands``, else the collection's default blue asset (or None)."""
+    expected = _blue_band_for(collection, source)
+    if bands:
+        if expected is not None:
+            for b in bands:
+                if str(b) == expected or str(b).lower() == expected.lower():
+                    return str(b)
+        for b in bands:
+            if str(b).lower() in ("blue", "b02", "sr_b2", "sr_b02"):
+                return str(b)
+    return expected
+
+
+def _refl_blue_raw(raw_blue: np.ndarray, scale_blue: np.ndarray, offset_blue: np.ndarray) -> np.ndarray:
+    """Raw unmasked blue DN ``(time, y, x)`` as float64 reflectance (0 -> NaN, never restored)."""
+    s = np.asarray(scale_blue, dtype=np.float64)[:, None, None]
+    o = np.asarray(offset_blue, dtype=np.float64)[:, None, None]
+    return np.where(raw_blue != 0, raw_blue.astype(np.float64) * s + o, np.nan)
+
+
+def _apply_noise_dask(refl_blue, valid_mask, ce: np.ndarray, noise_pair: Tuple[float, float]):
+    """Lazy ``screen_noise`` on ``(time, y, x)`` reflectance (x 10000, FORCE arithmetic)."""
+    import dask.array as da
+
+    above, below = noise_pair
+    b = refl_blue.rechunk({0: -1})
+    v = valid_mask.rechunk(b.chunks)
+    return da.map_blocks(
+        _tsa._noise_block, b, v, ce, 10000.0, above, below, "force", 1,
+        dtype=bool, meta=np.empty((0, 0, 0), bool),
+    )
 
 
 def _clear_mask_dask(qa_dask, qa_band: str, mask, radii: Optional[Mapping] = None):
@@ -513,6 +580,7 @@ def build_time_series(
     buffer: Optional[Union[float, Mapping[str, float]]] = None,
     harmonize: Optional[str] = None,
     fit: str = "rma",
+    noise: Optional[Tuple[float, float]] = None,
 ) -> xr.DataArray:
     """
     Builds a lazy Dask-backed xarray DataCube from a STAC catalog.
@@ -585,6 +653,12 @@ def build_time_series(
         was done, and `bandpass_adjust` refuses such a cube.
     fit: ``"rma"`` (default, reduced major axis, as LT-GEE 0.1) or ``"ols"``: the fit of the lines of
         ``harmonize`` in Roy et al. (2016).
+    noise: Optional ``(above, below)`` thresholds for FORCE's noise filter (`zeit.screen_noise`), e.g. ``(3, 1)``.
+        Runs after QA masking (and ``buffer=``) on raw unmasked blue reflectance × 10000 with ``arithmetic="force"``,
+        so coherent observations masked by QA can be restored while unmasked outliers are dropped. Nodata (0 in
+        uint16 / NaN in float) is never restored. If no blue band is in ``bands``, the collection's blue asset is
+        read over the network and dropped after screening. Note: ``(3, 1)`` are FORCE's starting-point thresholds,
+        not separately validated for Sen2Cor or LaSRC. ``attrs["noise"]`` records the thresholds.
 
     Read errors that `ERRORS_AS_NODATA` tolerates (a missing file, a corrupted block) still become
     nodata, but each file that had one raises a `ReadErrorWarning` naming it (see `READ_ERRORS`).
@@ -593,6 +667,7 @@ def build_time_series(
         raise ValueError(f"Unknown align {align!r}. Use 'native' or 'resolution'.")
     mask = _check_mask_harmonize(collection, mask, harmonize, fit, apply_cloud_mask)
     buf_map = _check_buffer(buffer, mask, apply_cloud_mask)
+    noise_pair = _check_noise(noise)
     asked = apply_cloud_mask is True or (mask != DEFAULT_MASK and mask != ()) or bool(buf_map)
     if apply_cloud_mask is None:
         # On by default where the collection has a QA band; elsewhere nothing is masked, and it warns only if asked.
@@ -601,11 +676,38 @@ def build_time_series(
     if buf_map:
         first = collection if isinstance(collection, str) else collection[0]
         _need_qa_for_buffer(buf_map, _qa_band_for(first.lower(), source), first)
+    noise_blue = None
+    if noise_pair is not None:
+        noise_blue = _find_blue_band(bands, collection, source)
+        if noise_blue is None:
+            raise ValueError(
+                f"noise= needs a blue band (e.g. 'blue', 'B02', 'SR_B2'): {collection!r} has none"
+            )
     hls = [_hls_kind(c) for c in ([collection] if isinstance(collection, str) else collection)]
     if all(hls) and len(hls) > 1:
         if bands is None or any(b not in HLS_ROLES["l30"] for b in bands if b != "Fmask"):
             raise ValueError("HLS L30 and S30 together need bands= as roles (coastal, blue, green, red, nir, swir1, "
                              "swir2): the same asset name is another band in each (B05, B11...)")
+        if noise_pair is not None:
+            added_blue = "blue" not in bands
+            added_qa = bool(apply_cloud_mask) and "Fmask" not in bands
+            part_bands = list(bands) + (["blue"] if added_blue else []) + (["Fmask"] if added_qa else [])
+            parts = [build_time_series(source=source, collection=c, bbox=bbox, vector_path=vector_path, tiles=tiles,
+                                       start_date=start_date, end_date=end_date, cloud_cover_max=cloud_cover_max,
+                                       bands=list(part_bands), apply_cloud_mask=False, resolution=resolution,
+                                       epsg=epsg, validate_items=validate_items, access_token=access_token,
+                                       chunksize=chunksize, dtype=dtype, platforms=platforms, slc_off=slc_off,
+                                       align=align, mask=None, buffer=None, noise=None) for c in collection]
+            joined = join_in_time(parts)
+            integer_output = np.issubdtype(np.dtype(dtype), np.integer)
+            joined = _apply_qa_and_noise(
+                joined, "Fmask" if apply_cloud_mask else None, mask, buf_map, resolution,
+                bool(apply_cloud_mask), noise_pair, "blue", integer_output, dtype,
+            )
+            drop = [b for b, flag in (("blue", added_blue), ("Fmask", added_qa)) if flag and b in joined.band.values]
+            if drop:
+                joined = joined.drop_sel(band=drop)
+            return joined
         parts = [build_time_series(source=source, collection=c, bbox=bbox, vector_path=vector_path, tiles=tiles,
                                    start_date=start_date, end_date=end_date, cloud_cover_max=cloud_cover_max,
                                    bands=list(bands), apply_cloud_mask=apply_cloud_mask, resolution=resolution,
@@ -618,6 +720,8 @@ def build_time_series(
         roles = HLS_ROLES[hls[0]]
         renames = {roles[b]: b for b in bands if b in roles}
         bands = [roles.get(b, b) for b in bands]
+        if noise_blue is not None:
+            noise_blue = roles.get(noise_blue, noise_blue)
     integer_output = np.issubdtype(np.dtype(dtype), np.integer)
     if integer_output and harmonize is not None:
         raise ValueError("harmonize needs a float dtype (it works on reflectance): use dtype='float32'.")
@@ -734,6 +838,10 @@ def build_time_series(
         if qa_band is None:
             warnings.warn(f"apply_cloud_mask: no known QA band for {col_name!r} (Sentinel-2's SCL, Landsat's "
                           "QA_PIXEL and HLS's Fmask are); the cube is not masked", stacklevel=2)
+    added_blue = False
+    if noise_pair is not None and noise_blue and bands and noise_blue not in bands:
+        bands = list(bands) + [noise_blue]
+        added_blue = True
             
     # 3.6 Pre-flight Validation
     if validate_items and bands:
@@ -802,10 +910,29 @@ def build_time_series(
             cube = _rescale(cube, slope.astype(np.float32), intercept.astype(np.float32))
             cube.attrs["harmonized"] = _harmonized_attr(harmonize, fit)
 
-    # 5. Apply Cloud Mask semantics natively
+    # 5. Apply Cloud Mask semantics (and optional FORCE noise filter) natively
+    cube = _apply_qa_and_noise(
+        cube, qa_band, mask, buf_map, resolution, bool(apply_cloud_mask),
+        noise_pair, noise_blue, integer_output, dtype,
+    )
+    if added_blue and noise_blue in cube.band.values:
+        cube = cube.drop_sel(band=noise_blue)
+
+    if renames:
+        cube = cube.assign_coords(band=[renames.get(str(b), str(b)) for b in cube.band.values])
+    return cube
+
+
+def _apply_qa_and_noise(cube: xr.DataArray, qa_band: Optional[str], mask, buf_map: Mapping,
+                        resolution: Optional[float], apply_cloud_mask: bool,
+                        noise_pair: Optional[Tuple[float, float]], blue_band: Optional[str],
+                        integer_output: bool, dtype: str) -> xr.DataArray:
+    """Apply QA mask (with optional ``buffer=``) and optional FORCE noise filter on raw unmasked blue."""
+    import dask.array as da
+
+    valid_mask = None
     if apply_cloud_mask and qa_band and qa_band in cube.band.values:
         qa = cube.sel(band=qa_band)
-
         # Nodata QA pixels are NaN in a float cube: map them to 0 (not clear) before the
         # integer cast, which is undefined for NaN.
         qa_int = qa.fillna(0).astype("uint16")
@@ -818,16 +945,44 @@ def build_time_series(
             valid_mask = xr.apply_ufunc(_clear_mask, qa_int,
                                         kwargs={"qa_band": qa_band, "mask": mask},
                                         dask="parallelized", output_dtypes=[bool])
+
+    if noise_pair is not None:
+        if blue_band is None or blue_band not in cube.band.values:
+            raise ValueError(f"noise= needs blue band {blue_band!r}, not found in cube bands {list(cube.band.values)}")
+        b_da = cube.sel(band=blue_band)
+        if integer_output:
+            s_b, o_b = _cube_scale_offset(cube, [blue_band])
+            b_raw = b_da.data.rechunk({0: -1}) if hasattr(b_da.data, "dask") else da.from_array(np.asarray(b_da.data), chunks=(-1, "auto", "auto"))
+            refl_blue = da.map_blocks(
+                _refl_blue_raw, b_raw, s_b[:, 0], o_b[:, 0],
+                dtype=np.float64, meta=np.empty((0, 0, 0), np.float64),
+            )
+        else:
+            refl_blue = b_da.data if hasattr(b_da.data, "dask") else da.from_array(np.asarray(b_da.data), chunks=(-1, "auto", "auto"))
+        if valid_mask is None:
+            v_data = da.ones(refl_blue.shape, dtype=bool, chunks=refl_blue.chunks)
+        else:
+            v_data = valid_mask.data if hasattr(valid_mask.data, "dask") else da.from_array(np.asarray(valid_mask.data), chunks=refl_blue.chunks)
+        ce = _tsa._force_calendar(pd.DatetimeIndex(cube.time.values))
+        keep_data = _apply_noise_dask(refl_blue, v_data, ce, noise_pair)
+        keep = xr.DataArray(keep_data, dims=b_da.dims, coords=b_da.coords)
+        cube = cube.where(keep, np.dtype(dtype).type(0)) if integer_output else cube.where(keep)
+        if valid_mask is not None:
+            cube.attrs["mask"] = _mask_attr(mask)
+            if buf_map:
+                cube.attrs["buffer"] = _qa.buffer_label(buf_map)
+        cube.attrs["noise"] = _noise_attr(noise_pair)
+        if valid_mask is not None:
+            print(f"Applied semantic cloud mask using QA band '{qa_band}' and FORCE noise filter ({_noise_attr(noise_pair)})")
+        else:
+            print(f"Applied FORCE noise filter ({_noise_attr(noise_pair)})")
+    elif valid_mask is not None:
         # Float cubes hold NaN where masked, integer ones 0 (their nodata).
         cube = cube.where(valid_mask, np.dtype(dtype).type(0)) if integer_output else cube.where(valid_mask)
         cube.attrs["mask"] = _mask_attr(mask)
         if buf_map:
             cube.attrs["buffer"] = _qa.buffer_label(buf_map)
-
         print(f"Applied semantic cloud mask using QA band '{qa_band}'")
-
-    if renames:
-        cube = cube.assign_coords(band=[renames.get(str(b), str(b)) for b in cube.band.values])
     return cube
 
 
@@ -894,7 +1049,21 @@ def _clear_count(raw, band_idx, clear) -> np.ndarray:
     return (ok & clear).sum(axis=0)
 
 
-def _composite_block(raw, band_idx, qa_idx, qa_band, scale, offset, method, count=False, mask=None, clear=None):
+def _make_noise_ctx(cube, blue_band, noise_pair, harmonize, fit):
+    """Per-cube parameters for FORCE noise screening inside a block reducer, or None."""
+    if noise_pair is None or blue_band is None:
+        return None
+    names = list(cube.band.values)
+    blue_idx = names.index(blue_band)
+    b_scale, b_offset = _harmonized_scale_offset(
+        cube, [blue_band], *_cube_scale_offset(cube, [blue_band]), harmonize, fit
+    )
+    ce = _tsa._force_calendar(pd.DatetimeIndex(cube.time.values))
+    return (blue_idx, b_scale[:, 0], b_offset[:, 0], ce, noise_pair[0], noise_pair[1])
+
+
+def _composite_block(raw, band_idx, qa_idx, qa_band, scale, offset, method, count=False, mask=None, clear=None,
+                     noise_ctx=None):
     """Reduce one spatial chunk of raw digital numbers to a composite.
 
     raw: ``(time, band, y, x)`` integer array, 0 = nodata.
@@ -902,6 +1071,7 @@ def _composite_block(raw, band_idx, qa_idx, qa_band, scale, offset, method, coun
         scenes when a provider changes processing baseline; a harmonization is folded into them).
     mask: the classes the QA band masks (`_clear_mask`); None the default mask.
     clear: optional precomputed ``(time, 1, y, x)`` boolean mask (e.g. from buffered halo).
+    noise_ctx: optional ``(blue_idx, b_scale, b_offset, ce, above, below)`` for FORCE noise screening.
     Returns ``(len(band_idx), y, x)`` float32 reflectance; with ``count``, one more layer: the
     pixel's clear observations (`_clear_count`).
     """
@@ -909,6 +1079,12 @@ def _composite_block(raw, band_idx, qa_idx, qa_band, scale, offset, method, coun
         clear = _clear_mask(raw[:, qa_idx], qa_band, mask) if qa_idx is not None else True
     else:
         clear = clear[:, 0]
+    if noise_ctx is not None:
+        if np.ndim(clear) == 0:
+            clear = np.full((raw.shape[0],) + raw.shape[2:], bool(clear), dtype=bool)
+        blue_idx, b_scale, b_offset, ce, above, below = noise_ctx
+        refl_blue = _refl_blue_raw(raw[:, blue_idx], b_scale, b_offset)
+        clear = _tsa._noise_block(refl_blue, clear, ce, 10000.0, above, below, "force", 1)
     out = _composite_values(raw, band_idx, clear, scale, offset, method)
     if count:
         n = _clear_count(raw, band_idx, clear).astype(np.float32)
@@ -994,7 +1170,8 @@ def _cube_scale_offset(cube: xr.DataArray, bands: List[str]) -> Tuple[np.ndarray
     return pick("scale"), pick("offset")
 
 
-def _composite_cube(cube, bands, qa_band, method, count=False, mask=None, harmonize=None, fit="rma", buffer_map=None):
+def _composite_cube(cube, bands, qa_band, method, count=False, mask=None, harmonize=None, fit="rma",
+                    buffer_map=None, noise_pair=None, blue_band=None):
     """Lazy composite of a raw integer cube: one dask task per spatial chunk (with ``count``, one more layer:
     the clear observations of each pixel, from the same read)."""
     import dask.array as da
@@ -1003,18 +1180,20 @@ def _composite_cube(cube, bands, qa_band, method, count=False, mask=None, harmon
     band_idx = [names.index(b) for b in bands]
     qa_idx = names.index(qa_band) if qa_band else None
     scale, offset = _harmonized_scale_offset(cube, bands, *_cube_scale_offset(cube, bands), harmonize, fit)
+    noise_ctx = _make_noise_ctx(cube, blue_band, noise_pair, harmonize, fit)
     radii = _qa.buffer_radii_px(buffer_map, _pixel_metres(cube)) if (buffer_map and qa_idx is not None) else {}
     # All scenes and bands of a spatial chunk in one block, so every byte is read once.
     raw = cube.data.rechunk({0: -1, 1: -1})
     if radii:
         clear_da = _clear_mask_dask(raw[:, qa_idx], qa_band, mask, radii)[:, None, :, :]
         return da.map_blocks(
-            lambda b, c: _composite_block(b, band_idx, qa_idx, qa_band, scale, offset, method, count, mask, c),
+            lambda b, c: _composite_block(b, band_idx, qa_idx, qa_band, scale, offset, method, count, mask, c,
+                                          noise_ctx=noise_ctx),
             raw, clear_da,
             drop_axis=0, dtype=np.float32, chunks=((len(bands) + int(count),),) + raw.chunks[2:],
         )
     return da.map_blocks(
-        _composite_block, raw, band_idx, qa_idx, qa_band, scale, offset, method, count, mask,
+        _composite_block, raw, band_idx, qa_idx, qa_band, scale, offset, method, count, mask, None, noise_ctx,
         drop_axis=0, dtype=np.float32, chunks=((len(bands) + int(count),),) + raw.chunks[2:],
     )
 
@@ -1087,7 +1266,7 @@ def _scene_dates(cube: xr.DataArray) -> Tuple[np.ndarray, np.ndarray, np.ndarray
 
 
 def _bap_block(raw, band_idx, qa_idx, qa_band, scale, offset, doy, sensor, cover, opts, info, pads, count=False,
-               mask=None, states=None):
+               mask=None, states=None, noise_ctx=None):
     """The best available pixel composite of one spatial chunk of raw digital numbers (with `pads` = (top, bottom,
     left, right) rows and columns of its neighbours around it, the margin of the cloud distance).
 
@@ -1108,7 +1287,15 @@ def _bap_block(raw, band_idx, qa_idx, qa_band, scale, offset, doy, sensor, cover
         states = np.full((t,) + raw.shape[2:], BAP_CLEAR, dtype="uint8")
     # a band without a value: no observation
     empty = (raw[:, band_idx] == 0).any(axis=1)
-    states[empty & (states == BAP_CLEAR)] = BAP_NO_DATA
+    if noise_ctx is not None:
+        old_clear = (states == BAP_CLEAR) & ~empty
+        blue_idx, b_scale, b_offset, ce, above, below = noise_ctx
+        refl_blue = _refl_blue_raw(raw[:, blue_idx], b_scale, b_offset)
+        new_clear = _tsa._noise_block(refl_blue, old_clear, ce, 10000.0, above, below, "force", 1) & ~empty
+        states[old_clear & ~new_clear] = BAP_NO_DATA
+        states[~old_clear & new_clear] = BAP_CLEAR
+    else:
+        states[empty & (states == BAP_CLEAR)] = BAP_NO_DATA
     date, score, clear = bap.best_dates(np.ascontiguousarray(states), doy, sensor, cover, **opts, n_jobs=1)
     top, bottom, left, right = pads
     ys = slice(top, raw.shape[2] - bottom)
@@ -1175,7 +1362,8 @@ def _pixel_metres(cube: xr.DataArray, resolution: Optional[float] = None) -> flo
     return dx
 
 
-def _bap_cube(cube, bands, qa_band, opts, info, count=False, mask=None, harmonize=None, fit="rma", buffer_map=None):
+def _bap_cube(cube, bands, qa_band, opts, info, count=False, mask=None, harmonize=None, fit="rma", buffer_map=None,
+              noise_pair=None, blue_band=None):
     """Lazy best available pixel composite of a raw integer cube: one dask task per spatial chunk, each with the
     margin of the cloud distance read from its neighbours. `opts`' cloud distances in metres."""
     import dask.array as da
@@ -1186,6 +1374,7 @@ def _bap_cube(cube, bands, qa_band, opts, info, count=False, mask=None, harmoniz
     band_idx = [names.index(b) for b in bands]
     qa_idx = names.index(qa_band) if qa_band else None
     scale, offset = _harmonized_scale_offset(cube, bands, *_cube_scale_offset(cube, bands), harmonize, fit)
+    noise_ctx = _make_noise_ctx(cube, blue_band, noise_pair, harmonize, fit)
     doy, sensor, cover = _scene_dates(cube)
     radii = _qa.buffer_radii_px(buffer_map, px) if (buffer_map and qa_idx is not None) else {}
     margin = int(np.ceil(opts["cloud_max"])) if opts["w_cloud"] > 0 and qa_idx is not None else 0
@@ -1207,7 +1396,7 @@ def _bap_cube(cube, bands, qa_band, opts, info, count=False, mask=None, harmoniz
             _, _, iy, ix = block_info[0]["chunk-location"]
             pads = (my if iy > 0 else 0, my if iy < ny - 1 else 0, mx if ix > 0 else 0, mx if ix < nx - 1 else 0)
             return _bap_block(b, band_idx, qa_idx, qa_band, scale, offset, doy, sensor, cover, opts, info, pads, count,
-                              mask, states=s)
+                              mask, states=s, noise_ctx=noise_ctx)
 
         return da.map_blocks(block_buf, padded, states_padded, drop_axis=0, dtype=np.float32,
                              chunks=((n_out,),) + out_chunks[2:])
@@ -1215,7 +1404,8 @@ def _bap_cube(cube, bands, qa_band, opts, info, count=False, mask=None, harmoniz
     def block(b, block_info=None):
         _, _, iy, ix = block_info[0]["chunk-location"]
         pads = (my if iy > 0 else 0, my if iy < ny - 1 else 0, mx if ix > 0 else 0, mx if ix < nx - 1 else 0)
-        return _bap_block(b, band_idx, qa_idx, qa_band, scale, offset, doy, sensor, cover, opts, info, pads, count, mask)
+        return _bap_block(b, band_idx, qa_idx, qa_band, scale, offset, doy, sensor, cover, opts, info, pads, count,
+                          mask, noise_ctx=noise_ctx)
 
     return da.map_blocks(block, padded, drop_axis=0, dtype=np.float32,
                          chunks=((n_out,),) + out_chunks[2:])
@@ -1231,7 +1421,8 @@ def _season_middle(season: Tuple[str, str]) -> float:
     return m - 365 if m > 365 else m
 
 
-def _stm_block(raw, layers, band_pos, qa_idx, qa_band, scale, offset, metrics, mask=None, clear=None):
+def _stm_block(raw, layers, band_pos, qa_idx, qa_band, scale, offset, metrics, mask=None, clear=None,
+               noise_ctx=None):
     """Spectral temporal metrics of one spatial chunk of raw digital numbers.
 
     raw: ``(time, band, y, x)`` integer array, 0 = nodata.
@@ -1239,12 +1430,19 @@ def _stm_block(raw, layers, band_pos, qa_idx, qa_band, scale, offset, metrics, m
         (``source`` a dict), or a plain band (``source`` its asset name).
     band_pos: asset name -> ``(position in raw, column in scale/offset)``.
     clear: optional precomputed ``(time, 1, y, x)`` boolean mask (e.g. from buffered halo).
+    noise_ctx: optional ``(blue_idx, b_scale, b_offset, ce, above, below)`` for FORCE noise screening.
     Returns ``(len(layers) * len(metrics), y, x)`` float32, layer-major.
     """
     if clear is None:
         clear = _clear_mask(raw[:, qa_idx], qa_band, mask) if qa_idx is not None else True
     else:
         clear = clear[:, 0]
+    if noise_ctx is not None:
+        if np.ndim(clear) == 0:
+            clear = np.full((raw.shape[0],) + raw.shape[2:], bool(clear), dtype=bool)
+        blue_idx, b_scale, b_offset, ce, above, below = noise_ctx
+        refl_blue = _refl_blue_raw(raw[:, blue_idx], b_scale, b_offset)
+        clear = _tsa._noise_block(refl_blue, clear, ce, 10000.0, above, below, "force", 1)
     cache = {}
 
     def band(asset):
@@ -1263,7 +1461,8 @@ def _stm_block(raw, layers, band_pos, qa_idx, qa_band, scale, offset, metrics, m
     return np.concatenate(out)
 
 
-def _stm_cube(cube, layers, assets, qa_band, metrics, mask=None, harmonize=None, fit="rma", buffer_map=None):
+def _stm_cube(cube, layers, assets, qa_band, metrics, mask=None, harmonize=None, fit="rma", buffer_map=None,
+              noise_pair=None, blue_band=None):
     """Lazy spectral temporal metrics of a raw integer cube: one dask task per chunk."""
     import dask.array as da
 
@@ -1271,6 +1470,7 @@ def _stm_cube(cube, layers, assets, qa_band, metrics, mask=None, harmonize=None,
     band_pos = {a: (names.index(a), k) for k, a in enumerate(assets)}
     qa_idx = names.index(qa_band) if qa_band else None
     scale, offset = _harmonized_scale_offset(cube, assets, *_cube_scale_offset(cube, assets), harmonize, fit)
+    noise_ctx = _make_noise_ctx(cube, blue_band, noise_pair, harmonize, fit)
     radii = _qa.buffer_radii_px(buffer_map, _pixel_metres(cube)) if (buffer_map and qa_idx is not None) else {}
     # All scenes and bands of a spatial chunk in one block, so every byte is read once.
     raw = cube.data.rechunk({0: -1, 1: -1})
@@ -1278,12 +1478,13 @@ def _stm_cube(cube, layers, assets, qa_band, metrics, mask=None, harmonize=None,
     if radii:
         clear_da = _clear_mask_dask(raw[:, qa_idx], qa_band, mask, radii)[:, None, :, :]
         return da.map_blocks(
-            lambda b, c: _stm_block(b, layers, band_pos, qa_idx, qa_band, scale, offset, metrics, mask, c),
+            lambda b, c: _stm_block(b, layers, band_pos, qa_idx, qa_band, scale, offset, metrics, mask, c,
+                                    noise_ctx=noise_ctx),
             raw, clear_da,
             drop_axis=0, dtype=np.float32, chunks=((n_out,),) + raw.chunks[2:],
         )
     return da.map_blocks(
-        _stm_block, raw, layers, band_pos, qa_idx, qa_band, scale, offset, metrics, mask,
+        _stm_block, raw, layers, band_pos, qa_idx, qa_band, scale, offset, metrics, mask, None, noise_ctx,
         drop_axis=0, dtype=np.float32, chunks=((n_out,),) + raw.chunks[2:],
     )
 
@@ -1295,8 +1496,8 @@ def _need_qa_for_mask(asked, qa_band, collection) -> None:
                          f"{collection!r} has none")
 
 
-def _extra_attrs(qa_band, mask, harmonize, fit, buffer_map=None) -> dict:
-    """The ``mask``, ``buffer`` and ``harmonized`` attributes of an annual builder's output."""
+def _extra_attrs(qa_band, mask, harmonize, fit, buffer_map=None, noise_pair=None) -> dict:
+    """The ``mask``, ``buffer``, ``harmonized`` and ``noise`` attributes of an annual builder's output."""
     out = {}
     if qa_band is not None:
         out["mask"] = _mask_attr(mask)
@@ -1304,6 +1505,8 @@ def _extra_attrs(qa_band, mask, harmonize, fit, buffer_map=None) -> dict:
             out["buffer"] = _qa.buffer_label(buffer_map)
     if harmonize is not None:
         out["harmonized"] = _harmonized_attr(harmonize, fit)
+    if noise_pair is not None:
+        out["noise"] = _noise_attr(noise_pair)
     return out
 
 
@@ -1413,6 +1616,7 @@ def build_annual_composites(
     buffer: Optional[Union[float, Mapping[str, float]]] = None,
     harmonize: Optional[str] = None,
     fit: str = "rma",
+    noise: Optional[Tuple[float, float]] = None,
 ) -> xr.DataArray:
     """
     Builds one cloud-masked composite per year from a STAC catalog: the annual stack
@@ -1469,6 +1673,12 @@ def build_annual_composites(
         (default, as LT-GEE 0.1 did for Collection 1) or ``"ols"``. The default None is what the
         current LT-GEE (0.2.0, Collection 2) does: no harmonization. Only for the Landsat Collection 2.
         ``attrs["harmonized"]`` says what was done.
+    noise: Optional ``(above, below)`` thresholds for FORCE's noise filter (`zeit.screen_noise`), e.g. ``(3, 1)``,
+        as in `build_time_series`. Runs after QA masking (and ``buffer=``) on raw unmasked blue reflectance × 10000;
+        coherent masked observations can be restored while unmasked outliers are dropped, and ``n_clear`` reflects
+        the post-noise mask. If no blue band is in ``bands``, the collection's blue asset is read over the network
+        and excluded from the output. Note: ``(3, 1)`` are FORCE's starting-point thresholds, not separately
+        validated for Sen2Cor or LaSRC. ``attrs["noise"]`` records the thresholds.
     target_doy, doy_sigma, cloud_distance, weights, bap_info: the best available pixel's
         score (method="bap"), a weighted sum, after Griffiths et al. (2013) and White et
         al. (2014), of what makes an observation good:
@@ -1505,10 +1715,20 @@ def build_annual_composites(
     asked = bool(apply_cloud_mask) and mask is not None and _normalize_mask(mask) != ()
     mask = _check_mask_harmonize(collection, mask, harmonize, fit, apply_cloud_mask)
     buf_map = _check_buffer(buffer, mask, apply_cloud_mask)
+    noise_pair = _check_noise(noise)
     qa_band = _qa_band_for(collection.lower(), source) if apply_cloud_mask else None
     _need_qa_for_mask(asked, qa_band, collection)
     _need_qa_for_buffer(buf_map, qa_band, collection)
+    blue_band = None
+    if noise_pair is not None:
+        blue_band = _find_blue_band(bands, collection, source)
+        if blue_band is None:
+            raise ValueError(
+                f"noise= needs a blue band (e.g. 'blue', 'B02', 'SR_B2'): {collection!r} has none"
+            )
     load = list(bands) + ([qa_band] if qa_band and qa_band not in bands else [])
+    if blue_band and blue_band not in load:
+        load.append(blue_band)
     out_bands = list(bands)
     if method == "bap":
         opts = _bap_opts(_season_middle(season) if target_doy is None else target_doy, doy_sigma,
@@ -1516,10 +1736,10 @@ def build_annual_composites(
         if bap_info:
             out_bands += list(BAP_INFO_BANDS)
         reduce = lambda cube: _bap_cube(cube, bands, qa_band, opts, bap_info, clear_count, mask, harmonize, fit,
-                                        buffer_map=buf_map)
+                                        buffer_map=buf_map, noise_pair=noise_pair, blue_band=blue_band)
     else:
         reduce = lambda cube: _composite_cube(cube, bands, qa_band, method, clear_count, mask, harmonize, fit,
-                                              buffer_map=buf_map)
+                                              buffer_map=buf_map, noise_pair=noise_pair, blue_band=blue_band)
     return _annual_stack(
         reduce,
         out_bands, f"{method}_composite",
@@ -1528,7 +1748,8 @@ def build_annual_composites(
         cloud_cover_max=cloud_cover_max, resolution=resolution, epsg=epsg,
         access_token=access_token, chunksize=chunksize,
         platforms=platforms, slc_off=(method == "bap") if slc_off is None else slc_off, align=align,
-        counted=clear_count, extra_attrs=_extra_attrs(qa_band, mask, harmonize, fit, buffer_map=buf_map),
+        counted=clear_count, extra_attrs=_extra_attrs(qa_band, mask, harmonize, fit, buffer_map=buf_map,
+                                                        noise_pair=noise_pair),
     )
 
 
@@ -1556,6 +1777,7 @@ def build_spectral_temporal_metrics(
     buffer: Optional[Union[float, Mapping[str, float]]] = None,
     harmonize: Optional[str] = None,
     fit: str = "rma",
+    noise: Optional[Tuple[float, float]] = None,
 ) -> xr.DataArray:
     """
     Builds per-year spectral temporal metrics (STMs) from a STAC catalog: statistics such
@@ -1593,6 +1815,11 @@ def build_spectral_temporal_metrics(
         (default, as LT-GEE 0.1 did for Collection 1) or ``"ols"``. The default None is what the
         current LT-GEE (0.2.0, Collection 2) does: no harmonization. Only for the Landsat Collection 2.
         ``attrs["harmonized"]`` says what was done.
+    noise: Optional ``(above, below)`` thresholds for FORCE's noise filter (`zeit.screen_noise`), e.g. ``(3, 1)``,
+        as in `build_time_series`. Runs after QA masking (and ``buffer=``) on raw unmasked blue reflectance × 10000
+        before computing indices and metrics. If no blue band is needed by ``indices``, the collection's blue asset
+        is read over the network and excluded from the output. Note: ``(3, 1)`` are FORCE's starting-point
+        thresholds, not separately validated for Sen2Cor or LaSRC. ``attrs["noise"]`` records the thresholds.
     chunksize: Spatial chunk size in pixels. Memory per chunk in flight is about
         scenes x chunksize^2 x (2 bytes per band loaded + 4 per band or index used).
     platforms, slc_off, align: as in `build_time_series` (Landsat 7 scenes after 2003-05-31 are
@@ -1631,18 +1858,29 @@ def build_spectral_temporal_metrics(
     asked = bool(apply_cloud_mask) and mask is not None and _normalize_mask(mask) != ()
     mask = _check_mask_harmonize(collection, mask, harmonize, fit, apply_cloud_mask)
     buf_map = _check_buffer(buffer, mask, apply_cloud_mask)
+    noise_pair = _check_noise(noise)
     qa_band = _qa_band_for(col, source) if apply_cloud_mask else None
     _need_qa_for_mask(asked, qa_band, collection)
     _need_qa_for_buffer(buf_map, qa_band, collection)
+    blue_band = None
+    if noise_pair is not None:
+        blue_band = _find_blue_band(assets, collection, source) or roles.get("blue")
+        if blue_band is None:
+            raise ValueError(
+                f"noise= needs a blue band (e.g. 'blue', 'B02', 'SR_B2'): {collection!r} has none"
+            )
     load = assets + ([qa_band] if qa_band and qa_band not in assets else [])
+    if blue_band and blue_band not in load:
+        load.append(blue_band)
     out_bands = [f"{name}_{m}" for name, _ in layers for m in metrics]
     return _annual_stack(
-        lambda cube: _stm_cube(cube, layers, assets, qa_band, metrics, mask, harmonize, fit, buffer_map=buf_map),
+        lambda cube: _stm_cube(cube, layers, assets, qa_band, metrics, mask, harmonize, fit,
+                               buffer_map=buf_map, noise_pair=noise_pair, blue_band=blue_band),
         out_bands, "spectral_temporal_metrics",
         source=source, collection=collection, bbox=bbox, vector_path=vector_path,
         start_year=start_year, end_year=end_year, season=season, load=load,
         cloud_cover_max=cloud_cover_max, resolution=resolution, epsg=epsg,
         access_token=access_token, chunksize=chunksize,
         platforms=platforms, slc_off=slc_off, align=align,
-        extra_attrs=_extra_attrs(qa_band, mask, harmonize, fit, buffer_map=buf_map),
+        extra_attrs=_extra_attrs(qa_band, mask, harmonize, fit, buffer_map=buf_map, noise_pair=noise_pair),
     )

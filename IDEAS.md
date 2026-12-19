@@ -4160,7 +4160,11 @@ nuvem e da sombra (28c) e o filtro de ruído do FORCE nas séries do STAC (28d).
   - o mesmo raio do FORCE contra a máscara de um `force-l2ps` na mesma cena, se a 29i já tiver o
     ambiente de referência.
 
-**28d, o filtro de ruído do FORCE nas séries do STAC:**
+**28d, o filtro de ruído do FORCE nas séries do STAC:** — **Feito** (sem release)
+- **Implementado:** `noise=(above, below)` em `build_time_series` (incluindo listas HLS `["hls2-l30", "hls2-s30"]` juntadas antes do filtro), `build_annual_composites` (`median`, `medoid`, `bap`, refletido em `n_clear`) e `build_spectral_temporal_metrics`, mais `stac_tiles` (`STAC_OPTIONS`).
+- Ordem de operações: máscara de QA (com `buffer=`) → `zeit._tsa._noise_block` na refletância azul crua × 10000 (`arithmetic="force"`, nodata `0`/`NaN` mapeado para `-9999` e nunca restaurado) → aplicação da máscara final `keep` → índices/composto/STM.
+- A banda azul é carregada automaticamente quando não solicitada e removida da saída após o filtro; coleções sem banda azul (ou `noise=` inválido) falham antes de qualquer chamada de rede. `attrs["noise"]` grava `"above=...,below=..."` apenas quando `noise` é fornecido.
+- Testes em `tests/test_cube_noise.py` (validação pré-rede, paridade exata com `zeit.screen_noise`, restauração, remoção de pico, nodata nunca restaurado, auto-load/drop do azul, combinação `buffer=` + `noise=`, `noise=None` inalterado e round-trip de `stac_tiles`).
 - **A ideia.** A 29a porta o `screen_noise` do FORCE como uma função genérica: uma série com uma
   máscara de válidos entra, uma máscara nova sai. Nada nela é do ARD do FORCE, então serve
   também às séries do Planetary Computer, do Earth Search e do HLS. É a limpeza de nuvem residual

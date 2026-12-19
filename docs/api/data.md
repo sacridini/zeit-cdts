@@ -15,7 +15,7 @@ zeit.cube.build_time_series(
     apply_cloud_mask=None, resolution=None, epsg=4326,
     validate_items=False, access_token=None, chunksize=2048,
     dtype="float32", platforms=None, slc_off=False, align="native",
-    mask=None, buffer=None, harmonize=None, fit="rma",
+    mask=None, buffer=None, harmonize=None, fit="rma", noise=None,
 )
 ```
 
@@ -46,6 +46,7 @@ Builds a lazy, Dask-backed `xarray.DataArray` from a STAC catalog. It searches t
 | `buffer` | `float` or `dict` | `None` | Optional buffer distance in metres around the masked classes: a single non-negative number applied to every class in `mask`, or a dict mapping class names to metres (each buffered class must be in `mask`). Distances convert to integer pixel radii using FORCE's midpoint-circle truncation formula (`int(np.float32(m) / np.float32(res))`), the same as `zeit.buffer_mask`. For Landsat `QA_PIXEL`, `"cloud"` dilates only bit 3 (not bit 1, already USGS's dilated cloud). For HLS `Fmask`, `"cloud"` dilates only bit 1 (bit 2, adjacent to cloud or shadow, stays masked and sums with `buffer=`). `attrs["buffer"]` records the active buffers. |
 | `harmonize` | `str` | `None` | `"oli_to_etm"` takes the Landsat 8 and 9 dates to ETM+'s radiometry, and `"etm_to_oli"` takes the Landsat 4, 5 and 7 dates to OLI's, with the lines of Roy et al. (2016, Table 2). The lines are applied per scene in reflectance, on `blue`, `green`, `red`, `nir08`, `swir16` and `swir22`. Each scene's sensor comes from the `platform` coordinate, else from the scene id. Only for the Landsat Collection 2 and a float `dtype`. `attrs["harmonized"]` says what was done, and `bandpass_adjust` refuses such a cube. |
 | `fit` | `str` | `"rma"` | The fit of the `harmonize` lines: `"rma"` (reduced major axis, as LT-GEE 0.1 used) or `"ols"` (ordinary least squares). |
+| `noise` | `tuple[float, float]` | `None` | Optional `(above, below)` thresholds for FORCE's noise filter (`zeit.screen_noise`), e.g. `(3, 1)`. Runs after QA masking (and `buffer=`) on raw unmasked blue reflectance × 10000 with `arithmetic="force"`, so coherent observations masked by QA can be restored while unmasked outliers are dropped. Nodata (`0` in uint16 / `NaN` in float) is never restored. If no blue band is in `bands`, the collection's blue asset is read over the network and dropped after screening. `(3, 1)` are FORCE's starting-point thresholds, not separately validated for Sen2Cor or LaSRC. `attrs["noise"]` records the thresholds. |
 | `align` | `str` | `"native"` | `"native"` puts the grid on the pixel edges of the scenes' own grid when they are in the requested `epsg` at the requested `resolution` (Landsat on UTM: edges at 15 mod 30 m, so no pixel is resampled); `"resolution"` snaps the bounds to multiples of `resolution`, as before. Anything else (another CRS or resolution, no `bbox`) uses `"resolution"` too. |
 
 </div>
@@ -101,7 +102,8 @@ zeit.cube.build_annual_composites(
     access_token=None, chunksize=2048, target_doy=None,
     doy_sigma=30.0, cloud_distance=(30.0, 1500.0), weights=None,
     bap_info=False, platforms=None, slc_off=None, align="native",
-    clear_count=False, mask=None, buffer=None, harmonize=None, fit="rma",
+    clear_count=False, mask=None, buffer=None, harmonize=None,
+    fit="rma", noise=None,
 )
 ```
 
@@ -124,6 +126,7 @@ Builds one cloud-masked composite per year from a STAC catalog: the annual stack
 | `mask` | `list[str]` | `None` | What the QA band masks, as in `build_time_series`: by default cloud, shadow, cirrus and snow (`"none"` masks only the pixels without data; `("cloud", "shadow", "snow")` is LT-GEE's default). With `"bap"`, a pixel masked as snow or water is not an observation and does not lower its neighbours' score; the cloud distance comes from the cloud classes in `mask`. Needs a collection with a known QA band. |
 | `buffer` | `float` or `dict` | `None` | Optional buffer distance in metres around masked classes, as in `build_time_series`. Halos are read across chunk boundaries so buffers match regardless of chunking; `n_clear` reflects the buffered mask and `method="bap"` treats buffered sky classes as clouds for `cloud_distance`. `attrs["buffer"]` records the active buffers. |
 | `harmonize`, `fit` | `str` | `None`, `"rma"` | Roy et al. (2016) between Landsat sensors, per scene and before the composite, as in `build_time_series`. |
+| `noise` | `tuple[float, float]` | `None` | Optional `(above, below)` thresholds for FORCE's noise filter (`zeit.screen_noise`), e.g. `(3, 1)`, as in `build_time_series`. Runs after QA masking (and `buffer=`) on raw unmasked blue reflectance × 10000; coherent masked observations can be restored while unmasked outliers are dropped, and `n_clear` reflects the post-noise mask. If no blue band is in `bands`, the collection's blue asset is read over the network and excluded from the output. `(3, 1)` are FORCE's starting-point thresholds, not separately validated for Sen2Cor or LaSRC. `attrs["noise"]` records the thresholds. |
 | `target_doy` | `float` | `None` | `"bap"`: the day of the year the composite aims at (default: the middle of `season`). |
 | `doy_sigma` | `float` | `30.0` | `"bap"`: days from the target at which the day's score falls to 0.61 (`exp(-0.5 (days / doy_sigma)²)`). |
 | `cloud_distance` | `tuple` | `(30.0, 1500.0)` | `"bap"`: metres to the nearest cloud or shadow of the scene at which the cloud's score is 0 and 1 (linear between; a scene without clouds scores 1). |
@@ -185,7 +188,7 @@ zeit.cube.build_spectral_temporal_metrics(
     band_map=None, cloud_cover_max=30, apply_cloud_mask=True,
     resolution=30, epsg=4326, access_token=None, chunksize=1024,
     platforms=None, slc_off=False, align="native", mask=None,
-    buffer=None, harmonize=None, fit="rma",
+    buffer=None, harmonize=None, fit="rma", noise=None,
 )
 ```
 
@@ -209,6 +212,7 @@ Builds per-year spectral temporal metrics (STMs) from a STAC catalog: the median
 | `mask` | `list[str]` | `None` | What the QA band masks, as in `build_time_series`: cloud, shadow, cirrus and snow by default; `"none"` masks only the pixels without data. |
 | `buffer` | `float` or `dict` | `None` | Optional buffer distance in metres around masked classes, as in `build_time_series`. Halos are read across chunk boundaries so buffers match regardless of chunking. `attrs["buffer"]` records the active buffers. |
 | `harmonize`, `fit` | `str` | `None`, `"rma"` | Roy et al. (2016) between Landsat sensors, per scene and before the indices, as in `build_time_series`. |
+| `noise` | `tuple[float, float]` | `None` | Optional `(above, below)` thresholds for FORCE's noise filter (`zeit.screen_noise`), e.g. `(3, 1)`, as in `build_time_series`. Runs after QA masking (and `buffer=`) on raw unmasked blue reflectance × 10000 before computing indices and metrics. If no blue band is needed by `indices`, the collection's blue asset is read over the network and excluded from the output. `(3, 1)` are FORCE's starting-point thresholds, not separately validated for Sen2Cor or LaSRC. `attrs["noise"]` records the thresholds. |
 | `resolution` | `float` | `30` | Output pixel size, in units of `epsg`. |
 | `epsg` | `int` | `4326` | Output coordinate reference system. |
 | `access_token` | `str` | `None` | Token for catalogs that require one. |
@@ -273,7 +277,6 @@ idx = zeit.compute_indices(cube, ["NDVI", "EVI", "NBR"])   # (time, 3, y, x), st
 <!-- sig: zeit.indices.nd -->
 ```python
 zeit.indices.nd(a, b)
-zeit.indices.normalized_difference(cube, a, b, band_map=None)
 ```
 
 The normalized difference `(a - b) / (a + b)`, NaN where `a + b` is 0: the formula of NDVI (`nd(nir, red)`), NDWI, NBR and the other normalized differences of `compute_indices`. `nd` takes two numpy arrays, scalars or `DataArray` objects (lazy on Dask; integers are computed as floats, so unsigned values cannot wrap around). `normalized_difference` takes two bands of a cube with a `band` dimension, by name or by role (`"nir"`, `"red"`, `"swir1"`...), found by their usual asset names or `band_map` as in `compute_indices`, and returns the cube without `band`. Both are exported at the top level.
@@ -425,7 +428,8 @@ Sentinel-1 has no fixed tiling grid, so describe Sentinel-1 areas with any of th
 <!-- sig: zeit.regularize.regularize_time_series -->
 ```python
 zeit.regularize.regularize_time_series(
-    cube, freq="16D", method="median", fill=None, max_gap=None, lmbda=10.0,
+    cube, freq="16D", method="median", fill=None, max_gap=None,
+    lmbda=10.0,
 )
 ```
 
@@ -460,8 +464,8 @@ zeit.io.load_raster(
     clip=None, masked="auto", pattern=None, date_format=None,
     recursive=False, like=None, crs=None, res=None, resampling="auto",
     validate=None, scale=False, qa=None, qa_rule=None, mask=None,
-    qa_flags=None, bands=None, window=None, pixel=None, extent=None, tap=False,
-    nodata=None, dtype=None, cutline=None,
+    qa_flags=None, bands=None, window=None, pixel=None, extent=None,
+    tap=False, nodata=None, dtype=None, cutline=None,
 )
 ```
 
@@ -642,8 +646,8 @@ one = zeit.load_force_ard("level2", tiles=((69, 70), (42, 42)), sensors=["LND08"
 <!-- sig: zeit.datacube_grid -->
 ```python
 zeit.datacube_grid(
-    definition=None, *, projection=None, origin=None, tile_size=None, block_size=None,
-    resolution=None, origin_type="geo", like=None,
+    definition=None, *, projection=None, origin=None, tile_size=None,
+    block_size=None, resolution=None, origin_type="geo", like=None,
 )
 ```
 
@@ -684,8 +688,9 @@ zeit.datacube_continents("GLANCE7", like=(5, 34, 15, 46))          # ['AF', 'EU'
 <!-- sig: zeit.to_force_cube -->
 ```python
 zeit.to_force_cube(
-    scene, root, *, grid, resampling="cubic", max_cloud_tile=None, resolution=None,
-    tiles=None, sensor=None, date=None, merge=True, n_jobs=8, verbose=False,
+    scene, root, *, grid, resampling="cubic", max_cloud_tile=None,
+    resolution=None, tiles=None, sensor=None, date=None, merge=True,
+    n_jobs=8, verbose=False,
 )
 ```
 
@@ -725,9 +730,10 @@ zeit.to_force_cube("l2_20230728", "cube", grid=zeit.datacube_grid(projection="EP
 <!-- sig: zeit.save_force_tsa -->
 ```python
 zeit.save_force_tsa(
-    product, root, *, name=None, index=None, sensors=None, target=None,
-    date_range=None, doy_range=None, grid=None, tiles=None,
-    metric=None, series=None, overwrite=False, subfolders=False,
+    product, root, *, name=None, index=None, sensors=None,
+    target=None, date_range=None, doy_range=None, grid=None,
+    tiles=None, metric=None, series=None, overwrite=False,
+    subfolders=False,
 )
 ```
 
@@ -823,7 +829,7 @@ The tutorial [FORCE's Time Series Analysis Chain](../tutorials/force_tsa.md#from
 zeit.io.save_raster(
     data, path, *, like=None, crs=None, transform=None, nodata=None,
     dtype=None, band_names=None, compress="deflate", driver=None,
-    reference_cube=None, categories=None, colors=None,
+    reference_cube=None, categories=None, colors=None, compact=False,
 )
 ```
 
