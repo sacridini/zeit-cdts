@@ -634,6 +634,48 @@ tsi = zeit.interpolate(ndvi, "rbf", step=16)
 one = zeit.load_force_ard("level2", tiles=((69, 70), (42, 42)), sensors=["LND08"], doy=(100, 250), mosaic=False)
 ```
 
+### `datacube_grid` { .api }
+
+<!-- sig: zeit.datacube_grid -->
+```python
+zeit.datacube_grid(
+    definition=None, *, projection=None, origin=None, tile_size=None, block_size=None,
+    resolution=None, origin_type="geo", like=None,
+)
+```
+
+The grid of a FORCE datacube: the dict `{wkt, origin_geo, origin_map, tile_size}` that `datacube-definition.prj` holds (the one `load_force_ard` and `save_force_tsa` use as `grid=`). Exported as `zeit.datacube_grid`. It reads an existing definition, builds one from parameters as `force-cube-init` and `force-l2ps` do, or gives a grid of FORCE's predefined GLANCE-7 system.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `definition` | `str`, `Path`, `dict` or cube | `None` | A datacube folder, its `datacube-definition.prj`, a dict of this function, or a cube of `load_force_ard`. Not together with `projection`. |
+| `projection` | WKT, `"EPSG:3035"`, a PROJ string, an EPSG code, `"GLANCE7"` or `"GLANCE7-EU"` | `None` | `PROJECTION`. A WKT is kept as it is (on one line), which is what FORCE writes in the file; anything else pyproj reads is converted to WKT1 (GDAL flavour). `"GLANCE7-AF"`, `-AN`, `-AS`, `-EU`, `-NA`, `-OC` and `-SA` are FORCE's continental grids. |
+| `origin` | `(x, y)` | `(-25, 60)` | `GRID_ORIGIN` (`ORIGIN_LON`, `ORIGIN_LAT` before FORCE 3.11): the point the upper left corner of tile `X0000_Y0000` is. `(lon, lat)` in degrees, or map units with `origin_type="map"`. The other of the two is computed, as FORCE does. |
+| `tile_size` | number or `(x, y)` | `30000` | `TILE_SIZE`, in map units. |
+| `block_size` | number or `(x, y)` | `None` | `BLOCK_SIZE` (`CHUNK_SIZE` in FORCE 3.11). Not in the file: kept in the result, and checked as FORCE does (not larger than the tile, which is a multiple of it). |
+| `resolution` | `float` | `None` | `RESOLUTION`. Not in the file: kept in the result; the tile (and the block) must be a multiple of it. |
+| `origin_type` | `"geo"` or `"map"` | `"geo"` | `GRID_ORIGIN_TYPE`. |
+| `like` | file, cube, `(lon, lat)`, `(west, south, east, north)` or `(left, bottom, right, top, crs)` | `None` | With `projection="GLANCE7"`: the scene whose continent is chosen. |
+
+</div>
+
+**What the numbers are.** With `projection=` and an origin in `(lon, lat)` the map coordinates are the origin projected to the CRS, and the values are rounded to the 6 decimals FORCE writes (`%f`), so the dict equals what `read_datacube_definition` returns for the file `force-cube-init` writes for the same parameters: the tests compare them for EPSG:3035 (the German cube, origin -25 / 60, tile 30000), a UTM zone, a PROJ string with a rectangular tile and an ESRI WKT, against the files FORCE wrote. `resolution` and `block_size` come back in the dict, `None` when not given.
+
+**GLANCE-7.** FORCE's `PROJECTION = GLANCE7` is seven Lambert azimuthal equal-area datacubes (tiles of 150 km), one for each continent, which `force-l2ps` writes into the folders `africa`, `antarctica`, `asia`, `europe`, `n-america`, `oceania` and `s-america` of the Level 2 folder. `origin`, `tile_size` and `origin_type` are ignored (as FORCE ignores them; a warning says so). The result also has `name` (`"GLANCE7-EU"`), `continent` and `folder`. Which continents a scene goes to is FORCE's rule: the four corners of the scene are projected to each continent, the tiles they fall in give a box of tile IDs, and the continent is chosen when one of its allowed tiles (FORCE lists them, about 24 thousand in all) is in the box. A scene can fall in more than one, and then FORCE writes a datacube for each. `zeit.datacube_continents("GLANCE7", like=scene)` returns them (`["AF", "EU"]`); `zeit.datacube_grid("GLANCE7", like=scene)` is the grid of the continent when there is exactly one, and an error naming the candidates otherwise (ask for one by name).
+
+**Not supported: EQUI7.** `projection="EQUI7"` and `"EQUI7-xx"` raise `NotImplementedError`. FORCE's `equi7-ll.c` carries Equi7Grid version 13, which TU Wien licenses under CC BY-NC-SA 4.0; only the version 14 data and the code of the package are under CC BY and MIT.
+
+**FORCE and the GLANCE project differ in two corners.** The WKT, the tile size and the tile lists of FORCE 3.11.00's `glance7-ll.c` are those of the project, but its upper left corners of North America and Oceania are exchanged (the project's `GLANCE_GRID_V01_PARAMETERS.yml` has the ones FORCE has for `OC` under `NA`, and the other way round). Zeit gives FORCE's, so the grids are the ones FORCE's datacubes have, and warns for `GLANCE7-NA` and `GLANCE7-OC`.
+
+```python
+g = zeit.datacube_grid(projection="EPSG:3035", origin=(-25, 60), tile_size=30000, block_size=3000, resolution=10)
+g = zeit.datacube_grid("level2/")                                   # an existing datacube
+eu = zeit.datacube_grid(projection="GLANCE7-EU", resolution=30)
+zeit.datacube_continents("GLANCE7", like=(5, 34, 15, 46))          # ['AF', 'EU']
+```
+
 ### `save_force_tsa` { .api }
 
 <!-- sig: zeit.save_force_tsa -->

@@ -79,6 +79,7 @@ from ._level2 import level2
 from ._level2_cube import load_level2_series, level2_series
 from ._force_ard import load_force_ard
 from ._force_tsa_io import save_force_tsa
+from ._datacube_grid import datacube_grid, datacube_continents
 from ._force_prm import read_force_prm, plan_force_tsa
 from ._force_tsa_run import force_tsa, force_index, force_nrt
 from ._s2fetch import find_l1c, download_l1c, download_dem
@@ -188,6 +189,8 @@ __all__ = [
     "load_level2_series",
     "load_force_ard",
     "save_force_tsa",
+    "datacube_grid",
+    "datacube_continents",
     "read_force_prm",
     "plan_force_tsa",
     "force_tsa",

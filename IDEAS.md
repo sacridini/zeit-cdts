@@ -4727,13 +4727,45 @@ definição (WKT, origem geográfica, tamanho do tile; o que o `force-cube-init`
   - o quicklook (`OUTPUT_OVV`), se for barato.
 - Uma definição em WKT qualquer, como a alemã em EPSG:3035, não depende de nada de terceiros.
   **GLANCE7 e Equi7 ficam para depois de conferir a licença** (o motivo está na 23). Quem quiser
-  GLANCE7 escreve a definição à mão.
+  GLANCE7 escreve a definição à mão. *(Conferida em 2026-12-19: ver "29h parte 1: o que foi
+  feito".)*
 - O `level2_series` ganha `cube=` (uma grade) como alternativa ao `like=`.
 - Testes:
   - a definição igual à do `force-cube-init` para os mesmos parâmetros;
   - os tiles de uma cena iguais aos do `force-l2ps` com `DO_TILE` (posição, nomes e valores, com o
     mesmo resampling);
   - o merge do mesmo dia.
+
+**29h parte 1: o que foi feito (2026-12-19, sem release)**
+
+- `zeit.datacube_grid(definition=None, *, projection=, origin=, tile_size=, block_size=,
+  resolution=, origin_type="geo", like=)` e `zeit.datacube_continents("GLANCE7", like=)`.
+  - O retorno é o dict do `read_datacube_definition`, mais `resolution` e `block_size`.
+  - Ela parte de uma definição existente (pasta, `.prj`, dict, cubo) ou de parâmetros, como o
+    `force-cube-init` (WKT, EPSG ou PROJ; origem geográfica ou de mapa).
+  - Valida como o FORCE: o tile é múltiplo da resolução e do bloco.
+- **As licenças**, conferidas em 2026-12-19:
+  - **GLANCE** (github.com/measures-glance/glance-grids): BSD-3-Clause. Portado do
+    `glance7-ll.c`, com o aviso no `THIRD_PARTY_NOTICES.md`.
+  - **Equi7**: o código do pacote atual é MIT, mas os dados da **V13**, que é a do `equi7-ll.c`
+    do FORCE, são **CC BY-NC-SA 4.0** (`license/Equi7Grid_V13_License.pdf`). Isso é incompatível
+    com a GPL, então `EQUI7*` é recusado com o motivo.
+  - A V14 é CC BY 4.0, mas tem outra origem e não bateria com o FORCE. Só se for pedida.
+- **GLANCE7.** `"GLANCE7-EU"` etc. dá a grade de um continente: tile de 150 km, origem no canto do
+  continente, `ORIGIN_*` e `TILE_SIZE` ignorados com aviso, como o FORCE.
+  - Com `"GLANCE7"` sem continente, o FORCE grava um cubo por continente que a cena toca: os
+    quatro cantos mais o `tile_find` e a lista de tiles permitidos. Aqui, `datacube_continents`
+    devolve a lista e `datacube_grid("GLANCE7", like=)` devolve a grade quando há só um.
+- **Achado: o FORCE 3.11.00 troca os cantos de NA e OC.** O `ulx7`/`uly7` do `glance7-ll.c` tem o
+  canto da Oceania na posição da América do Norte e vice-versa, comparado ao
+  `GLANCE_GRID_V01_PARAMETERS.yml` do projeto. As WKT e as listas de tiles são as do projeto.
+  Conferido no fonte. O Zeit segue o FORCE e avisa. A Europa (o `l2ps.prm` do projeto) não é
+  afetada. Vale relatar ao FORCE.
+- **Testes** (`tests/test_datacube_grid.py`): os `.prj` que o `force-cube-init` escreveu estão em
+  `tests/data/datacube_grid/` e ficam iguais. São EPSG:3035 do cubo alemão, UTM 32, uma string
+  PROJ com tile retangular, a WKT ESRI e os sete continentes do GLANCE7.
+- **Bug do FORCE:** o `force-cube-init` não aceita `-m`, porque falta o `m` no getopt. A origem de
+  mapa foi testada por ida e volta.
 
 **29i, os parâmetros de máscara do `level2`.** Hoje o buffer de nuvem fica fixo em 300 m (o valor
 destes `.prm`) e o Fmask do Zeit usa os parâmetros do S2.

@@ -43,6 +43,7 @@ is in Zeit any more.
 | `zeit/_tasseled.py` (Tasseled Cap, `zeit.tasseled_cap`: the arithmetic of `index_tasseled` in `index-compute-hl.c`; the matrix is Crist 1985, *Remote Sensing of Environment* 17:301-306, and the matrices of Huang et al. 2002 and Baig et al. 2014 are from their papers) | [FORCE](https://github.com/davidfrantz/force) 3.11.00, David Frantz (2013-2022) | GPL-3.0-or-later |
 | `zeit/_force_ard.py` (the FORCE ARD datacube reader, `zeit.load_force_ard`: the datacube definition (`read_datacube_def`, `cube-cl.c`), the tile allow-list (`tile_readlist`, `tile-cl.c`), the file listing and the QAI name (`list_ard`, `read_ard`, `read-ard-hl.c`), the day-of-year window and the date range (`param-hl.c`), the band intersection (`get_band_intersection`, `sensor-hl.c`), and the table of the optical sensors and their bands, from `misc/runtime-data/sensors.json`) | [FORCE](https://github.com/davidfrantz/force) 3.11.00, David Frantz (2013-2022) | GPL-3.0-or-later |
 | `zeit/_force_tsa_io.py` (the writer of the FORCE TSA files, `zeit.save_force_tsa`: the file name (`tsa-hl.c`), the band names, wavelengths, dates and units of each product (`compile_tsa`, `stm-hl.c`, `fold-hl.c`, `trend-hl.c`, `polar-hl.c`), the 16-bit conversions and clamps, the GeoTIFF options and metadata (`gdalopt-cl.c`, `brick_io-cl.cpp`) and `datacube-definition.prj` (`write_datacube_def`, `cube-cl.c`)) | [FORCE](https://github.com/davidfrantz/force) 3.11.00, David Frantz (2013-2022) | GPL-3.0-or-later |
+| `zeit/_datacube_grid.py` and `zeit/_glance7_tiles.py` (the grid of a FORCE datacube, `zeit.datacube_grid`: `start_datacube` of `cube-ll.c`, `force-cube-init`, `write_datacube_def`, `read_datacube_def` and `tile_find` of `cube-cl.c`, and the GLANCE-7 continents of `glance7-ll.c` (`start_glance7cube`, the WKT, the upper left corners and the allowed tiles, which `tools/gen_glance7_tiles.py` copies); the GLANCE-7 grid, version 01, is from the BU MEaSUREs GLobal LANd Cover and Estimation project, https://github.com/measures-glance/glance-grids, Copyright (c) 2019, Global LANdcover mapping and Estimation (GLANCE), BSD-3-Clause, and FORCE's values were compared with the project's `GLANCE_GRID_V01_PARAMETERS.yml`. The Equi7Grid (`equi7-ll.c`, TU Wien, https://github.com/TUW-GEO/Equi7Grid, MIT for the code of the current package) is **not** ported: FORCE's is version 13, licensed CC BY-NC-SA 4.0, see below) | [FORCE](https://github.com/davidfrantz/force) 3.11.00, David Frantz (2013-2022); [GLANCE grids](https://github.com/measures-glance/glance-grids) | GPL-3.0-or-later (FORCE); BSD-3-Clause (GLANCE) |
 | `rust/zeit-core/src/improphe.rs` and `zeit/_improphe.py` (ImproPhe, `zeit.improphe`: the seasonal means, the standardization, the focal standard deviation, the neighbourhood kernel and the two drivers from `improphe-hl.c`, `cf-improphe-hl.c` and `l2-improphe-hl.c`; the principal components from `pca-cl.c`; the distance kernel of `imagefuns-cl.c`; the method is Frantz et al. 2016, *IEEE Transactions on Geoscience and Remote Sensing* 54(7):4153-4164) | [FORCE](https://github.com/davidfrantz/force) 3.11.00, David Frantz (2013-2022) | GPL-3.0-or-later |
 | `rust/zeit-core/src/resmerge.rs` and `zeit/_resmerge.py` (Sentinel-2 20 m to 10 m resolution merge, `zeit.sentinel2_resmerge`: `resolution_merge_1`, `resolution_merge_2`, `improphe_resmerge` and `rescale_weight_resmerge` of `resmerge-ll.c`, with `distance_kernel` of `imagefuns-cl.c`; `method="starfm"` is in `starfm.rs`, see the next entry) | [FORCE](https://github.com/davidfrantz/force) 3.11.00, David Frantz (2013-2022) | GPL-3.0-or-later |
 | `rust/zeit-core/src/starfm.rs` (STARFM, the streamlined `starfm` and `starfm_candidate_t`, and `resolution_merge_3` of `resmerge-ll.c`, with `gauss_kernel` of `imagefuns-cl.c`: `zeit.sentinel2_resmerge(method="starfm")` and `zeit.level2(merge="starfm")`; the STARFM method is Gao, Masek, Schwaller and Hall 2006, *IEEE Transactions on Geoscience and Remote Sensing* 44:2207-2218) | [FORCE](https://github.com/davidfrantz/force) 3.11.00, David Frantz (2013-2022), whose STARFM part is adopted from the version of the United States Department of Agriculture, Agricultural Research Service, STARFM Copyright (C) 2005-2014 Feng Gao, released under the terms quoted below | GPL-3.0-or-later (FORCE); the USDA-ARS terms for the STARFM part |
@@ -234,6 +235,38 @@ NonLinearOptimization module, ported to Rust in
 > OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 > OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+## BSD-3-Clause notices (GLANCE grids)
+
+> BSD 3-Clause License
+>
+> Copyright (c) 2019, Global LANdcover mapping and Estimation (GLANCE)
+> All rights reserved.
+>
+> Redistribution and use in source and binary forms, with or without
+> modification, are permitted provided that the following conditions are met:
+>
+> 1. Redistributions of source code must retain the above copyright notice, this
+>    list of conditions and the following disclaimer.
+>
+> 2. Redistributions in binary form must reproduce the above copyright notice,
+>    this list of conditions and the following disclaimer in the documentation
+>    and/or other materials provided with the distribution.
+>
+> 3. Neither the name of the copyright holder nor the names of its
+>    contributors may be used to endorse or promote products derived from
+>    this software without specific prior written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+> AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+> IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+> DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+> FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+> DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+> SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+> CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+> OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+> OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
 ## MIT License notices
 
 The following copyright notices apply to the MIT-licensed code listed above:
@@ -267,6 +300,15 @@ The following copyright notices apply to the MIT-licensed code listed above:
 > LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 > SOFTWARE.
+
+## Equi7Grid (not included)
+
+FORCE 3.11.00's `equi7-ll.c` is Equi7Grid **version 13** (Bauer-Marschallinger, Sabel and Wagner 2014), Copyright (C) 2018
+TU Wien. The Equi7Grid repository (https://github.com/TUW-GEO/Equi7Grid) puts its current code under the MIT License
+(Copyright (c) 2026 TU Wien), but its `license/Equi7Grid_V13_License.pdf` licenses version 13, its source files and
+documentation under CC BY-NC-SA 4.0, and only version 14 ("grid and geometry source files") under CC BY 4.0. Zeit's licence
+does not allow the NonCommercial and ShareAlike terms, so FORCE's EQUI7 projections and tile lists are not in Zeit
+(`zeit.datacube_grid` refuses `EQUI7`).
 
 ## Written from the papers, compared as black boxes
 

@@ -95,6 +95,7 @@
 | [`regularize_time_series`](data.md#regularize_time_series) | Median, medoid or clearest-date composites at a fixed step, gaps filled |
 | [`load_raster`](data.md#load_raster) / [`save_raster`](data.md#save_raster) | Read any time series as a georeferenced cube (scale and offset, bands by role, quality band, pixel windows) / write GeoTIFFs (with class names and colours) |
 | [`load_force_ard`](data.md#load_force_ard) | FORCE's Level 2 ARD datacube as one lazy cube: tiles (list, `.til` or ranges), sensors, date and day-of-year windows, bands by FORCE's names, the QAI screening and the noise filter in FORCE's order |
+| [`datacube_grid`](data.md#datacube_grid) | The grid of a FORCE datacube: read from a folder or `datacube-definition.prj`, built from a projection, origin and tile size as `force-cube-init` does, or one of FORCE's GLANCE-7 continents (`datacube_continents` chooses them for a scene) |
 | [`save_force_tsa`](data.md#save_force_tsa) | Zeit's TSA products in FORCE's format: tiles of the datacube grid, `..._HL_TSA_<TARGET>_<INDEX>_<PRODUCT>.tif` names, int16 truncated as C, band descriptions and metadata of FORCE, ZSTD |
 | [`force_tsa`](data.md#force_tsa) | A FORCE TSA `.prm` run by Zeit: each tile read, computed in blocks and written under FORCE's file names; parameters Zeit cannot run are refused by name before anything is written; `zeit force-tsa` |
 | [`build_vrt`](data.md#build_vrt) | A VRT of tiles mosaicked and bands stacked, without GDAL's Python bindings |
