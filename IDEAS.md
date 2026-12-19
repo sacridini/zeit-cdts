@@ -4767,6 +4767,42 @@ definição (WKT, origem geográfica, tamanho do tile; o que o `force-cube-init`
 - **Bug do FORCE:** o `force-cube-init` não aceita `-m`, porque falta o `m` no getopt. A origem de
   mapa foi testada por ida e volta.
 
+**29h parte 2: o que foi feito (2026-12-19, sem release)**
+
+- `zeit.to_force_cube(scene, root, *, grid, resampling="cubic", max_cloud_tile=None,
+  resolution=None, tiles=None, sensor=None, date=None, merge=True)` faz o mesmo que o
+  `force-l2ps` com `DO_REPROJ` e `DO_TILE`.
+  - Entradas: o `Dataset` do `level2`, a pasta dele ou um BOA do FORCE sem reprojeção.
+  - Saídas: os tiles `X####_Y####/<data>_LEVEL2_<SENSOR>_BOA|QAI.tif`, com as opções e os
+    metadados do FORCE, e o `datacube-definition.prj`.
+  - `"GLANCE7"` escreve um cubo por continente que a cena toca.
+  - `MAX_CLOUD_COVER_TILE` é aplicado.
+  - Merge do mesmo dia: o BOA é a média truncada; o QAI segue o `merge_qai_from_values`.
+- `level2_series(cube=, cube_tile=, cube_resolution=)` e o mesmo no `load_level2_series`, como
+  alternativa a `like=`.
+- **O que foi preciso para bater com o FORCE.** O FORCE passa a fonte inteira como janela ao
+  warper. Por isso a escala do kernel (`dfXScale`) é a razão dos tamanhos, não a que o `gdalwarp`
+  calcula.
+  - O `to_grid` ganhou `kernel_scales=`. Sem esse parâmetro, nada muda.
+  - Sem isso, `gdalwarp` e `load_raster(like=)` diferem do FORCE em 90 a 98 % dos pixels.
+- **Comparação** (`benchmarks/vs_originals/force_cube.py`): foi numa granule S2 **sintética** de
+  10980², porque não havia L1C real no disco e nada foi baixado.
+  - A entrada do Zeit é o Level 2 do próprio FORCE sem reprojeção, então só o passo do datacube é
+    comparado.
+  - Ficaram idênticos: a lista de tiles, os nomes, o `.prj`, a estrutura e os metadados.
+  - O BOA é igual em 99,76 a 99,99 % (CC, BL), com a diferença em ±1. No NN, 2641 de 198 M
+    valores diferem. O QAI difere em poucos valores por tile.
+  - Toda a diferença vem do PROJ (9.8.1 no Zeit, 9.6.2 no FORCE): 0,3 mm em y.
+  - Prova: o Catmull-Rom calculado à mão nas coordenadas do PROJ do FORCE reproduz o FORCE em
+    160 000 de 160 000 pixels.
+- **Ficou em aberto:**
+  - a aceitação numa cena real (precisa de uma L1C baixada);
+  - o merge do mesmo dia contra o FORCE (só o teste unitário da regra);
+  - OVV, DST, VZN, HOT, AOD, WVP e a proveniência.
+  - O tempo é 590 s no Zeit contra 222 s no FORCE (GLANCE7, 4 tiles, 8 threads).
+- A lista de tiles permitidos do GLANCE7 **não** é usada pelo `tile_level2`, conforme o fonte.
+  Só os módulos de nível superior a usam. O Zeit segue o fonte.
+
 **29i, os parâmetros de máscara do `level2`.** Hoje o buffer de nuvem fica fixo em 300 m (o valor
 destes `.prm`) e o Fmask do Zeit usa os parâmetros do S2.
 

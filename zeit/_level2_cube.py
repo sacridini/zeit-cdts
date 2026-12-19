@@ -100,6 +100,65 @@ def _check(scenes: List[Dict[str, Any]], like: Any) -> None:
                          + ", ".join(odd))
 
 
+def _cube_like(scenes: List[Dict[str, Any]], cube: Any, tile: Any, resolution: Optional[float]) -> xr.DataArray:
+    """The ``like`` of a datacube grid: an empty (lazy) raster on the cells of the datacube, ``resolution`` apart from its origin
+    (``ORIGIN_MAP``), covering ``tile`` (``"X0031_Y0024"`` or ``(31, 24)``, one tile of the cube) or, without it, the scenes: the
+    cells that hold their footprints, in the cube's CRS."""
+    import math
+
+    import dask.array as da
+    from affine import Affine
+    from rasterio.crs import CRS
+    from rasterio.warp import transform_bounds
+
+    from ._datacube_grid import _system, datacube_continents, datacube_grid
+    from ._force_ard import _tile_id
+
+    foot = []
+    for sc in scenes:
+        crs, t, (h, w) = sc["grid"]
+        a, _, c, _, e, f = t
+        foot.append((CRS.from_wkt(crs), (c, f + h * e, c + w * a, f)))
+    if isinstance(cube, str) and _system(cube) is not None and not os.path.exists(cube):
+        name = _system(cube)
+        if name[1] is None:
+            found = {c for crs, box in foot for c in datacube_continents(name[0], like=(*box, crs))}
+            if len(found) != 1:
+                raise ValueError("the scenes are in " + (", ".join(f"GLANCE7-{c}" for c in sorted(found)) or "no continent")
+                                 + "; name the continent: cube='GLANCE7-EU'")
+            cube = f"{name[0]}-{next(iter(found))}"
+        g = datacube_grid(projection=cube)
+    elif isinstance(cube, dict) and "wkt" in cube:
+        g = dict(cube)
+    else:
+        g = datacube_grid(cube)
+    res = float(resolution if resolution is not None else (g.get("resolution") or abs(scenes[0]["grid"][1][0])))
+    sx, sy = g["tile_size"]
+    ox, oy = g["origin_map"]
+    dst = CRS.from_wkt(g["wkt"])
+    if tile is not None:
+        tx, ty = _tile_id(tile) if isinstance(tile, str) else (int(tile[0]), int(tile[1]))
+        left, top, right, bottom = ox + tx * sx, oy - ty * sy, ox + (tx + 1) * sx, oy - (ty + 1) * sy
+        c0, r0 = 0, 0
+        cols, rows = int(round(sx / res)), int(round(sy / res))
+        x0, y0 = left, top
+    else:
+        boxes = [transform_bounds(crs, dst, *box, densify_pts=21) for crs, box in foot]
+        xmin, ymin = min(b[0] for b in boxes), min(b[1] for b in boxes)
+        xmax, ymax = max(b[2] for b in boxes), max(b[3] for b in boxes)
+        c0 = int(math.floor((xmin - ox) / res + 1e-9))
+        c1 = int(math.ceil((xmax - ox) / res - 1e-9))
+        r0 = int(math.floor((oy - ymax) / res + 1e-9))
+        r1 = int(math.ceil((oy - ymin) / res - 1e-9))
+        cols, rows = c1 - c0, r1 - r0
+        x0, y0 = ox + c0 * res, oy - r0 * res
+    x = x0 + res * (np.arange(cols) + 0.5)
+    y = y0 - res * (np.arange(rows) + 0.5)
+    like = xr.DataArray(da.zeros((rows, cols), dtype="float32", chunks=(2048, 2048)), dims=("y", "x"), coords={"y": y, "x": x})
+    like = like.rio.write_crs(dst).rio.write_transform(Affine(res, 0.0, x0, 0.0, -res, y0))
+    return like
+
+
 def _scene(s: Dict[str, Any], mask: Optional[str], like: Any, resampling: str, chunks: Any) -> xr.DataArray:
     boa = load_raster(s["folder"] / "boa.tif", chunks=chunks, like=like, resampling=resampling, masked="auto")
     boa = boa.assign_coords(band=list(BOA_BANDS))
@@ -118,7 +177,8 @@ def _scene(s: Dict[str, Any], mask: Optional[str], like: Any, resampling: str, c
 
 
 def load_level2_series(out_dir: Any, *, mask: Optional[str] = "force", like: Any = None, resampling: str = "auto",
-                       chunks: Any = "auto", products: Any = None) -> xr.DataArray:
+                       chunks: Any = "auto", products: Any = None, cube: Any = None, cube_tile: Any = None,
+                       cube_resolution: Optional[float] = None) -> xr.DataArray:
     """The scenes written by ``zeit.level2_series`` as one lazy ``(time, band, y, x)`` reflectance cube.
 
     Opens the scenes already in ``out_dir`` (what ``zeit.level2_series`` or a previous run left there) without computing a
@@ -140,13 +200,24 @@ def load_level2_series(out_dir: Any, *, mask: Optional[str] = "force", like: Any
         takes ``resampling``, the ``qai`` always the nearest cell (its bits cannot be interpolated), and the mask is applied
         after the warp. Without it all the scenes must share one grid (CRS, transform and shape).
     resampling
-        With ``like``: ``"auto"`` (nearest, as ``boa`` is an integer product), or a GDAL method as in ``zeit.load_raster``.
+        With ``like`` or ``cube``: ``"auto"`` (nearest, as ``boa`` is an integer product), or a GDAL method as in
+        ``zeit.load_raster`` (``"cubic"`` is FORCE's ``RESAMPLING = CC``).
     chunks
         Dask chunks of the cube, as in ``zeit.load_raster`` (``"auto"`` or a dict of sizes of ``y``/``x``). The cube is
         always lazy; one scene is one chunk in time.
     products
         Names of the scenes to take (with or without ``.SAFE``), as the ``product`` column of ``zeit.find_l1c``; a name
         that is not in ``out_dir`` is a ``KeyError``. Default: all of them.
+    cube
+        A FORCE datacube grid instead of ``like``: anything ``zeit.datacube_grid`` takes (its dict, a datacube folder or
+        ``datacube-definition.prj``, ``"GLANCE7-EU"``, or ``"GLANCE7"`` when the scenes are in one continent). Every scene
+        is put on the cells of the datacube (its projection, ``cube_resolution`` apart, from ``ORIGIN_MAP``), as
+        ``zeit.to_force_cube`` puts them, but as one raster: that of the cells that hold the scenes, or of the tile
+        ``cube_tile``. Not together with ``like``.
+    cube_tile
+        With ``cube``: one tile of the datacube, ``"X0031_Y0024"`` or ``(31, 24)``, instead of the footprint of the scenes.
+    cube_resolution
+        With ``cube``: the cells in map units (default: the grid's ``resolution``, else that of the first scene).
 
     Returns
     -------
@@ -180,11 +251,17 @@ def load_level2_series(out_dir: Any, *, mask: Optional[str] = "force", like: Any
     """
     if mask not in _MASKS:
         raise ValueError(f"mask must be 'force' or None, got {mask!r}")
+    if cube is not None and like is not None:
+        raise ValueError("give like= or cube=, not both: either sets the grid of the cube")
+    if cube is None and (cube_tile is not None or cube_resolution is not None):
+        raise ValueError("cube_tile= and cube_resolution= go with cube=")
     if chunks is None:
         chunks = "auto"
     out_dir = Path(os.path.expanduser(os.fspath(out_dir)))
     scenes = _scenes(out_dir, products)
-    _check(scenes, like)
+    _check(scenes, like if cube is None else True)
+    if cube is not None:
+        like = _cube_like(scenes, cube, cube_tile, cube_resolution)
     times = pd.DatetimeIndex([_utc_naive(s["marker"]["datetime"]) for s in scenes]).as_unit("ns")
     order = np.argsort(times.values, kind="stable")
     scenes = [scenes[i] for i in order]
@@ -222,7 +299,8 @@ def level2_series(tile: Optional[str] = None, start: Any = None, end: Any = None
                   max_cloud: float = 100.0, products: Any = None, dem: Any = "glo30",
                   level2_kw: Optional[Dict[str, Any]] = None, mask: Optional[str] = "force", like: Any = None,
                   resampling: str = "auto", chunks: Any = "auto", keep_safe: bool = False, safe_dir: Any = None,
-                  n_jobs: int = 8, verbose: bool = True) -> xr.DataArray:
+                  n_jobs: int = 8, verbose: bool = True, cube: Any = None, cube_tile: Any = None,
+                  cube_resolution: Optional[float] = None) -> xr.DataArray:
     """Sentinel-2 L1C scenes of a tile to surface reflectance, one scene at a time, and the series as one lazy cube.
 
     The whole chain in one call: ``zeit.find_l1c`` (or the ``products`` given), ``zeit.download_l1c`` and, once for the
@@ -247,8 +325,9 @@ def level2_series(tile: Optional[str] = None, start: Any = None, end: Any = None
     level2_kw
         Options of ``zeit.level2`` (``brdf``, ``aod``, ``fmask``, ``merge``...), not ``safe``, ``dem`` or ``n_jobs``. A folder
         written with other options is an error.
-    mask, like, resampling, chunks
-        As in ``zeit.load_level2_series``.
+    mask, like, resampling, chunks, cube, cube_tile, cube_resolution
+        As in ``zeit.load_level2_series``: ``like`` puts every scene on the grid of a raster, ``cube`` on the cells of a FORCE
+        datacube (``zeit.datacube_grid``).
     keep_safe
         Keep the downloaded ``.SAFE`` folders (default: deleted once the scene is done).
     safe_dir
@@ -290,6 +369,8 @@ def level2_series(tile: Optional[str] = None, start: Any = None, end: Any = None
     """
     if mask not in _MASKS:
         raise ValueError(f"mask must be 'force' or None, got {mask!r}")
+    if cube is not None and like is not None:
+        raise ValueError("give like= or cube=, not both: either sets the grid of the cube")
     table = run_series(tile, start, end, out_dir, max_cloud=max_cloud, products=products, dem=dem, level2_kw=level2_kw,
                        keep_safe=keep_safe, safe_dir=safe_dir, n_jobs=n_jobs, verbose=verbose)
     out_dir = Path(os.path.expanduser(os.fspath(out_dir)))
@@ -298,7 +379,8 @@ def level2_series(tile: Optional[str] = None, start: Any = None, end: Any = None
     failed = [str(p) for p, s in zip(table["product"], table["status"]) if s == "failed"]
     if not ok:
         raise RuntimeError(f"level2_series: no scene succeeded ({len(failed)} failed); see {journal}")
-    cube = load_level2_series(out_dir, products=ok, mask=mask, like=like, resampling=resampling, chunks=chunks)
-    cube.attrs["failed"] = failed
-    cube.attrs["journal"] = str(journal)
-    return cube
+    series = load_level2_series(out_dir, products=ok, mask=mask, like=like, resampling=resampling, chunks=chunks,
+                                cube=cube, cube_tile=cube_tile, cube_resolution=cube_resolution)
+    series.attrs["failed"] = failed
+    series.attrs["journal"] = str(journal)
+    return series

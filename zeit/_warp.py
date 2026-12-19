@@ -855,9 +855,11 @@ class _Warp:
     the same bits. Every plane (date, band) has a validity mask of its own."""
 
     def __init__(self, src_shape, src_t, src_crs, dst_t, dst_shape, dst_crs, method, src_nodata, dst_nodata, dtype,
-                 tolerance, n_threads, fill=None, keep=None):
+                 tolerance, n_threads, fill=None, keep=None, kernel_scales=None):
         """``dst_nodata`` None: no destination NoData, the cells outside are ``fill``. ``keep``: (rows, columns)
-        of the source, True for the cells that take part (a cutline); the others are left out as NoData is."""
+        of the source, True for the cells that take part (a cutline); the others are left out as NoData is.
+        ``kernel_scales`` ``(xscale, yscale)``: GDAL's ``dfXScale`` and ``dfYScale`` of a caller that gives the warper its
+        source window (``WarpRegionToBuffer`` with a window, as FORCE does) instead of the one ``gdalwarp`` computes."""
         self.src_shape, self.shape = src_shape, dst_shape
         self.src_nodata, self.dst_nodata, self.dtype = src_nodata, dst_nodata, dtype
         self.fill = dst_nodata if fill is None else fill
@@ -873,7 +875,10 @@ class _Warp:
         self.area = method in _AREA_METHODS
         self.offset = 0.0 if self.area else 0.5
         self.extra = 1 if self.area else 0
-        *self.scales, self.source_window = _kernel_scales(self.points, src_shape, dst_shape, method, translation)
+        if kernel_scales is None:
+            *self.scales, self.source_window = _kernel_scales(self.points, src_shape, dst_shape, method, translation)
+        else:
+            self.scales, self.source_window = tuple(float(v) for v in kernel_scales), None
         self.scales = tuple(self.scales)
         if self.points.same:
             self.kind = _AFFINE
@@ -1357,13 +1362,13 @@ def _method(da: xr.DataArray, resampling: str) -> str:
 
 def to_grid(da: xr.DataArray, grid: Grid, resampling: str = "auto", *, tolerance: float = 0.125,
             n_threads: Optional[int] = None, nodata: Any = None, dtype: Any = None,
-            cutline: Optional[Cutline] = None) -> xr.DataArray:
+            cutline: Optional[Cutline] = None, kernel_scales: Optional[Tuple[float, float]] = None) -> xr.DataArray:
     """``da`` (``(..., y, x)``, georeferenced) on ``grid``: its CRS, cells and the grid's x and
     y coordinates. The dims before ``y``/``x`` are kept, every plane warped on its own;
     a lazy cube stays lazy. ``resampling="auto"``: the nearest cell for integers, bilinear
     for floats, the nearest cell for QA bands (``QA_BANDS``) whatever their type.
     ``nodata`` (None, ``"source"`` or a number), ``dtype`` and ``cutline`` (a ``Cutline``): see
-    ``load_raster``."""
+    ``load_raster``. ``kernel_scales``: the kernel's scale along x and y when the caller fixes it (see ``_Warp``)."""
     if da.rio.crs is None:
         raise ValueError("load_raster(like=): the data has no CRS, so it cannot be put on another grid")
     if "y" not in da.dims or "x" not in da.dims:
@@ -1379,18 +1384,20 @@ def to_grid(da: xr.DataArray, grid: Grid, resampling: str = "auto", *, tolerance
         qa = [i for i, name in enumerate(names) if name in QA_BANDS]
         if qa and len(qa) < len(names):
             other = [i for i in range(len(names)) if i not in qa]
-            parts = [_to_grid(da.isel(band=qa), grid, "nearest", tolerance, n_threads, nodata, dtype, cutline),
+            parts = [_to_grid(da.isel(band=qa), grid, "nearest", tolerance, n_threads, nodata, dtype, cutline,
+                              kernel_scales),
                      _to_grid(da.isel(band=other), grid, _method(da, "auto"), tolerance, n_threads, nodata, dtype,
-                              cutline)]
+                              cutline, kernel_scales)]
             out = xr.concat(parts, dim="band", coords="minimal", compat="override", join="override")
             return out.isel(band=np.argsort(qa + other))
         if qa:
-            return _to_grid(da, grid, "nearest", tolerance, n_threads, nodata, dtype, cutline)
-    return _to_grid(da, grid, _method(da, resampling), tolerance, n_threads, nodata, dtype, cutline)
+            return _to_grid(da, grid, "nearest", tolerance, n_threads, nodata, dtype, cutline, kernel_scales)
+    return _to_grid(da, grid, _method(da, resampling), tolerance, n_threads, nodata, dtype, cutline, kernel_scales)
 
 
 def _to_grid(da: xr.DataArray, grid: Grid, method: str, tolerance: float, n_threads: Optional[int], nodata: Any = None,
-             dtype: Any = None, cutline: Optional[Cutline] = None) -> xr.DataArray:
+             dtype: Any = None, cutline: Optional[Cutline] = None,
+             kernel_scales: Optional[Tuple[float, float]] = None) -> xr.DataArray:
     src_t = transform_of(da)
     if src_t.b or src_t.d or grid.transform.b or grid.transform.d:
         raise ValueError("load_raster(like=): rotated grids are not supported")
@@ -1423,7 +1430,7 @@ def _to_grid(da: xr.DataArray, grid: Grid, method: str, tolerance: float, n_thre
     else:
         warp = _Warp((h, w), src_t, src_crs, grid.transform, (dh, dw), grid.crs, method, plan.src_nodata,
                      plan.kernel_nodata, plan.work, float(tolerance), resolve_threads(n_threads), fill=plan.fill,
-                     keep=keep)
+                     keep=keep, kernel_scales=kernel_scales)
         out = warp.lazy(values, _task_size(values)) if hasattr(values, "dask") else warp.in_memory(values)
     out = _converted(out, plan.dtype)
     out = out.reshape(lead_shape + (dh, dw))

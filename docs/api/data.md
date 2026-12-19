@@ -676,6 +676,47 @@ eu = zeit.datacube_grid(projection="GLANCE7-EU", resolution=30)
 zeit.datacube_continents("GLANCE7", like=(5, 34, 15, 46))          # ['AF', 'EU']
 ```
 
+### `to_force_cube` { .api }
+
+<!-- sig: zeit.to_force_cube -->
+```python
+zeit.to_force_cube(
+    scene, root, *, grid, resampling="cubic", max_cloud_tile=None, resolution=None,
+    tiles=None, sensor=None, date=None, merge=True, n_jobs=8, verbose=False,
+)
+```
+
+A Level 2 scene reprojected to a datacube grid and cut into tiles, as `force-l2ps` writes it with `DO_REPROJ = TRUE` and `DO_TILE = TRUE`. Exported as `zeit.to_force_cube`. The BOA and the QAI are warped to the grid, and each tile the scene touches is `<root>/X0031_Y0024/<YYYYMMDD>_LEVEL2_<SENSOR>_BOA.tif` and `..._QAI.tif`, the files `zeit.load_force_ard` and FORCE's higher-level modules read. `datacube-definition.prj` goes in `root` (in the folder of the continent for GLANCE-7). Returns, for each cube written, `{"written", "empty", "cloudy", "files"}`.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `scene` | `Dataset`, folder, or FORCE BOA file | required | What `zeit.level2` returned, or the folder it was saved in (`boa.tif`, `qai.tif`, and the `.zeit-level2.json` of `level2_series`, which has the sensor and the date). Also a FORCE Level 2 product that was not reprojected (`DO_REPROJ = FALSE`): the `..._BOA.tif` or its folder; its band metadata is copied. |
+| `root` | path | required | Folder of the datacube (created). |
+| `grid` | anything `datacube_grid` takes | required | The dict, a datacube folder or `datacube-definition.prj`, `"GLANCE7"` (one cube per continent the scene touches, in `<root>/europe`, `<root>/africa`...) or `"GLANCE7-EU"` (one continent; a warning and no files if the scene is not in it). |
+| `resampling` | `"cubic"`, `"bilinear"`, `"nearest"` | `"cubic"` | `RESAMPLING` (`CC`, `BL`, `NN`, also accepted) of the BOA. The QAI is always nearest. |
+| `max_cloud_tile` | `float` | `None` | `MAX_CLOUD_COVER_TILE`, percent in [1, 100]: a tile where cloud, cloud buffer, cirrus or shadow are more than that of the valid pixels is not written. |
+| `resolution` | `float` | grid's, else 10 (Sentinel-2) or 30 (Landsat) | `RESOLUTION_SENTINEL2` / `RESOLUTION_LANDSAT`; the tile must be a multiple of it. |
+| `tiles` | `.til` file or list of `(x, y)` | `None` | `FILE_TILE`. |
+| `merge` | `bool` | `True` | A file of the same sensor and day already in the tile is merged, as FORCE does (see below). |
+
+</div>
+
+**What FORCE does, and so does this.** The warp is GDAL's, over the whole scene as one image whose extent is GDAL's suggested output aligned to the tiles (`warp_from_brick_to_unknown_brick`, `brick_io-cl.cpp`), with exact coordinates and the kernel scale of FORCE's call (the size of the destination over the source's: `gdalwarp` computes another window, which changes the values of a bilinear or cubic warp), the no data of the source being the fill of every band. A pixel with the OFF bit keeps that bit alone. Tiles are cut by `tile_level2` (`cube-ll.c`): a tile with no valid pixel is not written, and `max_cloud_tile` drops a tile with too much cloud. The files have FORCE's options (ZSTD, predictor 2, 256 x 256 tiles, band interleave, BigTIFF), band descriptions, no data (-9999 the BOA, 1 the QAI) and the metadata of the `FORCE` domain. When a file of the same sensor and day exists in the tile, the new scene is merged into it: the BOA is the mean of two valid values (cut toward zero), a value valid on one side only is kept; the QAI takes the most restrictive flags (`merge_qai_from_values`: off is the AND, the cloud state and aerosol the larger, illumination the smaller, the other flags the OR).
+
+**GLANCE-7 and the allowed tiles.** For GLANCE-7 FORCE writes every tile of the box of the scene that has valid pixels; the list of allowed tiles is not used when writing the Level 2 (only by the higher-level modules), and neither is it here.
+
+**Not written:** the optional products of `force-l2ps` (`DST`, `VZN`, `HOT`, `AOD`, `WVP`, `OVV`, the provenance), Landsat bands from a Zeit scene (a FORCE file is accepted), and the Equi7 grid (see `datacube_grid`). A second scene of the same day is merged by calling the function again with the same `root`.
+
+```python
+l2 = zeit.level2(safe, dem=dem)
+zeit.to_force_cube(l2, "cube", grid="GLANCE7", resampling="cubic", max_cloud_tile=75)
+zeit.to_force_cube("l2_20230728", "cube", grid=zeit.datacube_grid(projection="EPSG:3035", tile_size=30000))
+```
+
+`level2_series` and `load_level2_series` take the same grid as `cube=` (instead of `like=`): every scene is put on the cells of the datacube, as one raster covering the scenes (`cube_tile="X0031_Y0024"` or `(31, 24)` for one tile, `cube_resolution=` for other cells).
+
 ### `save_force_tsa` { .api }
 
 <!-- sig: zeit.save_force_tsa -->
