@@ -226,8 +226,8 @@ def fmask_flags(
     compat: bool = False,
     n_jobs: int = 8,
     cloud_buffer: float = 300.0,
-    shadow_buffer: float = 0.0,
-    snow_buffer: float = 0.0,
+    shadow_buffer: float = 90.0,
+    snow_buffer: float = 30.0,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
     """The cloud, shadow, snow and water bits of the QAI (``int16`` ``(nrows, ncols)``, 10 m) from Zeit's own Fmask 4.7
     (``zeit._core.fmask_run``), and a dict of what it did.
@@ -454,8 +454,8 @@ def _level2_arrays(
     coreg_band: str = "BROADNIR",
     coreg_ref_band: Any = None,
     cloud_buffer: float = 300.0,
-    shadow_buffer: float = 0.0,
-    snow_buffer: float = 0.0,
+    shadow_buffer: float = 90.0,
+    snow_buffer: float = 30.0,
 ) -> Dict[str, Any]:
     """The Level 2 products of the scene: ``boa`` ``(10, nrows, ncols)`` ``int16`` (reflectance x 10000, ``-9999`` no data),
     ``qai``, ``dst``, ``vzn``, ``hot``, ``aod``, ``wvp`` ``(nrows, ncols)`` ``int16``, the scene's water vapour and AOD, the
@@ -576,8 +576,8 @@ def level2(
     coreg_band: str = "BROADNIR",
     coreg_ref_band: Any = None,
     cloud_buffer: float = 300.0,
-    shadow_buffer: float = 0.0,
-    snow_buffer: float = 0.0,
+    shadow_buffer: float = 90.0,
+    snow_buffer: float = 30.0,
 ):
     """The atmospheric correction of a Sentinel-2 Level 1C scene to surface reflectance: FORCE's ``force-l2ps``.
 
@@ -630,12 +630,12 @@ def level2(
         (cloud state 1 of the ``qai``) around the confident cloud (state 2). The radius in pixels is ``int(cloud_buffer / 10)``
         on the 10 m grid and the shape is FORCE's midpoint circle (``zeit.buffer_mask(..., force=True)``). ``0`` has no ring.
     shadow_buffer
-        FORCE's ``SHADOW_BUFFER``, in metres (default 0: no buffer; FORCE's example value is 90): the shadow of the Fmask is
+        FORCE's ``SHADOW_BUFFER``, in metres (default 90, FORCE's example value; 0 for no buffer, the default before this was changed): the shadow of the Fmask is
         dilated and the dilated shadow sets the shadow bit of the ``qai``, also on cloud pixels, as FORCE does. The Fmask
         has its own 3 pixel (60 m) shadow buffer, which stays; this one comes on top of it. Shadow pixels closer to the edge of the image than the
         radius are lost, as in FORCE.
     snow_buffer
-        FORCE's ``SNOW_BUFFER``, in metres (default 0: no buffer; FORCE's example value is 30): the same for the snow bit.
+        FORCE's ``SNOW_BUFFER``, in metres (default 30, FORCE's example value; 0 for no buffer, the default before this was changed): the same for the snow bit.
         All three are used only when the Fmask runs (not with ``flags=`` or ``fmask=False``). They must be numbers of 0 or more;
         FORCE's ``CIRRUS_BUFFER`` is not offered because Zeit does not flag cirrus. ``attrs`` has them as ``fmask_cloud_buffer_m``,
         ``fmask_shadow_buffer_m`` and ``fmask_snow_buffer_m``.

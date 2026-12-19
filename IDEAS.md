@@ -4812,7 +4812,9 @@ definição (WKT, origem geográfica, tamanho do tile; o que o `force-cube-init`
   - A sombra e a neve dilatadas marcam o bit em todo pixel observado, também sob nuvem, como o
     FORCE faz.
   - `0` desliga. Os padrões reproduzem a saída de antes bit a bit.
-  - O FORCE do exemplo usa 90 e 30. Trocar os padrões é decisão a tomar.
+  - O FORCE do exemplo usa 90 e 30. *(2026-12-19: o usuário decidiu trocar. Os padrões agora são
+    300/90/30, e `shadow_buffer=0, snow_buffer=0` dá o QAI de antes. O digest do
+    `level2_series` recusa uma pasta antiga com os novos padrões e a aceita com 0/0.)*
   - `level2_series(level2_kw=)` repassa os buffers, e o digest do marker inclui os novos.
 - **Contra o FORCE** (`benchmarks/vs_originals/level2_buffers.py`, mesma granule sintética da
   29h): a dilatação do Zeit sobre as máscaras do próprio FORCE (rodada 300/0/0) reproduz as

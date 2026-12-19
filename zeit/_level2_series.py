@@ -108,8 +108,24 @@ def _canon(value: Any) -> Any:
     return str(value)
 
 
+_BUFFER_DEFAULTS = dict(cloud_buffer=300.0, shadow_buffer=90.0, snow_buffer=30.0)  # those of zeit.level2 (a test keeps them equal)
+
+
+def _effective_kw(level2_kw: Dict[str, Any]) -> Dict[str, Any]:
+    """``level2_kw`` with the three mask buffers filled in from the defaults of ``zeit.level2``, so that a change of those
+    defaults changes the digest and a folder written with the earlier ones (shadow and snow 0) is not reused silently."""
+    return {**_BUFFER_DEFAULTS, **level2_kw}
+
+
+#: The buffers before shadow 90 and snow 30 became the defaults: a buffer at this value is left out of the digest, so a folder
+#: written then (whose digest has no buffer) is still taken when ``level2_kw`` asks for ``shadow_buffer=0, snow_buffer=0``.
+_BUFFER_LEGACY = dict(cloud_buffer=300.0, shadow_buffer=0.0, snow_buffer=0.0)
+
+
 def _digest(level2_kw: Dict[str, Any], dem_source: str) -> str:
-    text = json.dumps({"level2_kw": _canon(level2_kw), "dem": dem_source}, sort_keys=True)
+    kw = {k: v for k, v in _effective_kw(level2_kw).items()
+          if not (k in _BUFFER_LEGACY and isinstance(v, (int, float)) and not isinstance(v, bool) and float(v) == _BUFFER_LEGACY[k])}
+    text = json.dumps({"level2_kw": _canon(kw), "dem": dem_source}, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -216,7 +232,10 @@ def run_series(tile: Optional[str] = None, start: Any = None, end: Any = None, o
     for i in scenes:
         marker = _read_json(folders[i] / MARKER) if folders[i].is_dir() else None
         if marker is not None and marker.get("params_digest") != digest:
-            raise FileExistsError(f"{folders[i]} was written with other options (level2_kw or DEM); choose another out_dir")
+            raise FileExistsError(f"{folders[i]} was written with other options (level2_kw or DEM, or by a version of zeit "
+                                  "with other mask buffer defaults: shadow_buffer 0 and snow_buffer 0 before 90 and 30, which "
+                                  "level2_kw=dict(shadow_buffer=0, snow_buffer=0) takes again); choose another out_dir, or delete "
+                                  "this folder to process it again")
         resumed[i] = marker is not None
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -278,7 +297,7 @@ def run_series(tile: Optional[str] = None, start: Any = None, end: Any = None, o
                 ds.zeit.save(part)
                 seconds = time.time() - t0
                 _write_json(part / MARKER, dict(
-                    params_digest=digest, params=dict(level2_kw=_json_safe(level2_kw), dem=dem_source),
+                    params_digest=digest, params=dict(level2_kw=_json_safe(_effective_kw(level2_kw)), dem=dem_source),
                     product=result.at[i, "product"], datetime=str(result.at[i, "datetime"]),
                     tile=result.at[i, "tile"], baseline=result.at[i, "baseline"], platform=result.at[i, "platform"],
                     attrs=_json_safe(dict(ds.attrs)), seconds=round(seconds, 3), zeit_version=_version()))

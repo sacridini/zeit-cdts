@@ -182,6 +182,23 @@ def test_other_options_raise_before_any_work(stub, tmp_path):
     assert stub.of("level2") == [] and stub.of("download_l1c") == []
 
 
+def test_a_folder_of_the_old_buffer_defaults_is_refused(stub, tmp_path):
+    import hashlib
+    import json
+
+    stub.state["find"] = frame(NAMES)
+    run_series("23LKC", "2023-07-01", "2023-07-31", tmp_path, verbose=False)
+    old = hashlib.sha256(json.dumps({"level2_kw": {}, "dem": "glo30"}, sort_keys=True).encode()).hexdigest()
+    for marker in tmp_path.rglob(MARKER):  # a marker as the version before shadow 90 and snow 30 wrote it
+        data = json.loads(marker.read_text())
+        data["params_digest"] = old
+        marker.write_text(json.dumps(data))
+    stub.calls.clear()
+    with pytest.raises(FileExistsError, match="mask buffer defaults"):
+        run_series("23LKC", "2023-07-01", "2023-07-31", tmp_path, verbose=False)
+    assert stub.of("level2") == []
+
+
 def test_duplicates_keep_the_newest_processing(stub, tmp_path):
     old, new = name(5, "0500"), name(5, "0509")
     same_a, same_b = name(15, "0509", "20230715T145717"), name(15, "0509", "20230716T090000")

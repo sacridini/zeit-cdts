@@ -184,9 +184,12 @@ def test_level2_has_the_parameters_with_their_defaults():
     import inspect
 
     p = inspect.signature(_level2.level2).parameters
-    assert (p["cloud_buffer"].default, p["shadow_buffer"].default, p["snow_buffer"].default) == (300.0, 0.0, 0.0)
+    assert (p["cloud_buffer"].default, p["shadow_buffer"].default, p["snow_buffer"].default) == (300.0, 90.0, 30.0)
     q = inspect.signature(_level2.fmask_flags).parameters
-    assert (q["cloud_buffer"].default, q["shadow_buffer"].default, q["snow_buffer"].default) == (300.0, 0.0, 0.0)
+    assert (q["cloud_buffer"].default, q["shadow_buffer"].default, q["snow_buffer"].default) == (300.0, 90.0, 30.0)
+    from zeit import _level2_series as s
+
+    assert s._BUFFER_DEFAULTS == {k: p[k].default for k in ("cloud_buffer", "shadow_buffer", "snow_buffer")}
 
 
 def test_level2_series_accepts_the_buffers_in_level2_kw_and_the_digest_depends_on_them():
@@ -194,5 +197,25 @@ def test_level2_series_accepts_the_buffers_in_level2_kw_and_the_digest_depends_o
 
     s._check_level2_kw({"cloud_buffer": 150.0, "shadow_buffer": 90.0, "snow_buffer": 30.0})
     d0 = s._digest({}, "d")
-    d1 = s._digest({"shadow_buffer": 90.0}, "d")
+    d1 = s._digest({"shadow_buffer": 60.0}, "d")
     assert d0 != d1
+    # the digest has the effective buffers: the defaults spelled out are the same, the old defaults (0, 0) are not
+    assert d0 == s._digest({"shadow_buffer": 90.0, "snow_buffer": 30.0, "cloud_buffer": 300.0}, "d")
+    assert d0 != s._digest({"shadow_buffer": 0.0, "snow_buffer": 0.0}, "d")
+    assert s._effective_kw({"topography": False}) == {"topography": False, "cloud_buffer": 300.0, "shadow_buffer": 90.0,
+                                                      "snow_buffer": 30.0}
+
+
+def test_a_folder_written_before_the_new_defaults_is_not_reused(tmp_path):
+    import hashlib
+    import json
+
+    from zeit import _level2_series as s
+
+    old = hashlib.sha256(json.dumps({"level2_kw": {"topography": False}, "dem": "glo30"}, sort_keys=True).encode()).hexdigest()
+    assert old != s._digest({"topography": False}, "glo30")
+    # asking for the buffers of then (shadow and snow 0, cloud 300) takes the old folder again
+    assert old == s._digest({"topography": False, "shadow_buffer": 0.0, "snow_buffer": 0}, "glo30")
+    assert old == s._digest({"topography": False, "shadow_buffer": 0, "snow_buffer": 0, "cloud_buffer": 300}, "glo30")
+    assert old != s._digest({"topography": False, "shadow_buffer": 0.0}, "glo30")       # snow 30, the new default
+    assert old != s._digest({"topography": False, "shadow_buffer": 0, "snow_buffer": 0, "cloud_buffer": 150}, "glo30")
