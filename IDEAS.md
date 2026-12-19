@@ -4605,6 +4605,10 @@ O desenho:
   - `~/force-bin/force-higher-level` é a 3.11.00.
 
   Lembrar das duas armadilhas da 23: o `OMP_NUM_THREADS` e o shim de tempo.
+- **Pendente (2026-12-19): os cinco `.prm` reais ainda não estão disponíveis.** O usuário vai
+  mandá-los depois. Até lá, o aceite usa os `.prm` que o FORCE rodou no cubo sintético e as
+  reconstruções em `tests/data/force_prm/`. Quando os reais chegarem, roda-se o passo abaixo com
+  eles.
 - **Os cinco `.prm`.** Com os caminhos trocados e um tile, rodam no `force-higher-level` sobre o
   cubo sintético do `force_tsa_cube.py` (Sentinel-2A e LND08). As mesmas `.prm` rodam no
   `zeit.force_tsa`.
