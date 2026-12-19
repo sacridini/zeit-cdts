@@ -4858,8 +4858,45 @@ uma constante). O que falta:
 O acesso é o obstáculo de sempre: o L1 do Landsat C2 pede login no USGS, e o Planetary Computer só
 tem o MSS. O `find_l1c`/`download_l1c` do Landsat depende disso; decidir a fonte antes de começar.
 
+*(2026-12-19: o usuário pediu outra fonte, que não o login do USGS.)* Fontes conferidas:
+
+- O STAC do LandsatLook (`landsatlook.usgs.gov/stac-server`, coleção `landsat-c2l1`) é aberto
+  para busca.
+  - Os arquivos (`landsatlook.usgs.gov/data/...`) redirecionam para o login do ERS do USGS;
+    testado em 2026-12-19.
+- O bucket público do Google (`gcp-public-data-landsat`) tem só a Collection 1. A Collection 2
+  está num bucket *requester pays* do Google.
+- O AWS `usgs-landsat` também é *requester pays*: pede uma conta AWS e o download é cobrado de quem
+  baixa.
+- O Earth Engine tem o L1 do C2 (`LANDSAT/LC08/C02/T1`...), com conta do GEE.
+- O Copernicus Data Space tem produtos Landsat processados pela ESA, com conta do Copernicus. O
+  formato e a coleção ainda não foram conferidos.
+
+Falta o usuário escolher entre essas.
+
 O aceite é contra o `force-l2ps` nas mesmas cenas (L8 e L9; L5 e L7 depois), produto a produto, e
 contra o L2 do USGS como referência independente, como na 23g.
+
+**29k, a detecção de cirrus do FORCE no `level2`** (pedida pelo usuário em 2026-12-19 para
+registro; ainda não começada). Hoje o Fmask do Zeit nunca marca cirrus (estado 3 do QAI). O
+FORCE marca, e na granule sintética da 29h foram 5,98 milhões de pixels.
+
+- No FORCE:
+  - a detecção vem do `cloud-ll.c` (~104-117): o TOA da B10 contra o limiar `70 + 70·z²`
+    (conferir no fonte o que é `z` e a escala);
+  - o `CIRRUS_BUFFER` (`param-ll.c:84`, padrão 0) e as prioridades do `finalize_cloud`
+    (~145-158): cirrus só onde não há nuvem dilatada.
+- No Zeit:
+  - `cirrus=` no `level2`, mais `cirrus_buffer=` em metros, como os outros buffers da 29i;
+  - no core, no `to_qai_buffers` (`fmask/run.rs`).
+- **Muda o QAI padrão**, como a troca dos padrões da 29i: decidir o padrão, provavelmente o do
+  FORCE, ligado. Isso deve ser dito na página da versão, junto com a forma de obter o resultado
+  antigo. O marker do `level2_series` também tem de separar as pastas antigas.
+- Aceite:
+  - contra o `force-l2ps` com as flags do próprio FORCE, como na 29i: o estado 3 pixel a pixel na
+    granule sintética e numa cena real;
+  - o efeito no acordo da máscara com o FORCE (hoje 98,1 % na 23LKC).
+- O Landsat (29j) tem a B9, e o mesmo código serve aos dois.
 
 ### Ordem e tamanho
 
