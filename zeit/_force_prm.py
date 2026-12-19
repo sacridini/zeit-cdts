@@ -906,8 +906,11 @@ class ForceTsaPlan:
         sel.append(f"X_TILE_RANGE {t['x_tiles'][0]} {t['x_tiles'][1]}, Y_TILE_RANGE {t['y_tiles'][0]} {t['y_tiles'][1]}")
         lines.append("  tiles  " + "; ".join(sel))
         o = self.options
-        lines.append(f"  n_jobs {o['n_jobs'] if o['n_jobs'] is not None else '(the executor\'s)'}   block {o['chunk_size'] or 'whole tile'}   resolution {o['resolution']:g} (checked against the ARD)"
-                     f"   on error {o['on_error']}")
+        n_jobs_str = o["n_jobs"] if o["n_jobs"] is not None else "(the executor's)"
+        lines.append(
+            f"  n_jobs {n_jobs_str}   block {o['chunk_size'] or 'whole tile'}   resolution {o['resolution']:g} (checked against the ARD)"
+            f"   on error {o['on_error']}"
+        )
         lines += ["", "For each tile:", "", "  " + self.load.line()]
         if self.load.note:
             lines.append(f"      # {self.load.note}")
