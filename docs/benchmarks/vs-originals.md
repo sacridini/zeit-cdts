@@ -213,7 +213,7 @@ Overview of every port from **FORCE 3.11.00** (David Frantz, GPL-3.0-or-later) d
 | **Tasseled Cap** (`tasseled_cap`) | `TC-*` & R `RStoolbox` 1.0.2.2 | **100% identical** (70.9M values, 0 off by 1); ≤1e-7 vs RStoolbox (OLI/ETM+) | 3.6× (1t) / 2.4× (6t) | [Tasseled Cap](#tasseled-cap-vs-rstoolbox-and-force) |
 | **ImproPhe** (`improphe`) | `CF-ImproPhe` & `L2-ImproPhe` | **100% identical** (`force=True`, GSL CBLAS); 99.997%–100% vs OpenBLAS | 1.5×–2.1× (1t) / 1.2×–2.4× (6t) | [ImproPhe](#improphe-vs-force) |
 | **S2 Resolution Merge & STARFM** (`sentinel2_resmerge`, `starfm`) | `resmerge-ll.c` | **100% identical** (`force=True`, max \|diff\| = 0); **0 diffs** in general `starfm` | Reg 5.9×/7.0×; Imp 0.6×/0.8×; STARFM 0.7×/2.2× | [Resolution merge](#the-resolution-merge-vs-force) |
-| **Parallax Cloud Test & Buffer** (`parallax_clouds`, `cloud_displacement_index`, `buffer_mask`) | `cloud_parallax` & `buffer_` | **100% identical** cloud mask, **bit-for-bit** CDI, **100% identical** buffer (`force=True`) | Core 1.0×; buffer 6.3×/6.9× | [Parallax & buffer](#the-parallax-cloud-test-and-the-cloud-buffer-vs-force) |
+| **Parallax Cloud Test & Buffer** (`parallax_clouds`, `cloud_displacement_index`, `buffer_mask`) | `cloud_parallax` & `buffer_` | **100% identical** cloud mask, **bit-for-bit** CDI, **100% identical** buffer (`force=True`) | Core 1.0×; buffer **229×/193×** | [Parallax & buffer](#the-parallax-cloud-test-and-the-cloud-buffer-vs-force) |
 
 ### FORCE (TSA)
 
@@ -368,6 +368,10 @@ After this comparison the writer gives `(short)` of an undefined value as FORCE 
 | 8 threads | | 0.38 | | 0.39 |
 
 (FORCE's compute stage: 1.47 s without and 4.22 s with the filter with 1 thread, 0.40 and 0.98 s with 6.) **Zeit is as fast as FORCE here, and a little faster with 6 threads.** The same arithmetic as FORCE's loop in Rust, and the masks are the same (the tests above are unchanged). The core reads the cube as it is, (time, pixels), with no transposition by the caller: each thread copies a block of 64 pixels into series in a buffer that stays in its cache, screens them and writes the masks back; the residual runs in int32 where it cannot overflow (the int64 expression otherwise, a unit test compares the two on 200,000 draws), and the counts of removed and restored come from the core. Before that the call took 3.74 s with 1 thread and 1.08 s with 6 (the core alone 3.23 and 0.58 s: 0.5 s of the call went to the int16 conversion and to the transposes of a (325, 250,000) cube into series and back). `benchmarks/vs_originals/force_noise_timing.py`.
+
+**Zero-copy tile scaling for STAC & GEE (`screen_noise_cube_u16`/`f32`/`f64`).** For unscaled `uint16`/`float32`/`float64` cubes with per-date `scale` and `offset`, the compiled core now pre-folds `s_t = scale[t] * mult` and `o_t = offset[t] * mult` once per date and evaluates `raw * s_t + o_t` directly inside the 64-pixel L1-cache tile loop (eliminating intermediate full-cube float64 allocation and avoiding the IEEE-754 `-0.1` ULP truncation error on Sentinel-2 PB 04.00, where `(5100 * 1e-4 - 0.5) * 10000.0 = 99.99999999999998` truncated to `99` instead of `100`). Validated against FORCE 3.11.00 `force-higher-level`: **0 pixels differ** vs `zeit.screen_noise` and **0 pixels differ** vs FORCE `noise_tss` on `noise-sen2a` (325 × 100 × 100 = 3.25M observations: `removed=98,122, restored=183,744`) for both STAC `u16 + scale/offset` and GEE `_filter_dense_stack_noise`; **0 pixels differ** vs `screen_noise` on `noise-lnd08` (`removed=86,845, restored=178,377`).
+
+On `tsa-bench` (325 × 500 × 500, `no_power_throttling`), vs FORCE 3.11.00 (`2.750 s` at 1T / `0.582 s` at 6T): Zeit STAC `u16` (including on-the-fly `scale`/`offset` conversion) runs in **`2.737 s`** (1T, 1.00×) / **`0.507 s`** (6T, **1.15×**, down from `2.065 s`) / **`0.436 s`** (8T, **1.33× vs FORCE 6T**); raw `i16` runs in **`2.625 s`** (1T) / **`0.481 s`** (6T) / **`0.406 s`** (8T).
 
 ### The executor against `force-higher-level`
 
@@ -606,9 +610,9 @@ One thread and four threads of Zeit give the same mask (FORCE's threads do not r
 |:---|---:|---:|---:|---:|
 | `cloud_parallax` / `parallax_clouds`, the whole call | 246 | 449 | 85 | 257 |
 | the same, the compiled core alone | 246 | 253 | 85 | 80 |
-| `buffer_` / `buffer_mask`, radius 30, the cloud mask | 4,156 | 661 | 1,344 | 196 |
+| `buffer_` / `buffer_mask`, radius 30, the cloud mask | 4,119 | **18** (229×) | 1,158 | **6** (193×) |
 
-The parallax test costs the same in Zeit's core as in FORCE's C; Python's conversions of the cube are the rest. The buffer is 6 times faster on one thread and 7 with four: FORCE draws a disc from every True pixel (a time that grows with the cloud's area and the radius squared), Zeit looks up per row the nearest source in the disc's runs.
+The parallax test costs the same in Zeit's core as in FORCE's C; Python's conversions of the cube are the rest. For the buffer, `BufferPlan` precomputes each active row's capped horizontal distance to the nearest true pixel (`hdist: Vec<u16>`) **once** per image (skipping empty rows) and applies a branchless auto-vectorizable `*dst |= d <= b` pass per row offset, bringing 2048 × 2048 at `r = 30` from `772 ms / 194 ms` down to **`18 ms`** (1T, **229× vs FORCE**) / **`6 ms`** (4T, **193× vs FORCE**) with 0 pixels differing across all 9 mask/radius cases (`r = 1, 2, 3, 5, 7, 12, 15, 30`). For 3D STAC `clear_buffered` (60 × 512 × 512, SCL), fusing same-radius classes via `dilate(A ∪ B) = dilate(A) ∪ dilate(B)` and calling `_core.parallax.buffer_cube` once per distinct radius cut uniform `r = 9` (4 classes) from `2.077 s → 0.142 s` (1T, 14.6×) and `0.452 s → 0.105 s` (6T, 4.3×), and multi-class `30/9/3` from `1.872 s → 0.243 s` (1T, 7.7×) and `0.408 s → 0.120 s` (6T, 3.4×).
 
 ### Topographic correction vs RStoolbox, GDAL and terra
 

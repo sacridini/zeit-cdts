@@ -1,6 +1,6 @@
 //! zeit._core.parallax: the Python module (Sentinel-2 parallax cloud test and the buffer of a binary mask).
 
-use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray2, PyUntypedArrayMethods};
+use numpy::{PyArray1, PyArray2, PyArray3, PyArrayMethods, PyReadonlyArray2, PyReadonlyArray3, PyUntypedArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use zeit_core::parallax::{self, Scene};
@@ -99,6 +99,25 @@ fn buffer_batch<'py>(
     Ok(PyArray1::from_vec(py, out).reshape([ny, nx])?)
 }
 
+/// The true pixels of `mask` `(t, y, x)` bool buffered per slice by `radius` pixels with FORCE's midpoint circle;
+/// `force` is FORCE's code to the letter (pixels within `radius` of an edge are lost).
+#[pyfunction]
+#[pyo3(signature = (mask, radius, force = false, n_jobs = -1))]
+fn buffer_cube<'py>(
+    py: Python<'py>,
+    mask: PyReadonlyArray3<'py, bool>,
+    radius: usize,
+    force: bool,
+    n_jobs: i32,
+) -> PyResult<Bound<'py, PyArray3<bool>>> {
+    let [nt, ny, nx] = *mask.shape() else { unreachable!() };
+    let m = mask
+        .as_slice()
+        .map_err(|_| PyValueError::new_err("mask must be C-contiguous"))?;
+    let out = py.detach(|| parallax::buffer_cube(m, nt, nx, ny, radius, force, n_jobs));
+    Ok(PyArray1::from_vec(py, out).reshape([nt, ny, nx])?)
+}
+
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let m = PyModule::new(py, "parallax")?;
     m.add(
@@ -107,5 +126,6 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     )?;
     m.add_function(wrap_pyfunction!(parallax_batch, &m)?)?;
     m.add_function(wrap_pyfunction!(buffer_batch, &m)?)?;
+    m.add_function(wrap_pyfunction!(buffer_cube, &m)?)?;
     Ok(m)
 }

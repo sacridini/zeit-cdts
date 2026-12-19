@@ -434,10 +434,10 @@ def buffer_mask(
     if is_da and mask.dims[-2:] != ("y", "x"):
         raise ValueError(f"a DataArray mask needs the dimensions (..., y, x), got {mask.dims}")
     threads = resolve(n_jobs)
-    stack = values if values.ndim == 3 else values[None]
-    out = np.stack([_core.parallax.buffer_batch(np.ascontiguousarray(m), r, bool(force), threads) for m in stack])
-    if values.ndim == 2:
-        out = out[0]
+    if values.ndim == 3:
+        out = _core.parallax.buffer_cube(np.ascontiguousarray(values), r, bool(force), threads)
+    else:
+        out = _core.parallax.buffer_batch(np.ascontiguousarray(values), r, bool(force), threads)
     if not is_da:
         return out
     result = mask.copy(data=out)

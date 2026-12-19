@@ -1166,6 +1166,70 @@ def _noise_block(dat, valid, ce, scale, above, below, arithmetic, n_jobs):
     return _noise_block_counts(dat, valid, ce, scale, above, below, arithmetic, n_jobs)[0]
 
 
+def _noise_block_scaled_counts(
+    raw,
+    valid,
+    ce,
+    scale_per_date,
+    offset_per_date,
+    mult,
+    above,
+    below,
+    arithmetic,
+    n_jobs,
+    *,
+    raw_nodata=None,
+):
+    """Zero-copy noise screening directly on raw ``uint16``/``float32``/``float64`` cubes with per-date scaling.
+
+    Computes ``(raw * scale[t] + offset[t]) * mult`` in IEEE-754 float64 inside Rust's 64-pixel tile loop,
+    avoiding a full-cube float64 intermediate allocation.
+    """
+    from . import _core
+
+    t, ny, nx = raw.shape
+    valid = np.asarray(valid, dtype=bool)
+    if raw.size == 0:
+        return valid.copy(), 0, 0
+    s = np.ascontiguousarray(scale_per_date, dtype=np.float64)
+    o = np.ascontiguousarray(offset_per_date, dtype=np.float64)
+    r2 = np.ascontiguousarray(raw).reshape(t, -1)
+    v2 = np.ascontiguousarray(valid).reshape(t, -1)
+    ce_i32 = np.ascontiguousarray(ce, dtype=np.int32)
+    m = float(mult)
+    if raw.dtype == np.uint16:
+        rn = 0 if raw_nodata is None else int(raw_nodata)
+        mask, removed, restored = _core.tsa.screen_noise_cube_u16(
+            r2, v2, ce_i32, s, o, m, rn, above, below, _NODATA, arithmetic, n_jobs
+        )
+    elif raw.dtype == np.float32:
+        has_rn = raw_nodata is not None and np.isfinite(raw_nodata)
+        rn = float(raw_nodata) if has_rn else 0.0
+        mask, removed, restored = _core.tsa.screen_noise_cube_f32(
+            r2, v2, ce_i32, s, o, m, has_rn, rn, above, below, _NODATA, arithmetic, n_jobs
+        )
+    elif raw.dtype == np.float64:
+        has_rn = raw_nodata is not None and np.isfinite(raw_nodata)
+        rn = float(raw_nodata) if has_rn else 0.0
+        mask, removed, restored = _core.tsa.screen_noise_cube_f64(
+            r2, v2, ce_i32, s, o, m, has_rn, rn, above, below, _NODATA, arithmetic, n_jobs
+        )
+    else:
+        if raw.dtype.kind in "iu":
+            rn = 0 if raw_nodata is None else raw_nodata
+            x = np.where(raw != rn, raw.astype(np.float64) * s[:, None, None] + o[:, None, None], np.nan)
+        else:
+            bad = ~np.isfinite(raw)
+            if raw_nodata is not None and np.isfinite(raw_nodata):
+                bad |= raw == raw_nodata
+            x = np.where(bad, np.nan, raw.astype(np.float64) * s[:, None, None] + o[:, None, None])
+        d = _as_int16(x, m).reshape(t, -1)
+        mask, removed, restored = _core.tsa.screen_noise_cube(
+            d, v2, ce_i32, above, below, _NODATA, arithmetic, n_jobs
+        )
+    return mask.reshape(t, ny, nx), int(removed), int(restored)
+
+
 def _noise_block_counts(dat, valid, ce, scale, above, below, arithmetic, n_jobs):
     """The new mask, and the numbers of observations removed and restored (counted by the core)."""
     from . import _core
@@ -1174,6 +1238,17 @@ def _noise_block_counts(dat, valid, ce, scale, above, below, arithmetic, n_jobs)
     valid = np.asarray(valid, dtype=bool)
     if dat.size == 0:
         return valid.copy(), 0, 0
+    if scale is not None and dat.dtype in (np.float32, np.float64):
+        s = np.ones(t, dtype=np.float64)
+        o = np.zeros(t, dtype=np.float64)
+        r2 = np.ascontiguousarray(dat).reshape(t, -1)
+        v2 = np.ascontiguousarray(valid).reshape(t, -1)
+        ce_i32 = np.ascontiguousarray(ce, dtype=np.int32)
+        fn = _core.tsa.screen_noise_cube_f32 if dat.dtype == np.float32 else _core.tsa.screen_noise_cube_f64
+        mask, removed, restored = fn(
+            r2, v2, ce_i32, s, o, float(scale), False, 0.0, above, below, _NODATA, arithmetic, n_jobs
+        )
+        return mask.reshape(t, ny, nx), int(removed), int(restored)
     d = _as_int16(dat, scale).reshape(t, -1)
     v = valid.reshape(t, -1)
     mask, removed, restored = _core.tsa.screen_noise_cube(d, v, ce, above, below, _NODATA, arithmetic, n_jobs)

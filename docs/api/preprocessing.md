@@ -1060,6 +1060,95 @@ A Copernicus GLO-30 DEM (30 m) covering a scene or a box, as one GeoTIFF in EPSG
 
 **Returns** the `pathlib.Path` of the GeoTIFF (`float32`). **Raises** `ValueError` for a scene that crosses the antimeridian (not handled) and for an area without any tile (all sea: use `topography=False` in `level2`).
 
+### `find_landsat_l1` { .api }
+
+<!-- sig: zeit.find_landsat_l1 -->
+```python
+zeit.find_landsat_l1(
+    wrs=None, bbox=None, start=None, end=None, *, sensors=None,
+    tier=1, max_cloud=100.0, limit=None,
+)
+```
+
+Searches the Landsat 4 to 9 Collection 2 Level 1 products in the `landsat-c2l1` collection of the STAC of USGS LandsatLook (open, no login). Gives a table sorted by date, with the tier and the address of every file in the AWS bucket `usgs-landsat`. This is the first step of the Landsat Level 2 (the Level 1 side: search, download and read; the correction itself is not here yet).
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `wrs` | `str` or 2 numbers | `None` | WRS-2 path and row, `"193023"` or `(193, 23)`. At least one of `wrs` and `bbox`; both together must both hold. |
+| `bbox` | 4 numbers | `None` | `(lon_min, lat_min, lon_max, lat_max)` in degrees. |
+| `start`, `end` | date | `None` | The interval, as `"2023-07-28"`, a `date` or a `datetime`; a bare `end` date includes its whole day. |
+| `sensors` | list of `str` | `None` | `"LT04"`, `"LT05"`, `"LE07"`, `"LC08"`, `"LC09"`; FORCE's `"LND04"` to `"LND09"` also work. Default: all five. |
+| `tier` | `int` | `1` | FORCE's `TIER`: `1` keeps L1TP in T1, `2` also T2, `3` also RT. |
+| `max_cloud` | `float` | `100.0` | Largest cloud cover, in percent (`eo:cloud_cover`). |
+| `limit` | `int` | `None` | Largest number of products; when there are more, the most recent ones. |
+
+</div>
+
+**Returns** a `pandas.DataFrame` sorted by `datetime` with the columns `product` (what `download_landsat_l1` takes), `datetime` (UTC), `sensor` (FORCE's name, `"LND08"`), `wrs`, `path`, `row`, `tier`, `category` (`"T1"`), `correction` (`"L1TP"`), `cloud_cover` and `cloud_cover_land` (percent), `sun_elevation` (degrees), `s3` (the folder of the product in the bucket) and `files` (a `dict` from file name to `{"href": "s3://...", "sha512": ...}`).
+
+```python
+df = zeit.find_landsat_l1("221071", start="2023-07-01", end="2023-08-31", max_cloud=30)
+```
+
+### `download_landsat_l1` { .api }
+
+<!-- sig: zeit.download_landsat_l1 -->
+```python
+zeit.download_landsat_l1(
+    product, dest=None, *, requester_pays=False, bands=None,
+    n_jobs=4,
+)
+```
+
+Downloads the files of a Landsat Collection 2 Level 1 product that FORCE's `force-l2ps` reads, into `<dest>/<product>/`, in the layout of the USGS package (the `*_MTL.txt` and the band files). The files come from the AWS bucket `usgs-landsat`, which is *requester pays*: **the AWS account that downloads is charged** for the transfer, so the call needs `requester_pays=True` and AWS credentials. The credentials come from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN` for temporary keys), or from the profile `AWS_PROFILE` (default `default`) of `~/.aws/credentials`; SSO and role profiles are not read. The requests are signed by Zeit (AWS Signature Version 4), with no extra package. The `https` addresses of USGS ask for a login and are not used. Each file goes to `<name>.part` and is renamed once its length and, for a row of `find_landsat_l1`, its SHA-512 match; a file already there is not downloaded again. Transient errors are retried with a growing wait.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `product` | `str`, row or `DataFrame` | required | The name of the product (`"LC08_L1TP_221071_20230725_20230803_02_T1"`), or a row or a table of `find_landsat_l1` (a table downloads all of them and gives the list). |
+| `dest` | path | `None` | The folder that gets `<product>/`; by default the `landsat-l1` cache (`ZEIT_CACHE_DIR/landsat-l1`). |
+| `requester_pays` | `bool` | `False` | Must be `True`: it says that the AWS account is charged. Without it the call stops with an error that says so. |
+| `bands` | list of `str` | `None` | The files besides the MTL: `"B1"` ... `"B10"`, `"QA_PIXEL"`, `"ANG"`. Default: what FORCE reads. TM and ETM+: B1 to B5, B7 and the thermal band. OLI: B1 to B7, the cirrus B9 and the thermal B10. |
+| `n_jobs` | `int` | `4` | Simultaneous downloads; at most 8. |
+
+</div>
+
+**Returns** the `pathlib.Path` of the product folder. **Raises** `ValueError` without `requester_pays=True`, `RuntimeError` when there are no AWS credentials, `PermissionError` when AWS refuses them and `FileNotFoundError` for a file the bucket does not have.
+
+```python
+df = zeit.find_landsat_l1("221071", start="2023-07-01", end="2023-07-31", tier=1)
+folder = zeit.download_landsat_l1(df.iloc[0], "l1", requester_pays=True)
+```
+
+### `read_landsat_l1` { .api }
+
+<!-- sig: zeit.read_landsat_l1 -->
+```python
+zeit.read_landsat_l1(folder, *, max_tier=None)
+```
+
+Reads a Landsat Collection 2 Level 1 folder (TM, ETM+ and OLI; the MSS is not read) as FORCE's `force-l2ps` does: the `*_MTL.txt` (the `.json` and `.xml` are not used), the band files it names, the calibration and the conversion to TOA reflectance and brightness temperature.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `folder` | path | required | The folder of the product: the `MTL.txt` and the band files. |
+| `max_tier` | `int` | `None` | FORCE's `TIER`: a product with a higher tier raises `ValueError`. |
+
+</div>
+
+**Returns** a scene object with:
+
+- `.desc`: the descriptor, a `dict` with `product`, `sensor` (`"LND08"`), `datetime` (UTC), `doy`, `wrs`, `path`, `row`, `tier`, `category`, `correction`, `sun_elevation`, `sun_azimuth`, `saturation`, the grid (`nrows`, `ncols`, `resolution`, `transform`, `epsg`) and `bands`, in the order of FORCE (OLI: ultra-blue, blue, green, red, NIR, cirrus, SWIR1, SWIR2, thermal; TM and ETM+: blue to SWIR2 and the thermal band last), each with its `file`, the radiance limits (`lmax`, `lmin`), the quantisation limits (`qmax`, `qmin`), `rmul` and `radd` (reflective) or `k1` and `k2` (thermal).
+- `.read_dn()`: the DNs as `uint16` `(band, y, x)`.
+- `.to_toa(dn=None, cos_zenith=None)`: `(toa, off)`. `toa` is `int16`: the TOA reflectance times 10000 of the reflective bands, `(radd + rmul * DN) / cos(sun zenith)`, and the brightness temperature in kelvin times 100 of the thermal band, from the radiance and `K1`, `K2`; both are cut towards zero, not rounded, and -9999 is no data, as in FORCE. `off` is the mask of the no-data pixels (a DN of 0 in any band but the cirrus, or a reflectance that is not positive). `cos_zenith` is a number or an array; the default is the sine of the `SUN_ELEVATION` of the MTL, one value for the scene (FORCE takes it for each cell of its atmospheric grid from the position and the time).
+
+The tier is 1 for L1TP in T1, 2 for T2 (or a correction other than L1TP) and 3 for RT. An MTL of the pre-collection layout (no `REFLECTANCE_MULT_BAND_n`) is refused. The saturation mask, the impulse noise of the 8-bit sensors and the buffer of the no-data pixels are not in the public result yet.
+
 ## Cloud masking
 
 ### `tmask` { .api }

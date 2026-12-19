@@ -287,6 +287,22 @@ def _refl_blue_raw(raw_blue: np.ndarray, scale_blue: np.ndarray, offset_blue: np
     return np.where(raw_blue != 0, raw_blue.astype(np.float64) * s + o, np.nan)
 
 
+def _apply_noise_scaled_dask(raw_blue, valid_mask, ce: np.ndarray, scale_blue: np.ndarray,
+                             offset_blue: np.ndarray, noise_pair: Tuple[float, float]):
+    """Lazy zero-copy ``screen_noise`` on raw ``(time, y, x)`` blue DN (x 10000, FORCE arithmetic)."""
+    import dask.array as da
+
+    above, below = noise_pair
+    b = raw_blue.rechunk({0: -1})
+    v = valid_mask.rechunk(b.chunks)
+    s = np.asarray(scale_blue, dtype=np.float64)
+    o = np.asarray(offset_blue, dtype=np.float64)
+    return da.map_blocks(
+        lambda r, m: _tsa._noise_block_scaled_counts(r, m, ce, s, o, 10000.0, above, below, "force", 1)[0],
+        b, v, dtype=bool, meta=np.empty((0, 0, 0), bool),
+    )
+
+
 def _apply_noise_dask(refl_blue, valid_mask, ce: np.ndarray, noise_pair: Tuple[float, float]):
     """Lazy ``screen_noise`` on ``(time, y, x)`` reflectance (x 10000, FORCE arithmetic)."""
     import dask.array as da
@@ -348,19 +364,23 @@ def _qa_states_buffered(qa: np.ndarray, qa_band: Optional[str], mask=None, radii
     sky = set(_qa.sky_classes(mask))
     qa_arr = np.asarray(qa)
     out = np.array(states, dtype="uint8", copy=True)
+    by_group: Dict[Tuple[int, int], np.ndarray] = {}
     for cls, r in active.items():
         target = BAP_CLOUD if cls in sky else BAP_NO_DATA
         hit = np.asarray(_qa.class_mask(qa_arr, product, cls), dtype=bool)
         if not hit.any():
             continue
-        for t in range(qa_arr.shape[0]):
-            if not hit[t].any():
-                continue
-            dilated = parallax.buffer_batch(np.ascontiguousarray(hit[t]), r, False, 1)
-            if target == BAP_CLOUD:
-                out[t] = np.where(dilated, BAP_CLOUD, out[t])
-            else:
-                out[t] = np.where(dilated & (out[t] == BAP_CLEAR), BAP_NO_DATA, out[t])
+        key = (target, r)
+        if key in by_group:
+            by_group[key] |= hit
+        else:
+            by_group[key] = hit.copy()
+    for (target, r), hit in by_group.items():
+        dilated = parallax.buffer_cube(np.ascontiguousarray(hit), r, False, 1)
+        if target == BAP_CLOUD:
+            out = np.where(dilated, BAP_CLOUD, out)
+        else:
+            out = np.where(dilated & (out == BAP_CLEAR), BAP_NO_DATA, out)
     return out
 
 
@@ -950,21 +970,22 @@ def _apply_qa_and_noise(cube: xr.DataArray, qa_band: Optional[str], mask, buf_ma
         if blue_band is None or blue_band not in cube.band.values:
             raise ValueError(f"noise= needs blue band {blue_band!r}, not found in cube bands {list(cube.band.values)}")
         b_da = cube.sel(band=blue_band)
+        ce = _tsa._force_calendar(pd.DatetimeIndex(cube.time.values))
         if integer_output:
             s_b, o_b = _cube_scale_offset(cube, [blue_band])
             b_raw = b_da.data.rechunk({0: -1}) if hasattr(b_da.data, "dask") else da.from_array(np.asarray(b_da.data), chunks=(-1, "auto", "auto"))
-            refl_blue = da.map_blocks(
-                _refl_blue_raw, b_raw, s_b[:, 0], o_b[:, 0],
-                dtype=np.float64, meta=np.empty((0, 0, 0), np.float64),
-            )
+            if valid_mask is None:
+                v_data = da.ones(b_raw.shape, dtype=bool, chunks=b_raw.chunks)
+            else:
+                v_data = valid_mask.data if hasattr(valid_mask.data, "dask") else da.from_array(np.asarray(valid_mask.data), chunks=b_raw.chunks)
+            keep_data = _apply_noise_scaled_dask(b_raw, v_data, ce, s_b[:, 0], o_b[:, 0], noise_pair)
         else:
             refl_blue = b_da.data if hasattr(b_da.data, "dask") else da.from_array(np.asarray(b_da.data), chunks=(-1, "auto", "auto"))
-        if valid_mask is None:
-            v_data = da.ones(refl_blue.shape, dtype=bool, chunks=refl_blue.chunks)
-        else:
-            v_data = valid_mask.data if hasattr(valid_mask.data, "dask") else da.from_array(np.asarray(valid_mask.data), chunks=refl_blue.chunks)
-        ce = _tsa._force_calendar(pd.DatetimeIndex(cube.time.values))
-        keep_data = _apply_noise_dask(refl_blue, v_data, ce, noise_pair)
+            if valid_mask is None:
+                v_data = da.ones(refl_blue.shape, dtype=bool, chunks=refl_blue.chunks)
+            else:
+                v_data = valid_mask.data if hasattr(valid_mask.data, "dask") else da.from_array(np.asarray(valid_mask.data), chunks=refl_blue.chunks)
+            keep_data = _apply_noise_dask(refl_blue, v_data, ce, noise_pair)
         keep = xr.DataArray(keep_data, dims=b_da.dims, coords=b_da.coords)
         cube = cube.where(keep, np.dtype(dtype).type(0)) if integer_output else cube.where(keep)
         if valid_mask is not None:
@@ -1083,8 +1104,9 @@ def _composite_block(raw, band_idx, qa_idx, qa_band, scale, offset, method, coun
         if np.ndim(clear) == 0:
             clear = np.full((raw.shape[0],) + raw.shape[2:], bool(clear), dtype=bool)
         blue_idx, b_scale, b_offset, ce, above, below = noise_ctx
-        refl_blue = _refl_blue_raw(raw[:, blue_idx], b_scale, b_offset)
-        clear = _tsa._noise_block(refl_blue, clear, ce, 10000.0, above, below, "force", 1)
+        clear = _tsa._noise_block_scaled_counts(
+            raw[:, blue_idx], clear, ce, b_scale, b_offset, 10000.0, above, below, "force", 1
+        )[0]
     out = _composite_values(raw, band_idx, clear, scale, offset, method)
     if count:
         n = _clear_count(raw, band_idx, clear).astype(np.float32)
@@ -1290,8 +1312,9 @@ def _bap_block(raw, band_idx, qa_idx, qa_band, scale, offset, doy, sensor, cover
     if noise_ctx is not None:
         old_clear = (states == BAP_CLEAR) & ~empty
         blue_idx, b_scale, b_offset, ce, above, below = noise_ctx
-        refl_blue = _refl_blue_raw(raw[:, blue_idx], b_scale, b_offset)
-        new_clear = _tsa._noise_block(refl_blue, old_clear, ce, 10000.0, above, below, "force", 1) & ~empty
+        new_clear = _tsa._noise_block_scaled_counts(
+            raw[:, blue_idx], old_clear, ce, b_scale, b_offset, 10000.0, above, below, "force", 1
+        )[0] & ~empty
         states[old_clear & ~new_clear] = BAP_NO_DATA
         states[~old_clear & new_clear] = BAP_CLEAR
     else:
@@ -1441,8 +1464,9 @@ def _stm_block(raw, layers, band_pos, qa_idx, qa_band, scale, offset, metrics, m
         if np.ndim(clear) == 0:
             clear = np.full((raw.shape[0],) + raw.shape[2:], bool(clear), dtype=bool)
         blue_idx, b_scale, b_offset, ce, above, below = noise_ctx
-        refl_blue = _refl_blue_raw(raw[:, blue_idx], b_scale, b_offset)
-        clear = _tsa._noise_block(refl_blue, clear, ce, 10000.0, above, below, "force", 1)
+        clear = _tsa._noise_block_scaled_counts(
+            raw[:, blue_idx], clear, ce, b_scale, b_offset, 10000.0, above, below, "force", 1
+        )[0]
     cache = {}
 
     def band(asset):

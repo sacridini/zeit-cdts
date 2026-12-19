@@ -213,7 +213,7 @@ def _filter_dense_stack_noise(
     import rasterio
 
     from .._threads import resolve
-    from .._tsa import _force_calendar, _noise_block_counts
+    from .._tsa import _force_calendar, _noise_block_scaled_counts
 
     above, below = float(noise_pair[0]), float(noise_pair[1])
     n_dates = len(dates)
@@ -241,12 +241,14 @@ def _filter_dense_stack_noise(
 
         valid = (clear_raw > 0.5) & (~is_nodata)
         scale, offset = scale_offset
-        refl_blue = np.where(is_nodata, np.nan, blue_raw.astype(np.float64) * scale + offset)
+        s_arr = np.full(n_dates, float(scale), dtype=np.float64)
+        o_arr = np.full(n_dates, float(offset), dtype=np.float64)
+        rn = src_nodata if (src_nodata is not None and np.isfinite(src_nodata)) else None
 
         ce = _force_calendar(pd.DatetimeIndex(dates))
         threads = resolve(-1)
-        keep, n_removed, n_restored = _noise_block_counts(
-            refl_blue, valid, ce, 10000.0, above, below, "force", threads
+        keep, n_removed, n_restored = _noise_block_scaled_counts(
+            blue_raw, valid, ce, s_arr, o_arr, 10000.0, above, below, "force", threads, raw_nodata=rn
         )
 
         dtype = np.dtype(src.dtypes[0])

@@ -84,6 +84,8 @@ from ._force_cube import to_force_cube
 from ._force_prm import read_force_prm, plan_force_tsa
 from ._force_tsa_run import force_tsa, force_index, force_nrt
 from ._s2fetch import find_l1c, download_l1c, download_dem
+from ._landsat_fetch import find_landsat_l1, download_landsat_l1
+from ._landsat_l1 import read_landsat_l1
 from ._topocorr import topographic_correction
 from ._coreg import coregister, coregister_local
 
@@ -201,6 +203,9 @@ __all__ = [
     "find_l1c",
     "download_l1c",
     "download_dem",
+    "find_landsat_l1",
+    "download_landsat_l1",
+    "read_landsat_l1",
     "topographic_correction",
     "coregister",
     "coregister_local",

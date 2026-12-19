@@ -230,17 +230,19 @@ def clear_buffered(
     if qa_arr.ndim not in (2, 3):
         raise ValueError(f"buffered QA mask needs 2D (y, x) or 3D (time, y, x) array, got {qa_arr.ndim}D")
     threads = int(n_jobs)
+    by_radius: Dict[int, np.ndarray] = {}
     for cls, r in active.items():
         hit = np.asarray(class_mask(qa_arr, product, cls), dtype=bool)
         if not hit.any():
             continue
+        if r in by_radius:
+            by_radius[r] |= hit
+        else:
+            by_radius[r] = hit.copy()
+    for r, hit in by_radius.items():
         if qa_arr.ndim == 2:
             dilated = _core.parallax.buffer_batch(np.ascontiguousarray(hit), r, False, threads)
-            valid &= ~dilated
         else:
-            for t in range(qa_arr.shape[0]):
-                if not hit[t].any():
-                    continue
-                dilated = _core.parallax.buffer_batch(np.ascontiguousarray(hit[t]), r, False, threads)
-                valid[t] &= ~dilated
+            dilated = _core.parallax.buffer_cube(np.ascontiguousarray(hit), r, False, threads)
+        valid &= ~dilated
     return valid

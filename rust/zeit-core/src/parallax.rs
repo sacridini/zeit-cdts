@@ -381,6 +381,166 @@ fn disc(r: usize) -> Vec<Vec<bool>> {
     cover
 }
 
+struct BufferPlan {
+    r: usize,
+    /// Per row offset `dy in 0..=r`, the runs `[a, b]` of column offsets drawn (symmetric: `[a, b]` and `[-b, -a]`).
+    runs: Vec<Vec<(usize, usize)>>,
+    /// When every `runs[dy]` is a single `[0, b]` interval and `r < u16::MAX as usize`, holds `b` as `u16`.
+    max_dx: Option<Vec<u16>>,
+}
+
+impl BufferPlan {
+    fn new(r: usize) -> Self {
+        let cover = disc(r);
+        let runs: Vec<Vec<(usize, usize)>> = cover
+            .iter()
+            .map(|row| {
+                let mut v: Vec<(usize, usize)> = Vec::new();
+                for (dx, &c) in row.iter().enumerate() {
+                    if c {
+                        match v.last_mut() {
+                            Some(l) if l.1 + 1 == dx => l.1 = dx,
+                            _ => v.push((dx, dx)),
+                        }
+                    }
+                }
+                v
+            })
+            .collect();
+        let max_dx = if r < u16::MAX as usize && runs.iter().all(|v| v.len() == 1 && v[0].0 == 0) {
+            Some(runs.iter().map(|v| v[0].1 as u16).collect())
+        } else {
+            None
+        };
+        Self { r, runs, max_dx }
+    }
+
+    /// Writes the buffered mask of `image` `(ny, nx)` into zero-initialized `out` `(ny, nx)`.
+    fn apply(&self, image: &[bool], nx: usize, ny: usize, force: bool, n_jobs: i32, out: &mut [bool]) {
+        let r = self.r;
+        if r == 0 || nx == 0 || ny == 0 {
+            out.copy_from_slice(image);
+            return;
+        }
+        let (j_lo, j_hi) = if force {
+            if 2 * r >= nx || 2 * r >= ny {
+                return;
+            }
+            (r, nx - r)
+        } else {
+            (0, nx)
+        };
+        let has_any: Vec<bool> = image
+            .chunks(nx)
+            .enumerate()
+            .map(|(i, row)| {
+                if force && (i < r || i + r >= ny) {
+                    false
+                } else {
+                    row[j_lo..j_hi].iter().any(|&v| v)
+                }
+            })
+            .collect();
+        if !has_any.iter().any(|&v| v) {
+            return;
+        }
+
+        if let Some(max_dx) = &self.max_dx {
+            let cap = (r + 1) as u16;
+            let mut hdist = vec![cap; ny * nx];
+            for_each_row(&mut hdist, nx, n_jobs, || (), |_, si, hd| {
+                if !has_any[si] {
+                    return;
+                }
+                let s = &image[si * nx..(si + 1) * nx];
+                let mut d = cap;
+                for j in 0..nx {
+                    if j >= j_lo && j < j_hi && s[j] {
+                        d = 0;
+                    } else if d < cap {
+                        d += 1;
+                    }
+                    hd[j] = d;
+                }
+                let mut d = cap;
+                for j in (0..nx).rev() {
+                    if j >= j_lo && j < j_hi && s[j] {
+                        d = 0;
+                    } else if d < cap {
+                        d += 1;
+                    }
+                    if d < hd[j] {
+                        hd[j] = d;
+                    }
+                }
+            });
+            for_each_row(out, nx, n_jobs, || (), |_, i, row| {
+                let r_i = r as isize;
+                for dy in -r_i..=r_i {
+                    let si = i as isize + dy;
+                    if si < 0 || si >= ny as isize || !has_any[si as usize] {
+                        continue;
+                    }
+                    let b = max_dx[dy.unsigned_abs()];
+                    let hd = &hdist[si as usize * nx..(si as usize + 1) * nx];
+                    for (dst, &d) in row.iter_mut().zip(hd.iter()) {
+                        *dst |= d <= b;
+                    }
+                }
+            });
+            return;
+        }
+
+        // General fallback for non-contiguous runs or huge radii (r >= u16::MAX).
+        const NONE: u32 = u32::MAX;
+        let init = || (vec![NONE; nx], vec![NONE; nx]);
+        for_each_row(out, nx, n_jobs, init, |(next, prev), i, row| {
+            let r_i = r as isize;
+            for dy in -r_i..=r_i {
+                let si = i as isize + dy;
+                if si < 0 || si >= ny as isize || !has_any[si as usize] {
+                    continue;
+                }
+                let s = &image[si as usize * nx..(si as usize + 1) * nx];
+                let mut n = NONE;
+                for j in (0..nx).rev() {
+                    if j >= j_lo && j < j_hi && s[j] {
+                        n = j as u32;
+                    }
+                    next[j] = n;
+                }
+                let mut p = NONE;
+                for j in 0..nx {
+                    if j >= j_lo && j < j_hi && s[j] {
+                        p = j as u32;
+                    }
+                    prev[j] = p;
+                }
+                for &(a, b) in &self.runs[dy.unsigned_abs()] {
+                    for (j, hit) in row.iter_mut().enumerate() {
+                        if *hit {
+                            continue;
+                        }
+                        if j + a < nx {
+                            let q = next[j + a];
+                            if q != NONE && q as usize <= j + b {
+                                *hit = true;
+                                continue;
+                            }
+                        }
+                        if j >= a {
+                            let q = prev[j - a];
+                            if q != NONE && q as usize + b >= j {
+                                *hit = true;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
 /// Buffers the true pixels of `image` `(ny, nx)` by `r` pixels with FORCE's midpoint circle (`buffer_`). A radius
 /// of 0 returns the image.
 ///
@@ -391,82 +551,34 @@ pub fn buffer(image: &[bool], nx: usize, ny: usize, r: usize, force: bool, n_job
     if r == 0 || nx == 0 || ny == 0 {
         return image.to_vec();
     }
-    let cover = disc(r);
-    // per row offset, the runs [a, b] of column offsets drawn (symmetric: [a, b] and [-b, -a])
-    let runs: Vec<Vec<(usize, usize)>> = cover
-        .iter()
-        .map(|row| {
-            let mut v: Vec<(usize, usize)> = Vec::new();
-            for (dx, &c) in row.iter().enumerate() {
-                if c {
-                    match v.last_mut() {
-                        Some(l) if l.1 + 1 == dx => l.1 = dx,
-                        _ => v.push((dx, dx)),
-                    }
-                }
-            }
-            v
-        })
-        .collect();
-    let mut src = image.to_vec();
-    if force {
-        for i in 0..ny {
-            for j in 0..nx {
-                if i < r || i + r >= ny || j < r || j + r >= nx {
-                    src[i * nx + j] = false;
-                }
-            }
+    let plan = BufferPlan::new(r);
+    let mut out = vec![false; nx * ny];
+    plan.apply(image, nx, ny, force, n_jobs, &mut out);
+    out
+}
+
+/// Buffers every `(ny, nx)` slice of `cube` `(nt, ny, nx)` by `r` pixels with FORCE's midpoint circle (`buffer_`),
+/// computing the disc plan once and skipping empty slices.
+pub fn buffer_cube(cube: &[bool], nt: usize, nx: usize, ny: usize, r: usize, force: bool, n_jobs: i32) -> Vec<bool> {
+    let n = nx * ny;
+    if r == 0 || nt == 0 || n == 0 {
+        return cube.to_vec();
+    }
+    let plan = BufferPlan::new(r);
+    let mut out = vec![false; nt * n];
+    let threads = crate::parallel::threads(n_jobs);
+    if threads > 1 && nt > 1 {
+        use rayon::prelude::*;
+        crate::parallel::pool(threads).install(|| {
+            out.par_chunks_mut(n).enumerate().for_each(|(t, dst)| {
+                plan.apply(&cube[t * n..(t + 1) * n], nx, ny, force, 1, dst);
+            });
+        });
+    } else {
+        for t in 0..nt {
+            plan.apply(&cube[t * n..(t + 1) * n], nx, ny, force, n_jobs, &mut out[t * n..(t + 1) * n]);
         }
     }
-    let has_any: Vec<bool> = src.chunks(nx).map(|row| row.iter().any(|&v| v)).collect();
-    let mut out = vec![false; nx * ny];
-    const NONE: u32 = u32::MAX;
-    let init = || (vec![NONE; nx], vec![NONE; nx]);
-    for_each_row(&mut out, nx, n_jobs, init, |(next, prev), i, row| {
-        let r = r as isize;
-        for dy in -r..=r {
-            let si = i as isize + dy;
-            if si < 0 || si >= ny as isize || !has_any[si as usize] {
-                continue;
-            }
-            let s = &src[si as usize * nx..(si as usize + 1) * nx];
-            let mut n = NONE;
-            for j in (0..nx).rev() {
-                if s[j] {
-                    n = j as u32;
-                }
-                next[j] = n;
-            }
-            let mut p = NONE;
-            for j in 0..nx {
-                if s[j] {
-                    p = j as u32;
-                }
-                prev[j] = p;
-            }
-            for &(a, b) in &runs[dy.unsigned_abs()] {
-                for (j, hit) in row.iter_mut().enumerate() {
-                    if *hit {
-                        continue;
-                    }
-                    // a source in [j + a, j + b] or in [j - b, j - a]
-                    if j + a < nx {
-                        let q = next[j + a];
-                        if q != NONE && q as usize <= j + b {
-                            *hit = true;
-                            continue;
-                        }
-                    }
-                    if j >= a {
-                        let q = prev[j - a];
-                        if q != NONE && q as usize + b >= j {
-                            *hit = true;
-                        }
-                    }
-                }
-            }
-        }
-    });
     out
 }
 
@@ -532,6 +644,100 @@ mod tests {
             let want = buffer_force(&img, nx, ny, r);
             for jobs in [1, 3] {
                 assert_eq!(buffer(&img, nx, ny, r, true, jobs), want, "r={r} jobs={jobs}");
+            }
+        }
+    }
+
+    #[test]
+    fn buffer_matches_reference_radii_1_to_35() {
+        /// Naive scatter with optional edge clipping (matches `buffer(..., force=false)` and `force=true`).
+        fn buffer_naive(image: &[bool], nx: usize, ny: usize, r: usize, force: bool) -> Vec<bool> {
+            let cover = disc(r);
+            let mut out = vec![false; nx * ny];
+            let (i_lo, i_hi) = if force { (r, ny.saturating_sub(r)) } else { (0, ny) };
+            let (j_lo, j_hi) = if force { (r, nx.saturating_sub(r)) } else { (0, nx) };
+            for i in i_lo..i_hi {
+                for j in j_lo..j_hi {
+                    if !image[i * nx + j] {
+                        continue;
+                    }
+                    for dy in -(r as isize)..=(r as isize) {
+                        let ni = i as isize + dy;
+                        if ni < 0 || ni >= ny as isize {
+                            continue;
+                        }
+                        let c_row = &cover[dy.unsigned_abs()];
+                        for dx in -(r as isize)..=(r as isize) {
+                            let nj = j as isize + dx;
+                            if nj >= 0 && nj < nx as isize && c_row[dx.unsigned_abs()] {
+                                out[ni as usize * nx + nj as usize] = true;
+                            }
+                        }
+                    }
+                }
+            }
+            out
+        }
+
+        let (nx, ny) = (83, 79);
+        let mut seed = 42;
+        let mut edge_mask = vec![false; nx * ny];
+        // Populate edges, corners, and interior blocks.
+        for i in 0..ny {
+            for j in 0..nx {
+                if (i < 3 || i + 3 >= ny || j < 3 || j + 3 >= nx) && lcg(&mut seed) % 19 == 0 {
+                    edge_mask[i * nx + j] = true;
+                }
+            }
+        }
+        edge_mask[0] = true;
+        edge_mask[nx - 1] = true;
+        edge_mask[(ny - 1) * nx] = true;
+        edge_mask[ny * nx - 1] = true;
+        edge_mask[(ny / 2) * nx + (nx / 2)] = true;
+
+        for r in 1..=35 {
+            let rand_mask: Vec<bool> = (0..nx * ny).map(|_| lcg(&mut seed) % 120 == 0).collect();
+            for (name, img) in [("rand", &rand_mask), ("edge", &edge_mask)] {
+                for force in [false, true] {
+                    let want = buffer_naive(img, nx, ny, r, force);
+                    for jobs in [1, 3] {
+                        assert_eq!(
+                            buffer(img, nx, ny, r, force, jobs),
+                            want,
+                            "{name} r={r} force={force} jobs={jobs}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn buffer_cube_matches_per_slice_and_skips_empty() {
+        let (nt, nx, ny) = (5, 41, 35);
+        let n = nx * ny;
+        let mut seed = 99;
+        let mut cube = vec![false; nt * n];
+        // Leave slices 1 and 3 completely empty.
+        for t in [0, 2, 4] {
+            for p in 0..n {
+                cube[t * n + p] = lcg(&mut seed) % 50 == 0;
+            }
+        }
+        for &r in &[0usize, 1, 6, 12] {
+            for force in [false, true] {
+                let mut want = Vec::with_capacity(nt * n);
+                for t in 0..nt {
+                    want.extend_from_slice(&buffer(&cube[t * n..(t + 1) * n], nx, ny, r, force, 1));
+                }
+                for jobs in [1, 3] {
+                    assert_eq!(
+                        buffer_cube(&cube, nt, nx, ny, r, force, jobs),
+                        want,
+                        "r={r} force={force} jobs={jobs}"
+                    );
+                }
             }
         }
     }

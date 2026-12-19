@@ -242,14 +242,16 @@ fn check(dat: usize, valid: usize, n_pixels: usize, nt: usize, ce: &[i32], above
 /// cache of a core while its series are screened.
 const BLOCK: usize = 64;
 
-/// `screen_noise_batch` for the layout of a cube, `dat` and `valid` (nt, pixels) C-order (the time axis
-/// first, as `cube.reshape(t, -1)`): no transposition by the caller. The returned mask has the same layout.
-/// Each thread takes blocks of pixels, copies them to series (a transposition in a buffer that stays in
-/// the cache), screens each series with `screen_series` and writes the masks back; the result is that of
-/// `screen_noise_batch` on the transposed arrays.
+fn check_scale_offset(nt: usize, scale: &[f64], offset: &[f64]) -> Result<(), String> {
+    if scale.len() != nt || offset.len() != nt {
+        return Err("scale and offset must have length nt".into());
+    }
+    Ok(())
+}
+
+/// Shared 64-pixel L1-cache tile loop for cube-layout noise screening.
 #[allow(clippy::too_many_arguments)]
-pub fn screen_noise_cube(
-    dat: &[i16],
+fn screen_noise_cube_with<F>(
     valid: &[bool],
     nt: usize,
     n_pixels: usize,
@@ -259,8 +261,12 @@ pub fn screen_noise_cube(
     nodata: i16,
     arith: Arithmetic,
     n_jobs: i32,
-) -> Result<(Vec<bool>, u64, u64), String> {
-    check(dat.len(), valid.len(), n_pixels, nt, ce, above, below)?;
+    fill_tile: F,
+) -> Result<(Vec<bool>, u64, u64), String>
+where
+    F: Fn(&mut [i16], usize, usize, usize, usize) + Sync,
+{
+    check(nt * n_pixels, valid.len(), n_pixels, nt, ce, above, below)?;
     if (above == 0.0 && below == 0.0) || nt < 3 || n_pixels == 0 {
         return Ok((valid.to_vec(), 0, 0));
     }
@@ -271,10 +277,10 @@ pub fn screen_noise_cube(
     let work = |(d, m, r): &mut (Vec<i16>, Vec<bool>, Vec<bool>), b: usize| {
         let p0 = b * BLOCK;
         let w = BLOCK.min(n_pixels - p0);
+        fill_tile(d, p0, w, nt, n_pixels);
         for t in 0..nt {
-            let (src_d, src_v) = (&dat[t * n_pixels + p0..][..w], &valid[t * n_pixels + p0..][..w]);
+            let src_v = &valid[t * n_pixels + p0..][..w];
             for p in 0..w {
-                d[p * nt + t] = src_d[p];
                 m[p * nt + t] = src_v[p];
             }
         }
@@ -313,6 +319,175 @@ pub fn screen_noise_cube(
         parallel::pool(threads).install(|| (0..n_blocks).into_par_iter().for_each_init(init, |buf, b| work(buf, b)));
     }
     Ok((out, nout.into_inner(), nadd.into_inner()))
+}
+
+/// `screen_noise_batch` for the layout of a cube, `dat` and `valid` (nt, pixels) C-order (the time axis
+/// first, as `cube.reshape(t, -1)`): no transposition by the caller. The returned mask has the same layout.
+/// Each thread takes blocks of pixels, copies them to series (a transposition in a buffer that stays in
+/// the cache), screens each series with `screen_series` and writes the masks back; the result is that of
+/// `screen_noise_batch` on the transposed arrays.
+#[allow(clippy::too_many_arguments)]
+pub fn screen_noise_cube(
+    dat: &[i16],
+    valid: &[bool],
+    nt: usize,
+    n_pixels: usize,
+    ce: &[i32],
+    above: f32,
+    below: f32,
+    nodata: i16,
+    arith: Arithmetic,
+    n_jobs: i32,
+) -> Result<(Vec<bool>, u64, u64), String> {
+    if dat.len() != nt * n_pixels {
+        return Err("dat and valid must be n_pixels x nt".into());
+    }
+    screen_noise_cube_with(valid, nt, n_pixels, ce, above, below, nodata, arith, n_jobs, |d, p0, w, nt, n_pixels| {
+        for t in 0..nt {
+            let src_d = &dat[t * n_pixels + p0..][..w];
+            for p in 0..w {
+                d[p * nt + t] = src_d[p];
+            }
+        }
+    })
+}
+
+/// Zero-copy cube-layout noise screening on `u16` digital numbers with per-date `scale` and `offset`.
+/// Pre-folds `s = scale[t] * mult` and `o = offset[t] * mult` once per date and scales `raw as f64 * s + o`
+/// in `f64` (avoiding intermediate ULP loss for e.g. Sentinel-2 PB 04.00 `1e-4 * 10000.0 == 1.0`), mapping
+/// `raw_nodata` and `NaN` to `nodata`.
+#[allow(clippy::too_many_arguments)]
+pub fn screen_noise_cube_u16(
+    dat: &[u16],
+    valid: &[bool],
+    nt: usize,
+    n_pixels: usize,
+    ce: &[i32],
+    scale: &[f64],
+    offset: &[f64],
+    mult: f64,
+    raw_nodata: u16,
+    above: f32,
+    below: f32,
+    nodata: i16,
+    arith: Arithmetic,
+    n_jobs: i32,
+) -> Result<(Vec<bool>, u64, u64), String> {
+    if dat.len() != nt * n_pixels {
+        return Err("dat and valid must be n_pixels x nt".into());
+    }
+    check_scale_offset(nt, scale, offset)?;
+    screen_noise_cube_with(valid, nt, n_pixels, ce, above, below, nodata, arith, n_jobs, |d, p0, w, nt, n_pixels| {
+        for t in 0..nt {
+            let src_d = &dat[t * n_pixels + p0..][..w];
+            let (s_t, o_t) = (scale[t] * mult, offset[t] * mult);
+            for p in 0..w {
+                let raw = src_d[p];
+                d[p * nt + t] = if raw == raw_nodata {
+                    nodata
+                } else {
+                    let x = raw as f64 * s_t + o_t;
+                    if x.is_nan() {
+                        nodata
+                    } else {
+                        x.trunc().clamp(-32768.0, 32767.0) as i16
+                    }
+                };
+            }
+        }
+    })
+}
+
+/// Zero-copy cube-layout noise screening on `f32` values with per-date `scale` and `offset`.
+/// Pre-folds `s = scale[t] * mult` and `o = offset[t] * mult` once per date and scales `raw as f64 * s + o`
+/// in `f64`, mapping non-finite values and optional `raw_nodata` to `nodata`.
+#[allow(clippy::too_many_arguments)]
+pub fn screen_noise_cube_f32(
+    dat: &[f32],
+    valid: &[bool],
+    nt: usize,
+    n_pixels: usize,
+    ce: &[i32],
+    scale: &[f64],
+    offset: &[f64],
+    mult: f64,
+    has_raw_nodata: bool,
+    raw_nodata: f64,
+    above: f32,
+    below: f32,
+    nodata: i16,
+    arith: Arithmetic,
+    n_jobs: i32,
+) -> Result<(Vec<bool>, u64, u64), String> {
+    if dat.len() != nt * n_pixels {
+        return Err("dat and valid must be n_pixels x nt".into());
+    }
+    check_scale_offset(nt, scale, offset)?;
+    screen_noise_cube_with(valid, nt, n_pixels, ce, above, below, nodata, arith, n_jobs, |d, p0, w, nt, n_pixels| {
+        for t in 0..nt {
+            let src_d = &dat[t * n_pixels + p0..][..w];
+            let (s_t, o_t) = (scale[t] * mult, offset[t] * mult);
+            for p in 0..w {
+                let raw = src_d[p];
+                d[p * nt + t] = if !raw.is_finite() || (has_raw_nodata && (raw as f64) == raw_nodata) {
+                    nodata
+                } else {
+                    let x = raw as f64 * s_t + o_t;
+                    if !x.is_finite() {
+                        nodata
+                    } else {
+                        x.trunc().clamp(-32768.0, 32767.0) as i16
+                    }
+                };
+            }
+        }
+    })
+}
+
+/// Zero-copy cube-layout noise screening on `f64` values with per-date `scale` and `offset`.
+/// Pre-folds `s = scale[t] * mult` and `o = offset[t] * mult` once per date and scales `raw * s + o`
+/// in `f64`, mapping non-finite values and optional `raw_nodata` to `nodata`.
+#[allow(clippy::too_many_arguments)]
+pub fn screen_noise_cube_f64(
+    dat: &[f64],
+    valid: &[bool],
+    nt: usize,
+    n_pixels: usize,
+    ce: &[i32],
+    scale: &[f64],
+    offset: &[f64],
+    mult: f64,
+    has_raw_nodata: bool,
+    raw_nodata: f64,
+    above: f32,
+    below: f32,
+    nodata: i16,
+    arith: Arithmetic,
+    n_jobs: i32,
+) -> Result<(Vec<bool>, u64, u64), String> {
+    if dat.len() != nt * n_pixels {
+        return Err("dat and valid must be n_pixels x nt".into());
+    }
+    check_scale_offset(nt, scale, offset)?;
+    screen_noise_cube_with(valid, nt, n_pixels, ce, above, below, nodata, arith, n_jobs, |d, p0, w, nt, n_pixels| {
+        for t in 0..nt {
+            let src_d = &dat[t * n_pixels + p0..][..w];
+            let (s_t, o_t) = (scale[t] * mult, offset[t] * mult);
+            for p in 0..w {
+                let raw = src_d[p];
+                d[p * nt + t] = if !raw.is_finite() || (has_raw_nodata && raw == raw_nodata) {
+                    nodata
+                } else {
+                    let x = raw * s_t + o_t;
+                    if !x.is_finite() {
+                        nodata
+                    } else {
+                        x.trunc().clamp(-32768.0, 32767.0) as i16
+                    }
+                };
+            }
+        }
+    })
 }
 
 /// The mask after the noise filter of every series: `dat` (pixels, nt) int16 (`nodata` marks a missing
@@ -553,6 +728,102 @@ mod tests {
                 assert_eq!((tr(&m), o, a), (mc, oc, ac));
             }
         }
+    }
+
+    #[test]
+    fn scaled_cube_variants_match_i16_cube() {
+        let (nt, np) = (16usize, 130usize);
+        let mut s = 777u64;
+        let mut next = move || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 33) as i64
+        };
+        let ce: Vec<i32> = (0..nt).map(|t| 730000 + t as i32 * 5).collect();
+        let scale: Vec<f64> = (0..nt).map(|t| if t % 2 == 0 { 1e-4 } else { 0.0000275 }).collect();
+        let offset: Vec<f64> = (0..nt).map(|t| if t % 2 == 0 { 0.0 } else { -0.2 }).collect();
+        let mult = 10000.0f64;
+        let valid: Vec<bool> = (0..nt * np).map(|_| next() % 5 != 0).collect();
+
+        // u16 parity
+        let u16_dat: Vec<u16> = (0..nt * np)
+            .map(|i| if i % 37 == 0 { 0 } else { (1000 + next() % 20000) as u16 })
+            .collect();
+        let i16_from_u16: Vec<i16> = (0..nt)
+            .flat_map(|t| {
+                let (s_t, o_t) = (scale[t] * mult, offset[t] * mult);
+                u16_dat[t * np..(t + 1) * np].iter().map(move |&raw| {
+                    if raw == 0 {
+                        -9999
+                    } else {
+                        (raw as f64 * s_t + o_t).trunc().clamp(-32768.0, 32767.0) as i16
+                    }
+                })
+            })
+            .collect();
+        let want_u16 = screen_noise_cube(&i16_from_u16, &valid, nt, np, &ce, 3.0, 1.0, -9999, Arithmetic::Force, 1).unwrap();
+        for jobs in [1, 3] {
+            let got = screen_noise_cube_u16(
+                &u16_dat, &valid, nt, np, &ce, &scale, &offset, mult, 0, 3.0, 1.0, -9999, Arithmetic::Force, jobs,
+            )
+            .unwrap();
+            assert_eq!(got, want_u16);
+        }
+
+        // f32 and f64 parity
+        let f32_dat: Vec<f32> = (0..nt * np)
+            .map(|i| {
+                if i % 41 == 0 {
+                    f32::NAN
+                } else if i % 53 == 0 {
+                    -999.0
+                } else {
+                    0.05 + (next() % 1000) as f32 * 0.0005
+                }
+            })
+            .collect();
+        let f64_dat: Vec<f64> = f32_dat.iter().map(|&v| v as f64).collect();
+        let i16_from_f: Vec<i16> = (0..nt)
+            .flat_map(|t| {
+                let (s_t, o_t) = (scale[t] * mult, offset[t] * mult);
+                f64_dat[t * np..(t + 1) * np].iter().map(move |&raw| {
+                    if !raw.is_finite() || raw == -999.0 {
+                        -9999
+                    } else {
+                        let x = raw * s_t + o_t;
+                        if !x.is_finite() { -9999 } else { x.trunc().clamp(-32768.0, 32767.0) as i16 }
+                    }
+                })
+            })
+            .collect();
+        let want_f = screen_noise_cube(&i16_from_f, &valid, nt, np, &ce, 3.0, 1.0, -9999, Arithmetic::Force, 1).unwrap();
+        for jobs in [1, 3] {
+            let got32 = screen_noise_cube_f32(
+                &f32_dat, &valid, nt, np, &ce, &scale, &offset, mult, true, -999.0, 3.0, 1.0, -9999,
+                Arithmetic::Force, jobs,
+            )
+            .unwrap();
+            let got64 = screen_noise_cube_f64(
+                &f64_dat, &valid, nt, np, &ce, &scale, &offset, mult, true, -999.0, 3.0, 1.0, -9999,
+                Arithmetic::Force, jobs,
+            )
+            .unwrap();
+            assert_eq!(got32, want_f);
+            assert_eq!(got64, want_f);
+        }
+
+        // Sentinel-2 PB 04.00 exactness: pre-folding avoids (5100 * 1e-4 - 0.5) * 10000.0 = 99.99999999999998 -> 99.
+        let s2_u16 = [5100u16, 1300, 1100, 1200, 1000, 1300]; // (raw * 1e-4 - 0.1) * 10000 -> [4100, 300, 100, 200, 0, 300]
+        let s2_scale = [1e-4f64; 6];
+        let s2_off = [-0.1f64; 6];
+        let s2_ce = [1i32, 2, 3, 4, 5, 6];
+        let s2_valid = [true; 6];
+        let s2_i16: [i16; 6] = [4100, 300, 100, 200, 0, 300];
+        let want_s2 = screen_noise_cube(&s2_i16, &s2_valid, 6, 1, &s2_ce, 3.0, 1.0, -9999, Arithmetic::Force, 1).unwrap();
+        let got_s2 = screen_noise_cube_u16(
+            &s2_u16, &s2_valid, 6, 1, &s2_ce, &s2_scale, &s2_off, 10000.0, 0, 3.0, 1.0, -9999, Arithmetic::Force, 1,
+        )
+        .unwrap();
+        assert_eq!(got_s2, want_s2);
     }
 
     #[test]

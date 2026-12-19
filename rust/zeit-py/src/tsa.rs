@@ -401,6 +401,133 @@ fn screen_noise_cube<'py>(
     Ok((PyArray1::from_vec(py, mask).reshape([nt, n_pixels])?, nout, nadd))
 }
 
+/// Zero-copy cube-layout noise screening on `uint16` raw values with per-date `scale` and `offset`.
+#[pyfunction]
+#[pyo3(signature = (dat, valid, ce, scale, offset, mult = 10000.0, raw_nodata = 0, above = 3.0, below = 1.0,
+                    nodata = -9999, arithmetic = "force", n_jobs = -1))]
+#[allow(clippy::too_many_arguments)]
+fn screen_noise_cube_u16<'py>(
+    py: Python<'py>,
+    dat: PyReadonlyArray2<'py, u16>,
+    valid: PyReadonlyArray2<'py, bool>,
+    ce: PyArrayLike1<'py, i32, AllowTypeChange>,
+    scale: PyArrayLike1<'py, f64, AllowTypeChange>,
+    offset: PyArrayLike1<'py, f64, AllowTypeChange>,
+    mult: f64,
+    raw_nodata: u16,
+    above: f32,
+    below: f32,
+    nodata: i16,
+    arithmetic: &str,
+    n_jobs: i32,
+) -> PyResult<(Bound<'py, PyArray2<bool>>, u64, u64)> {
+    let arith = Arithmetic::parse(arithmetic).map_err(PyValueError::new_err)?;
+    let (dv, vv) = (dat.as_array(), valid.as_array());
+    if dv.dim() != vv.dim() {
+        return Err(PyValueError::new_err("dat and valid must have the same shape (time, pixels)"));
+    }
+    let (nt, n_pixels) = dv.dim();
+    let (d, v) = (c_order(&dv), c_order(&vv));
+    let (d, v): (&[u16], &[bool]) = (&d, &v);
+    let ce: Vec<i32> = ce.as_array().iter().copied().collect();
+    let scale: Vec<f64> = scale.as_array().iter().copied().collect();
+    let offset: Vec<f64> = offset.as_array().iter().copied().collect();
+    let (mask, nout, nadd) = py
+        .detach(|| {
+            noise::screen_noise_cube_u16(
+                d, v, nt, n_pixels, &ce, &scale, &offset, mult, raw_nodata, above, below, nodata, arith, n_jobs,
+            )
+        })
+        .map_err(PyValueError::new_err)?;
+    Ok((PyArray1::from_vec(py, mask).reshape([nt, n_pixels])?, nout, nadd))
+}
+
+/// Zero-copy cube-layout noise screening on `float32` values with per-date `scale` and `offset`.
+#[pyfunction]
+#[pyo3(signature = (dat, valid, ce, scale, offset, mult = 10000.0, has_raw_nodata = false, raw_nodata = 0.0,
+                    above = 3.0, below = 1.0, nodata = -9999, arithmetic = "force", n_jobs = -1))]
+#[allow(clippy::too_many_arguments)]
+fn screen_noise_cube_f32<'py>(
+    py: Python<'py>,
+    dat: PyReadonlyArray2<'py, f32>,
+    valid: PyReadonlyArray2<'py, bool>,
+    ce: PyArrayLike1<'py, i32, AllowTypeChange>,
+    scale: PyArrayLike1<'py, f64, AllowTypeChange>,
+    offset: PyArrayLike1<'py, f64, AllowTypeChange>,
+    mult: f64,
+    has_raw_nodata: bool,
+    raw_nodata: f64,
+    above: f32,
+    below: f32,
+    nodata: i16,
+    arithmetic: &str,
+    n_jobs: i32,
+) -> PyResult<(Bound<'py, PyArray2<bool>>, u64, u64)> {
+    let arith = Arithmetic::parse(arithmetic).map_err(PyValueError::new_err)?;
+    let (dv, vv) = (dat.as_array(), valid.as_array());
+    if dv.dim() != vv.dim() {
+        return Err(PyValueError::new_err("dat and valid must have the same shape (time, pixels)"));
+    }
+    let (nt, n_pixels) = dv.dim();
+    let (d, v) = (c_order(&dv), c_order(&vv));
+    let (d, v): (&[f32], &[bool]) = (&d, &v);
+    let ce: Vec<i32> = ce.as_array().iter().copied().collect();
+    let scale: Vec<f64> = scale.as_array().iter().copied().collect();
+    let offset: Vec<f64> = offset.as_array().iter().copied().collect();
+    let (mask, nout, nadd) = py
+        .detach(|| {
+            noise::screen_noise_cube_f32(
+                d, v, nt, n_pixels, &ce, &scale, &offset, mult, has_raw_nodata, raw_nodata, above, below, nodata,
+                arith, n_jobs,
+            )
+        })
+        .map_err(PyValueError::new_err)?;
+    Ok((PyArray1::from_vec(py, mask).reshape([nt, n_pixels])?, nout, nadd))
+}
+
+/// Zero-copy cube-layout noise screening on `float64` values with per-date `scale` and `offset`.
+#[pyfunction]
+#[pyo3(signature = (dat, valid, ce, scale, offset, mult = 10000.0, has_raw_nodata = false, raw_nodata = 0.0,
+                    above = 3.0, below = 1.0, nodata = -9999, arithmetic = "force", n_jobs = -1))]
+#[allow(clippy::too_many_arguments)]
+fn screen_noise_cube_f64<'py>(
+    py: Python<'py>,
+    dat: PyReadonlyArray2<'py, f64>,
+    valid: PyReadonlyArray2<'py, bool>,
+    ce: PyArrayLike1<'py, i32, AllowTypeChange>,
+    scale: PyArrayLike1<'py, f64, AllowTypeChange>,
+    offset: PyArrayLike1<'py, f64, AllowTypeChange>,
+    mult: f64,
+    has_raw_nodata: bool,
+    raw_nodata: f64,
+    above: f32,
+    below: f32,
+    nodata: i16,
+    arithmetic: &str,
+    n_jobs: i32,
+) -> PyResult<(Bound<'py, PyArray2<bool>>, u64, u64)> {
+    let arith = Arithmetic::parse(arithmetic).map_err(PyValueError::new_err)?;
+    let (dv, vv) = (dat.as_array(), valid.as_array());
+    if dv.dim() != vv.dim() {
+        return Err(PyValueError::new_err("dat and valid must have the same shape (time, pixels)"));
+    }
+    let (nt, n_pixels) = dv.dim();
+    let (d, v) = (c_order(&dv), c_order(&vv));
+    let (d, v): (&[f64], &[bool]) = (&d, &v);
+    let ce: Vec<i32> = ce.as_array().iter().copied().collect();
+    let scale: Vec<f64> = scale.as_array().iter().copied().collect();
+    let offset: Vec<f64> = offset.as_array().iter().copied().collect();
+    let (mask, nout, nadd) = py
+        .detach(|| {
+            noise::screen_noise_cube_f64(
+                d, v, nt, n_pixels, &ce, &scale, &offset, mult, has_raw_nodata, raw_nodata, above, below, nodata,
+                arith, n_jobs,
+            )
+        })
+        .map_err(PyValueError::new_err)?;
+    Ok((PyArray1::from_vec(py, mask).reshape([nt, n_pixels])?, nout, nadd))
+}
+
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let m = PyModule::new(py, "tsa")?;
     m.add("__doc__", "Statistics of time series and their folds, standardization, interpolation")?;
@@ -416,5 +543,8 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     m.add_function(wrap_pyfunction!(polar_coordinates_batch, &m)?)?;
     m.add_function(wrap_pyfunction!(screen_noise_batch, &m)?)?;
     m.add_function(wrap_pyfunction!(screen_noise_cube, &m)?)?;
+    m.add_function(wrap_pyfunction!(screen_noise_cube_u16, &m)?)?;
+    m.add_function(wrap_pyfunction!(screen_noise_cube_f32, &m)?)?;
+    m.add_function(wrap_pyfunction!(screen_noise_cube_f64, &m)?)?;
     Ok(m)
 }

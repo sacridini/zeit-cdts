@@ -130,6 +130,9 @@
 | [`find_l1c`](preprocessing.md#find_l1c) | Sentinel-2 Level 1C products of a tile or a box in Earth Search, as a table by date with cloud cover and baseline |
 | [`download_l1c`](preprocessing.md#download_l1c) | The `.SAFE` of a product (what `level2` reads) from the public Google Cloud bucket, with MD5 checks and resume |
 | [`download_dem`](preprocessing.md#download_dem) | The Copernicus GLO-30 DEM of a scene or a box as one GeoTIFF, mosaicked in the geometry of the source |
+| [`find_landsat_l1`](preprocessing.md#find_landsat_l1) | Landsat 4-9 Collection 2 Level 1 products of a WRS-2 path and row or a box in the STAC of USGS LandsatLook, with FORCE's tier, as a table by date |
+| [`download_landsat_l1`](preprocessing.md#download_landsat_l1) | The MTL and band files of a Landsat Level 1 product from the requester-pays AWS bucket `usgs-landsat` (needs `requester_pays=True` and AWS credentials), with checks and resume |
+| [`read_landsat_l1`](preprocessing.md#read_landsat_l1) | A Landsat Level 1 folder as FORCE reads it: the MTL descriptor, the DNs, the TOA reflectance and the brightness temperature as `int16` |
 | [`tmask`](preprocessing.md#tmask) | Time-series cloud and shadow detection of a cube |
 | [`parallax_clouds`](preprocessing.md#parallax_clouds) | Sentinel-2 clouds from the potential cloud pixels by the parallax test (Cloud Displacement Index): FORCE's `cloud_parallax` (Frantz et al. 2018) |
 | [`cloud_displacement_index`](preprocessing.md#cloud_displacement_index) | The Cloud Displacement Index of Sentinel-2 on the 20 m grid |
