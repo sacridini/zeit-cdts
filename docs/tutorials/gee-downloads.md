@@ -84,7 +84,7 @@ Masked pixels are written with the GeoTIFF nodata value Earth Engine uses for th
 
 Earth Engine computes whatever you ask on its own servers, so you can download indices instead of bands, and per-year statistics instead of every observation.
 
-**Indices instead of bands.** Pass index names in `indices`: `NDVI`, `EVI`, `SAVI`, `kNDVI`, `NBR`, `NDMI`, `NDWI`, `MNDWI` and `NDFI` (from Earth Engine's `unmix`), alone or mixed with SR bands. They are computed on surface reflectance (the Collection 2 digital numbers scaled by 2.75e-05 and offset by −0.2), on the medoid for `'annual'` and on every observation for `'dense'`. One index is one sixth of the six-band download.
+**Indices instead of bands.** Pass index names in `indices`: `NDVI`, `EVI`, `SAVI`, `kNDVI`, `NBR`, `NDMI`, `NDWI`, `MNDWI`, `TCB`, `TCG`, `TCW`, `TCD` and (Landsat only) `NDFI` (from Earth Engine's `unmix`), alone or mixed with SR bands. They are computed on surface reflectance (Collection 2 digital numbers scaled by 2.75e-05 and offset by −0.2 for Landsat; `1e-4` with offset `0.0` for Sentinel-2), on the medoid for `'annual'` and on every observation for `'dense'`. One index is one sixth of the six-band download.
 
 **Spectral temporal metrics** (`composite_type='stm'`) summarize a whole year in a few bands per index: each index is computed on every clear observation, then reduced over the year on Earth Engine with one combined reducer. Choose the statistics with `metrics`: `median`, `mean`, `std`, `min`, `max`, `iqr` (p75 − p25), `count` (clear observations) or any percentile such as `p10`.
 
@@ -113,6 +113,40 @@ The `indices` argument was called `bands` up to zeit 0.25. `bands=` still works,
 
 !!! note "Indices from zeit 0.25 and earlier"
     zeit 0.25 and earlier computed indices on the raw Collection 2 digital numbers, which carry a large offset (reflectance 0 is DN 7273). That compressed normalized differences towards zero (an NDVI of 0.71 came out as 0.33) and made EVI meaningless. Download index composites made with those versions again.
+
+## Sentinel-2 (`sensor="sentinel2"`)
+
+Pass `sensor="sentinel2"` to `download_gee_timeseries` or `download_gee_timeseries_drive` to use the harmonized Sentinel-2 L2A collection (`COPERNICUS/S2_SR_HARMONIZED`). Earth Engine has already removed the Processing Baseline 04.00 `+1000` reflectance shift, so reflectance is simply scaled by `1e-4` across the entire archive. Selected bands are renamed to `blue`, `green`, `red`, `nir`, `swir1`, `swir2` (with `nir="B8A"` by default, matching FORCE and Crist's Tasseled Cap; pass `nir="B8"` for the 10 m broad NIR). `NDFI` is rejected for Sentinel-2 because the Souza et al. (2005) endmembers are Landsat-specific.
+
+```python
+from zeit.gee import download_gee_timeseries
+
+download_gee_timeseries(
+    roi="23KPQ",
+    start_date="2020-01-01",
+    end_date="2024-12-31",
+    out_dir="./s2_stm",
+    sensor="sentinel2",
+    composite_type="stm",
+    indices=["NDVI", "NBR", "TCW"],
+    metrics=["median", "p10", "p90", "iqr"],
+    cloud="cs_plus",          # default; "scl" or "both" also supported
+    cs_band="cs_cdf",         # default; or "cs"
+    cs_threshold=0.60,        # default (Pasquarella et al., 2023)
+    nir="B8A",                # default; or "B8"
+    scale=10,                 # default for Sentinel-2
+    project="my-gcp-project",
+)
+# -> ./s2_stm/sentinel2_stm_2020.tif ... sentinel2_stm_2024.tif
+```
+
+- **Cloud masking (`cloud=`).**
+  - `"cs_plus"` (default): links `GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED` via `linkCollection` and keeps pixels with `cs_band >= cs_threshold` (default `cs_cdf >= 0.60`, Pasquarella et al. 2023). If you explicitly request `"snow"` or `"water"` in `mask=`, `zeit` automatically upgrades the effective mode to `"both"` and emits a warning because Cloud Score+ does not separate snow or water from clear sky.
+  - `"scl"`: uses Sentinel-2 Scene Classification Layer (`SCL`) with Zeit's unified classes (`3..11` valid; `cloud`: 8, 9; `shadow`: 3; `cirrus`: 10; `snow`: 11; `water`: 6; `7` unclassified stays clear), matching the STAC builders.
+  - `"both"`: keeps pixels clear under both Cloud Score+ and SCL.
+  - `QA60` is **not** used because it is masked out in Earth Engine between `2022-01-25` and `2024-02-28` inclusive.
+- **Dense stacks & file naming.** In `composite_type="dense"`, overlapping Sentinel-2 granules from the same UTC date and `SENSING_ORBIT_NUMBER` are mosaicked into a single image before `toBands()` so each overpass corresponds to one observation in `sentinel2_dense_stack.tif` and `sentinel2_dates.csv`. Annual and STM outputs are named `sentinel2_medoid_<year>.tif` and `sentinel2_stm_<year>.tif` (Landsat keeps `landsat_*` and `ccdc_dates.csv`).
+- **Resolution & size.** Default `scale=10` (m). At 10 m, large regions produce multi-gigabyte images per year and may automatically route to Google Drive under `method="auto"`. A warning is emitted when the estimated single-image uncompressed float32 size exceeds 1 GB.
 
 ## Large areas: export to Google Drive
 
@@ -236,4 +270,5 @@ When using `composite_type='annual'` (the current `zeit` default for LandTrendr 
 
 ## References
 
+- Pasquarella, V. J., Brown, C. F., Czerwinski, W., & Rucklidge, W. J. (2023). Comprehensive quality assessment of optical satellite imagery using weakly supervised video learning. **Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) Workshops**.
 - Roy, D. P., Kovalskyy, V., Zhang, H. K., Vermote, E. F., Yan, L., Kumar, S. S., & Egorov, A. (2016). Characterization of Landsat-7 to Landsat-8 reflective wavelength and normalized difference vegetation index continuity. **Remote Sensing of Environment**, 185, 57–70. [https://doi.org/10.1016/j.rse.2015.12.024](https://doi.org/10.1016/j.rse.2015.12.024)

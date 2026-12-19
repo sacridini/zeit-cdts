@@ -5002,7 +5002,9 @@ pelo Drive (`downloader`) não dependem do sensor.
   máscara 0x1F (bits 0 a 4) e a igualdade com a regra `landsat_c2` do `qa_mask`, em códigos
   feitos à mão.
 
-### 30b, o Sentinel-2 (`sensor="sentinel2"`)
+### 30b, o Sentinel-2 (`sensor="sentinel2"`) — **Feito**
+
+Implementado em `zeit.gee.harmonization`, `zeit.gee.roi`, `zeit.gee.main` e `zeit._tiles._sources` (`COPERNICUS/S2_SR_HARMONIZED`, escala `1e-4` / offset `0.0`, bandas renomeadas para `blue..swir2`, `nir="B8A"` padrão ou `"B8"`, `NDFI` recusado, deduplicação por data UTC + órbita no `dense`, validação cruzada WRS-2/MGRS em `resolve_roi(..., sensor=)` e `check_roi_for_sensor`, `scale=10` com aviso acima de 1 GB, arquivos `sentinel2_*` e `sentinel2_dates.csv` preservando os nomes do Landsat). Testes offline em `tests/test_gee_sentinel2.py`.
 
 - **A API.** `sensor="landsat" | "sentinel2" | "hls"` em `download_gee_timeseries` e
   `download_gee_timeseries_drive`. O padrão `"landsat"` não muda nada para quem já usa.
@@ -5038,7 +5040,9 @@ pelo Drive (`downloader`) não dependem do sensor.
   `<sensor>_dense_stack.tif` e `<sensor>_dates.csv`. No Landsat ficam os nomes de hoje
   (`landsat_*`, `ccdc_dates.csv`), para não quebrar scripts.
 
-### 30c, as máscaras do Sentinel-2: Cloud Score+ e SCL (`cloud=`)
+### 30c, as máscaras do Sentinel-2: Cloud Score+ e SCL (`cloud=`) — **Feito**
+
+Implementado em `zeit.gee.harmonization`: `apply_sentinel2_cs_plus_mask`, `apply_sentinel2_scl_mask`, `apply_sentinel2_mask` e `get_sentinel2_collection` com `cloud="cs_plus"` (padrão, `GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED`, `cs_cdf >= 0.60`), `"scl"` (classes unificadas de `zeit._qa.SCL_CLASSES`, `7` mantida, `< 3` e `> 11` removidas) e `"both"`. Upgrade automático de `"cs_plus"` para `"both"` com um único `UserWarning` quando `mask=` explícito pede `"snow"` ou `"water"`, e `mask="none"` restringindo apenas à faixa válida do SCL. `QA60` omitido (lacuna no GEE de 2022-01-25 a 2024-02-28). Testes offline em `tests/test_gee_sentinel2.py`.
 
 - **`cloud="cs_plus"` (padrão no Sentinel-2).** `GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED`, ligado
   a cada cena pelo `system:index` (`linkCollection`).

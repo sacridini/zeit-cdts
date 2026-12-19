@@ -294,27 +294,35 @@ zeit.gee.download_gee_timeseries(
     roi, start_date, end_date, out_dir, method="auto",
     composite_type="annual", indices=None, project=None,
     metrics=('median', 'p10', 'p25', 'p75', 'p90', 'std'), bands=None,
-    mask=None, harmonize=None, fit="rma",
+    mask=None, harmonize=None, fit="rma", sensor="landsat",
+    cloud=None, cs_band="cs_cdf", cs_threshold=0.6, nir=None,
+    scale=None,
 )
 ```
 
-Builds harmonised Landsat 5/7/8/9 composites on Google Earth Engine and downloads one GeoTIFF per composite. By default (`method="auto"`) it uses a concurrent tiled direct download and falls back to a Google Drive export for very large images or ones that hit Earth Engine's interactive compute limits. Tutorial: [Google Earth Engine](../tutorials/gee-downloads.md).
+Builds harmonised Landsat 5/7/8/9 or Sentinel-2 L2A (`COPERNICUS/S2_SR_HARMONIZED`) composites on Google Earth Engine and downloads one GeoTIFF per composite. By default (`method="auto"`) it uses a concurrent tiled direct download and falls back to a Google Drive export for very large images or ones that hit Earth Engine's interactive compute limits. Tutorial: [Google Earth Engine](../tutorials/gee-downloads.md).
 
 <div class="params" markdown>
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `roi` | `str`, `list`, file path, GeoDataFrame or `ee.Geometry` | required | A Landsat WRS-2 path/row (`"217/076"`), a Sentinel-2 tile (`"23KPQ"`), a bbox `[min_lon, min_lat, max_lon, max_lat]`, a vector or raster file, a GeoDataFrame / shapely geometry, or an `ee.Geometry`. Local inputs are read offline; their bounding box is downloaded. |
+| `roi` | `str`, `list`, file path, GeoDataFrame or `ee.Geometry` | required | A Landsat WRS-2 path/row (`"217/076"`, Landsat only), a Sentinel-2 tile (`"23KPQ"`, Sentinel-2 only), a bbox `[min_lon, min_lat, max_lon, max_lat]`, a vector or raster file, a GeoDataFrame / shapely geometry, or an `ee.Geometry`. Local inputs are read offline; their bounding box is downloaded. |
 | `start_date`, `end_date` | `str` | required | Date range, `YYYY-MM-DD`. |
 | `out_dir` | `str` | required | Output folder (for `"drive"`, used to name the exports). |
 | `method` | `str` | `"auto"` | `"auto"` (direct, Drive when needed), or force `"direct"` / `"drive"`. |
-| `composite_type` | `str` | `"annual"` | `"annual"` medoid composites (LandTrendr), `"dense"` (every observation, CCDC) or `"stm"` (spectral temporal metrics per year). |
-| `indices` | `list` | `None` | Indices (`"NDVI"`, `"EVI"`, `"SAVI"`, `"kNDVI"`, `"NBR"`, `"NDMI"`, `"NDWI"`, `"MNDWI"`, `"NDFI"`, `"TCB"`, `"TCG"`, `"TCW"`, `"TCD"`) and SR bands (`"SR_B2"` … `"SR_B7"`) to export, as in `build_spectral_temporal_metrics`. Indices are computed on surface reflectance; SR bands are exported as Collection 2 digital numbers. Default: the six reflective bands. |
+| `composite_type` | `str` | `"annual"` | `"annual"` medoid composites (LandTrendr), `"dense"` (every observation, CCDC; deduplicated by date and orbit for Sentinel-2) or `"stm"` (spectral temporal metrics per year). |
+| `indices` | `list` | `None` | Indices (`"NDVI"`, `"EVI"`, `"SAVI"`, `"kNDVI"`, `"NBR"`, `"NDMI"`, `"NDWI"`, `"MNDWI"`, `"NDFI"` on Landsat only, `"TCB"`, `"TCG"`, `"TCW"`, `"TCD"`) and SR bands (`"SR_B2"` … `"SR_B7"` on Landsat; `"blue"` … `"swir2"` on Sentinel-2) to export, as in `build_spectral_temporal_metrics`. Indices are computed on surface reflectance; SR bands are exported as scaled integers. Default: the six reflective bands. |
 | `project` | `str` | `None` | Google Cloud project used to initialise Earth Engine. Recommended. |
 | `metrics` | `list` | `('median', 'p10', 'p25', 'p75', 'p90', 'std')` | With `composite_type="stm"`: `median`, `mean`, `std`, `min`, `max`, `iqr`, `count` or a percentile such as `"p10"`. |
 | `bands` | `list` | `None` | Deprecated name of `indices` (warns). |
-| `mask` | `list[str]` | `None` | The classes the `QA_PIXEL` masks, with the bits of [`build_time_series`](#build_time_series): `"cloud"`, `"shadow"`, `"cirrus"`, `"snow"`, `"water"`. `None` is the default, `("cloud", "shadow", "cirrus", "snow")` (before 3.13 only bits 3 and 4); water is not masked. `"none"` masks only the fill. `("cloud", "shadow", "snow")` is LT-GEE's default. |
-| `harmonize`, `fit` | `str` | `None`, `"rma"` | `"oli_to_etm"` (Landsat 8/9 to ETM+, LT-GEE 0.1's `harmonizationRoy` with `"rma"`) or `"etm_to_oli"` (Landsat 5/7 to OLI), with the lines of Roy et al. (2016) in reflectance, per image and before the composite. The line is applied to the image's digital numbers as an equivalent line in DN units. `None` leaves the sensors as they come, as LT-GEE 0.2.0 does. Checked before Earth Engine is contacted. |
+| `mask` | `list[str]` | `None` | The classes the QA band (`QA_PIXEL` on Landsat, `SCL` on Sentinel-2) masks, with the bits/codes of [`build_time_series`](#build_time_series): `"cloud"`, `"shadow"`, `"cirrus"`, `"snow"`, `"water"`. `None` is the default, `("cloud", "shadow", "cirrus", "snow")` (before 3.13 only bits 3 and 4 on Landsat); water is not masked. `"none"` masks only fill / invalid SCL pixels (`< 3` or `> 11`). `("cloud", "shadow", "snow")` is LT-GEE's default. |
+| `harmonize`, `fit` | `str` | `None`, `"rma"` | Landsat only. `"oli_to_etm"` (Landsat 8/9 to ETM+, LT-GEE 0.1's `harmonizationRoy` with `"rma"`) or `"etm_to_oli"` (Landsat 5/7 to OLI), with the lines of Roy et al. (2016) in reflectance, per image and before the composite. The line is applied to the image's digital numbers as an equivalent line in DN units. `None` leaves the sensors as they come, as LT-GEE 0.2.0 does. Checked before Earth Engine is contacted. |
+| `sensor` | `str` | `"landsat"` | `"landsat"` (C2 L2, default) or `"sentinel2"` (`COPERNICUS/S2_SR_HARMONIZED`). |
+| `cloud` | `str` | `None` | Sentinel-2 only: `"cs_plus"` (default, Cloud Score+ `GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED`), `"scl"` (Scene Classification Layer), or `"both"`. Explicit `"snow"` or `"water"` in `mask` upgrades `"cs_plus"` to `"both"` with a warning. `QA60` is not used. |
+| `cs_band` | `str` | `"cs_cdf"` | Cloud Score+ band: `"cs_cdf"` (default) or `"cs"`. |
+| `cs_threshold` | `float` | `0.6` | Minimum Cloud Score+ value in `[0.0, 1.0]` kept as clear (Pasquarella et al. 2023). |
+| `nir` | `str` | `None` | Sentinel-2 only: `"B8A"` (default, narrow NIR for FORCE/Crist TC) or `"B8"` (10 m broad NIR). |
+| `scale` | `float` | `None` | Output pixel size in metres (`30` for Landsat, `10` for Sentinel-2 by default). |
 
 </div>
 
@@ -395,16 +403,17 @@ for year in range(1985, 2026):
 
 <!-- sig: zeit.gee.roi.resolve_roi -->
 ```python
-zeit.gee.roi.resolve_roi(roi)
+zeit.gee.roi.resolve_roi(roi, sensor=None)
 ```
 
-Turns any supported area description into the `ee.Geometry` the Earth Engine functions need, so your code never builds Earth Engine objects. Local inputs are reduced to their bounding box.
+Turns any supported area description into the `ee.Geometry` the Earth Engine functions need, so your code never builds Earth Engine objects. Local inputs are reduced to their bounding box. When `sensor` is given, WRS-2 tile IDs are restricted to `"landsat"` and MGRS tile IDs to non-Landsat sensors (`"sentinel2"`).
 
 <div class="params" markdown>
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `roi` | see below | required | Area description. |
+| `sensor` | `str` | `None` | Optional sensor name (`"landsat"`, `"sentinel2"`) for offline tile-ID validation. |
 
 </div>
 

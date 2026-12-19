@@ -1,47 +1,70 @@
 import ee
+import math
 import os
 import warnings
 import concurrent.futures
 from typing import Optional, Sequence, Tuple, Union
 from ..indices import DEFAULT_METRICS, INDICES, NORMALIZED_DIFFERENCES, canonical_index, parse_metrics
 from .auth import initialize_gee
-from .harmonization import check_mask_harmonize, get_harmonized_collection
+from .harmonization import (
+    check_mask_harmonize,
+    check_sensor_options,
+    deduplicate_by_date_orbit,
+    get_harmonized_collection,
+    get_sensor_collection,
+)
 from .composites import create_annual_medoid
 from .downloader import download_gee_image
-from .roi import resolve_roi
+from .roi import check_roi_for_sensor, resolve_roi, roi_bounds
 from .drive_sync import submit_drive_export, wait_and_download_task
 
-# Harmonized SR band holding each band role (see zeit.indices).
-_GEE_BANDS = dict(blue="SR_B2", green="SR_B3", red="SR_B4", nir="SR_B5", swir1="SR_B6", swir2="SR_B7")
-_SR_BANDS = list(_GEE_BANDS.values())
+# Harmonized SR band holding each band role (see zeit.indices) per sensor.
+_GEE_BANDS = {
+    "landsat": dict(blue="SR_B2", green="SR_B3", red="SR_B4", nir="SR_B5", swir1="SR_B6", swir2="SR_B7"),
+    "sentinel2": dict(blue="blue", green="green", red="red", nir="nir", swir1="swir1", swir2="swir2"),
+}
+_GEE_SCALE = {
+    "landsat": (2.75e-05, -0.2),
+    "sentinel2": (1e-4, 0.0),
+}
+_SR_BANDS = list(_GEE_BANDS["landsat"].values())
 
 # Earth Engine reducer output suffix of each temporal metric (zeit.indices.parse_metrics).
 _EE_SUFFIX = {"median": "p50", "mean": "mean", "std": "stdDev", "min": "min", "max": "max",
               "count": "count"}
 
 
-def _compute_indices(img: "ee.Image", indices: list) -> "ee.Image":
-    """Select SR bands and indices from a harmonized image.
+def _compute_indices(img: "ee.Image", indices: list, sensor: str = "landsat") -> "ee.Image":
+    """Select SR bands and indices from a sensor image.
 
-    Indices are computed on surface reflectance: the Collection 2 Level-2 digital
-    numbers are scaled (x 2.75e-05, - 0.2) first. Requested SR bands stay as they come.
-    The image properties (system:time_start...) are kept.
+    Indices are computed on surface reflectance using the sensor's scale and offset
+    (Landsat C2 L2: x 2.75e-05, - 0.2; Sentinel-2 harmonized: x 1e-4, + 0.0).
+    Requested SR bands stay as they come. Image properties (system:time_start...) are kept.
     """
-    refl = img.select(_SR_BANDS).multiply(2.75e-05).add(-0.2)
-    band = lambda role: refl.select(_GEE_BANDS[role])
+    sensor_norm = str(sensor).lower()
+    band_map = _GEE_BANDS[sensor_norm]
+    band_list = list(band_map.values())
+    scale, offset = _GEE_SCALE[sensor_norm]
+    refl = img.select(band_list).multiply(scale).add(offset)
+    band = lambda role: refl.select(band_map[role])
     out = img.select([])
     for b in indices:
         name = canonical_index(b)
         if name is None:
-            out = out.addBands(img.select([b]))
+            src_name = band_map.get(str(b).lower(), b)
+            out = out.addBands(img.select([src_name]))
             continue
+        if name == "NDFI" and sensor_norm != "landsat":
+            raise ValueError(
+                "NDFI is not supported for sensor='sentinel2': Souza et al. (2005) endmembers are Landsat-specific."
+            )
         if name in NORMALIZED_DIFFERENCES:
-            index = refl.normalizedDifference([_GEE_BANDS[r] for r in INDICES[name]])
+            index = refl.normalizedDifference([band_map[r] for r in INDICES[name]])
         elif name == "kNDVI":
-            index = refl.normalizedDifference([_GEE_BANDS["nir"], _GEE_BANDS["red"]]).pow(2).tanh()
+            index = refl.normalizedDifference([band_map["nir"], band_map["red"]]).pow(2).tanh()
         elif name == "NDFI":
             from .._sma import SOUZA_2005
-            fr = refl.select([_GEE_BANDS[r] for r in INDICES["NDFI"]]).unmix(
+            fr = refl.select([band_map[r] for r in INDICES["NDFI"]]).unmix(
                 [[v / 10000 for v in SOUZA_2005[k]] for k in ("gv", "shade", "npv", "soil", "cloud")], True, True)
             index = fr.expression("((GV / (1 - SHADE)) - (NPV + SOIL)) / ((GV / (1 - SHADE)) + NPV + SOIL)",
                                   {"GV": fr.select(0), "SHADE": fr.select(1), "NPV": fr.select(2),
@@ -70,9 +93,33 @@ def _compute_indices(img: "ee.Image", indices: list) -> "ee.Image":
     return out
 
 
-def _band_names(indices: Optional[list]) -> list:
+def _band_names(indices: Optional[list], sensor: str = "landsat") -> list:
     """Output names of `_compute_indices`: indices in their registered spelling."""
-    return [canonical_index(b) or b for b in (indices or _SR_BANDS)]
+    band_map = _GEE_BANDS[str(sensor).lower()]
+    default = list(band_map.values())
+    return [canonical_index(b) or band_map.get(str(b).lower(), b) for b in (indices or default)]
+
+
+def _warn_large_10m(roi, scale: float, n_bands: int, method: str) -> None:
+    """Emit a warning when a 10 m download covers an area estimated above 1 GB per image."""
+    if scale > 10 or method == "drive":
+        return
+    try:
+        west, south, east, north = roi_bounds(roi)
+    except (TypeError, ValueError):
+        return
+    lat_mid = math.radians((south + north) / 2.0)
+    width_m = abs(east - west) * 111_320.0 * max(math.cos(lat_mid), 1e-6)
+    height_m = abs(north - south) * 111_320.0
+    n_px = (width_m / scale) * (height_m / scale)
+    est_mb = (n_px * n_bands * 4) / (1024.0 * 1024.0)
+    if est_mb > 1024.0:
+        warnings.warn(
+            f"Estimated single-image size at {scale:g} m is ~{est_mb:.0f} MB "
+            f"({n_bands} float32 band(s)); large areas at 10 m may be routed to Google Drive.",
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 def _resolve_indices(indices: Optional[list], bands: Optional[list]) -> Optional[list]:
@@ -105,19 +152,20 @@ def _stm_output_sources(band: str, metric: str) -> list:
 
 
 def compute_stm(col: "ee.ImageCollection", indices: Optional[list] = None,
-                metrics: Sequence[str] = DEFAULT_METRICS) -> "ee.Image":
+                metrics: Sequence[str] = DEFAULT_METRICS, sensor: str = "landsat") -> "ee.Image":
     """Spectral temporal metrics of a harmonized collection, computed by Earth Engine.
 
     indices: Indices and SR bands, as in `download_gee_timeseries` (default: the six SR
         bands).
     metrics: as in `zeit.indices.parse_metrics`.
+    sensor: ``"landsat"`` (default) or ``"sentinel2"``.
 
     Indices are computed on every image first, then each metric is taken over time with
     one combined reducer. Bands are named "<band>_<metric>" (e.g. "NDVI_p10"), ordered
     band by band, as in `zeit.cube.build_spectral_temporal_metrics`.
     """
     metrics = parse_metrics(metrics, extended=False)
-    names = _band_names(indices)
+    names = _band_names(indices, sensor=sensor)
     pct, simple = _stm_reducer_plan(metrics)
     reducers = ([ee.Reducer.percentile(pct)] if pct else []) + [
         {"mean": ee.Reducer.mean, "std": ee.Reducer.stdDev, "min": ee.Reducer.min,
@@ -126,7 +174,7 @@ def compute_stm(col: "ee.ImageCollection", indices: Optional[list] = None,
     for r in reducers[1:]:
         reducer = reducer.combine(r, sharedInputs=True)
 
-    stats = col.map(lambda img: _compute_indices(img, names)).reduce(reducer)
+    stats = col.map(lambda img: _compute_indices(img, names, sensor=sensor)).reduce(reducer)
     out = []
     for b in names:
         for m in metrics:
@@ -154,6 +202,12 @@ def download_gee_timeseries_drive(
     mask: Union[str, Sequence[str], None] = None,
     harmonize: Optional[str] = None,
     fit: str = "rma",
+    sensor: str = "landsat",
+    cloud: Optional[str] = None,
+    cs_band: str = "cs_cdf",
+    cs_threshold: float = 0.60,
+    nir: Optional[str] = None,
+    scale: Optional[float] = None,
 ) -> list:
     """
     Downloads an annual-medoid time series via GEE batch Export.image.toDrive
@@ -199,20 +253,37 @@ def download_gee_timeseries_drive(
         list[str]: Local file paths successfully downloaded.
     """
     indices = _resolve_indices(indices, bands)
-    mask = check_mask_harmonize(mask, harmonize, fit)
+    cfg = check_sensor_options(
+        sensor,
+        mask=mask,
+        harmonize=harmonize,
+        fit=fit,
+        cloud=cloud,
+        cs_band=cs_band,
+        cs_threshold=cs_threshold,
+        nir=nir,
+        indices=indices,
+        scale=scale,
+    )
+    check_roi_for_sensor(roi, cfg["sensor"])
+    sensor_name = cfg["sensor"]
     initialize_gee(project=project)
 
-    geom = resolve_roi(roi)
+    geom = resolve_roi(roi) if sensor_name == "landsat" else resolve_roi(roi, sensor=sensor_name)
     os.makedirs(out_dir, exist_ok=True)
 
-    # Medoid selection runs on the raw harmonized spectral bands (matching
-    # LT-GEE's own medoidMosaic: squared distance to the annual per-band
-    # median summed across all SR bands); indices are derived only from the
-    # single per-year composite pixel that selection picks. Computing an
-    # index first would collapse medoid selection to 1D distance-to-median
-    # in index space -- a different, non-standard criterion for which
-    # candidate scene wins a given year.
-    col = get_harmonized_collection(geom, start_date, end_date, mask=mask, harmonize=harmonize, fit=fit)
+    # Medoid selection runs on the raw spectral bands (matching LT-GEE's own
+    # medoidMosaic: squared distance to the annual per-band median summed across
+    # all SR bands); indices are derived only from the single per-year composite
+    # pixel that selection picks.
+    if sensor_name == "landsat":
+        col = get_harmonized_collection(geom, start_date, end_date, mask=cfg["mask"], harmonize=cfg["harmonize"], fit=cfg["fit"])
+    else:
+        col = get_sensor_collection(
+            geom, start_date, end_date, sensor=sensor_name, mask=mask,
+            harmonize=harmonize, fit=fit, cloud=cloud,
+            cs_band=cfg["cs_band"], cs_threshold=cfg["cs_threshold"], nir=cfg["nir"],
+        )
 
     start_year = int(start_date.split('-')[0])
     end_year = int(end_date.split('-')[0])
@@ -222,9 +293,9 @@ def download_gee_timeseries_drive(
 
     def _submit(year):
         medoid_raw = create_annual_medoid(col, year)
-        img_medoid = _compute_indices(medoid_raw, indices) if indices else medoid_raw
+        img_medoid = _compute_indices(medoid_raw, indices, sensor=sensor_name) if indices else medoid_raw
         prefix = f"{tile_label}_{year}"
-        task = submit_drive_export(img_medoid, prefix, drive_folder, geom.bounds())
+        task = submit_drive_export(img_medoid, prefix, drive_folder, geom.bounds(), scale=cfg["scale"])
         return year, prefix, task
 
     def _wait(year_prefix_task):
@@ -263,6 +334,12 @@ def download_gee_timeseries(
     mask: Union[str, Sequence[str], None] = None,
     harmonize: Optional[str] = None,
     fit: str = "rma",
+    sensor: str = "landsat",
+    cloud: Optional[str] = None,
+    cs_band: str = "cs_cdf",
+    cs_threshold: float = 0.60,
+    nir: Optional[str] = None,
+    scale: Optional[float] = None,
 ) -> None:
     """
     Downloads time series data from Google Earth Engine.
@@ -304,78 +381,101 @@ def download_gee_timeseries(
     if composite_type not in ('annual', 'dense', 'stm'):
         raise NotImplementedError(f"Composite type '{composite_type}' is not currently supported.")
     indices = _resolve_indices(indices, bands)
-    mask = check_mask_harmonize(mask, harmonize, fit)
+    cfg = check_sensor_options(
+        sensor,
+        mask=mask,
+        harmonize=harmonize,
+        fit=fit,
+        cloud=cloud,
+        cs_band=cs_band,
+        cs_threshold=cs_threshold,
+        nir=nir,
+        indices=indices,
+        scale=scale,
+    )
+    check_roi_for_sensor(roi, cfg["sensor"])
+    sensor_name = cfg["sensor"]
     if composite_type == 'stm':
         metrics = parse_metrics(metrics, extended=False)
+    n_bands = len(_band_names(indices, sensor=sensor_name)) * (len(metrics) if composite_type == 'stm' else 1)
+    _warn_large_10m(roi, cfg["scale"], n_bands, method)
     initialize_gee(project=project)
-    
-    geom = resolve_roi(roi)
 
+    geom = resolve_roi(roi) if sensor_name == "landsat" else resolve_roi(roi, sensor=sensor_name)
 
     os.makedirs(out_dir, exist_ok=True)
-    
-    print("Preparing harmonized collection...")
-    col = get_harmonized_collection(geom, start_date, end_date, mask=mask, harmonize=harmonize, fit=fit)
+
+    print(f"Preparing {sensor_name} collection...")
+    if sensor_name == "landsat":
+        col = get_harmonized_collection(geom, start_date, end_date, mask=cfg["mask"], harmonize=cfg["harmonize"], fit=cfg["fit"])
+    else:
+        col = get_sensor_collection(
+            geom, start_date, end_date, sensor=sensor_name, mask=mask,
+            harmonize=harmonize, fit=fit, cloud=cloud,
+            cs_band=cfg["cs_band"], cs_threshold=cfg["cs_threshold"], nir=cfg["nir"],
+        )
 
     start_year = int(start_date.split('-')[0])
     end_year = int(end_date.split('-')[0])
+    file_prefix = sensor_name
+    dates_filename = "ccdc_dates.csv" if sensor_name == "landsat" else f"{sensor_name}_dates.csv"
 
     if composite_type == 'annual':
-        # Medoid selection runs on the raw harmonized spectral bands (matching
-        # LT-GEE's own medoidMosaic: squared distance to the annual per-band
-        # median summed across all SR bands); indices are derived only from
-        # the single per-year composite pixel that selection picks -- computing
-        # an index first would collapse medoid selection to 1D distance in
-        # index space, a different (non-standard) criterion for which
-        # candidate scene wins a given year.
+        # Medoid selection runs on the raw spectral bands (matching LT-GEE's own
+        # medoidMosaic); indices are derived only from the single per-year composite
+        # pixel that selection picks.
         print(f"Extracting annual composites from {start_year} to {end_year}...")
         for year in range(start_year, end_year + 1):
             print(f"Processing year {year}...")
             medoid_raw = create_annual_medoid(col, year)
-            img_medoid = _compute_indices(medoid_raw, indices) if indices else medoid_raw
-            filename = os.path.join(out_dir, f"landsat_medoid_{year}.tif")
-            download_gee_image(img_medoid, geom, filename, method=method)
+            img_medoid = _compute_indices(medoid_raw, indices, sensor=sensor_name) if indices else medoid_raw
+            filename = os.path.join(out_dir, f"{file_prefix}_medoid_{year}.tif")
+            download_gee_image(img_medoid, geom, filename, method=method, scale=cfg["scale"])
     elif composite_type == 'dense':
+        # Collapse overlapping Sentinel-2 granules from the same UTC date and orbit
+        # so each overpass produces one observation in the dense stack and dates CSV.
+        if sensor_name == "sentinel2":
+            col = deduplicate_by_date_orbit(col)
         # Dense per-observation stack, not a medoid composite -- indices are
         # computed per image before flattening, same as any other band.
         if indices:
-            col = col.map(lambda img: _compute_indices(img, indices))
+            col = col.map(lambda img: _compute_indices(img, indices, sensor=sensor_name))
         print("Extracting dense time series dates...")
 
         # Get dates in milliseconds from GEE
         dates_ms = col.aggregate_array('system:time_start').getInfo()
-        
+
         if not dates_ms:
             print("No images found in the given date range.")
             return
-            
+
         import pandas as pd
         from datetime import datetime
-        
+
         dates_list = []
         ordinal_dates = []
-        
+
         for ms in dates_ms:
             dt = datetime.utcfromtimestamp(ms / 1000.0)
             dates_list.append(dt.strftime('%Y-%m-%d'))
             ordinal_dates.append(dt.toordinal())
-            
+
         # Save to CSV
-        csv_path = os.path.join(out_dir, "ccdc_dates.csv")
+        csv_path = os.path.join(out_dir, dates_filename)
         df = pd.DataFrame({
             'Date': dates_list,
             'Ordinal_Day': ordinal_dates
         })
         df.to_csv(csv_path, index=False)
-        print(f"Saved dates for CCDC to: {csv_path}")
-        
+        print(f"Saved dates to: {csv_path}")
+
         print("Flattening collection for dense stack download...")
         # Convert the ImageCollection to a single multi-band Image
         # The bands will be ordered chronologically, matching the dates array
         dense_image = col.toBands()
-        
-        filename = os.path.join(out_dir, "landsat_dense_stack.tif")
-        download_gee_image(dense_image, geom, filename, method=method)
+
+        filename = os.path.join(out_dir, f"{file_prefix}_dense_stack.tif")
+        download_gee_image(dense_image, geom, filename, method=method, scale=cfg["scale"])
     else:
         # Spectral temporal metrics: indices on every observation, then statistics
         # over the year, reduced server-side so only the metrics are downloaded.
@@ -383,8 +483,8 @@ def download_gee_timeseries(
         for year in range(start_year, end_year + 1):
             print(f"Processing year {year}...")
             yearly = col.filterDate(f"{year}-01-01", f"{year + 1}-01-01")
-            img_stm = compute_stm(yearly, indices, metrics)
-            filename = os.path.join(out_dir, f"landsat_stm_{year}.tif")
-            download_gee_image(img_stm, geom, filename, method=method)
+            img_stm = compute_stm(yearly, indices, metrics, sensor=sensor_name)
+            filename = os.path.join(out_dir, f"{file_prefix}_stm_{year}.tif")
+            download_gee_image(img_stm, geom, filename, method=method, scale=cfg["scale"])
         
     print("Process finished.")

@@ -1,11 +1,20 @@
+import math
 import warnings
 
 import ee
 
+SENSORS = ("landsat", "sentinel2")
 _COMMON_BANDS = ['SR_B2', 'SR_B3', 'SR_B4', 'SR_B5', 'SR_B6', 'SR_B7']
 _ROLES = ('blue', 'green', 'red', 'nir', 'swir1', 'swir2')
 # Collection 2 Level 2 digital number -> reflectance: reflectance = _DN_SCALE * DN + _DN_OFFSET
 _DN_SCALE, _DN_OFFSET = 2.75e-05, -0.2
+
+# Sentinel-2 L2A harmonized collection (baseline 04.00 +1000 offset already removed by GEE)
+_S2_COLLECTION = "COPERNICUS/S2_SR_HARMONIZED"
+_CS_PLUS_COLLECTION = "GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED"
+_S2_CLOUD_MODES = ("cs_plus", "scl", "both")
+_CS_BANDS = ("cs_cdf", "cs")
+_S2_NIR_BANDS = ("B8A", "B8")
 
 
 def apply_cloud_mask(image: ee.Image, mask=None) -> ee.Image:
@@ -139,3 +148,294 @@ def get_harmonized_collection(roi: ee.Geometry, start_date: str, end_date: str, 
 
     # Merge and sort by time
     return oli.merge(etm).sort('system:time_start')
+
+
+def _sentinel2_scl_clear(image: ee.Image, mask=None):
+    """Boolean clear-sky mask image from Sentinel-2 SCL using Zeit's unified classes."""
+    from .._qa import SCL_CLASSES, normalize_mask
+
+    classes = normalize_mask(mask)
+    scl = image.select("SCL")
+    # 0 (no data), 1 (saturated), 2 (dark) and anything above 11 are always removed; 7 stays clear.
+    clear = scl.gte(3).And(scl.lte(11))
+    for cls in classes:
+        for code in SCL_CLASSES[cls]:
+            clear = clear.And(scl.neq(code))
+    return clear
+
+
+def apply_sentinel2_scl_mask(image: ee.Image, mask=None) -> ee.Image:
+    """Apply Zeit's unified SCL cloud/shadow/cirrus/snow/water mask to a Sentinel-2 L2A image."""
+    return image.updateMask(_sentinel2_scl_clear(image, mask))
+
+
+def _sentinel2_cs_clear(image: ee.Image, cs_band: str = "cs_cdf", cs_threshold: float = 0.60):
+    """Boolean clear-sky mask image from Cloud Score+ (`cs_cdf` or `cs` >= threshold)."""
+    return image.select(cs_band).gte(cs_threshold)
+
+
+def apply_sentinel2_cs_plus_mask(
+    image: ee.Image, cs_band: str = "cs_cdf", cs_threshold: float = 0.60
+) -> ee.Image:
+    """Apply a Cloud Score+ mask to a Sentinel-2 image linked to GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED."""
+    return image.updateMask(_sentinel2_cs_clear(image, cs_band=cs_band, cs_threshold=cs_threshold))
+
+
+def apply_sentinel2_mask(
+    image: ee.Image,
+    *,
+    cloud: str = "cs_plus",
+    cs_band: str = "cs_cdf",
+    cs_threshold: float = 0.60,
+    mask=None,
+) -> ee.Image:
+    """Apply Sentinel-2 masking using Cloud Score+ (`"cs_plus"`), SCL (`"scl"`), or both (`"both"`).
+
+    If `mask` is explicitly `"none"` or empty, only valid SCL codes (3..11) are kept.
+    If `cloud="cs_plus"` is called with an explicit `mask` containing `"snow"` or `"water"`,
+    the effective mode is upgraded to `"both"` because Cloud Score+ does not separate those classes.
+    """
+    from .._qa import normalize_mask
+
+    norm_mask = normalize_mask(mask)
+    if mask is not None and norm_mask == ():
+        return apply_sentinel2_scl_mask(image, mask)
+
+    cloud_norm = str(cloud).lower()
+    if cloud_norm not in _S2_CLOUD_MODES:
+        raise ValueError(f"cloud must be one of {_S2_CLOUD_MODES}, got {cloud!r}.")
+    if cs_band not in _CS_BANDS:
+        raise ValueError(f"cs_band must be one of {_CS_BANDS}, got {cs_band!r}.")
+    if isinstance(cs_threshold, bool) or not isinstance(cs_threshold, (int, float)) or not math.isfinite(cs_threshold) or not (0.0 <= float(cs_threshold) <= 1.0):
+        raise ValueError(f"cs_threshold must be a finite number in [0.0, 1.0], got {cs_threshold!r}.")
+
+    effective = cloud_norm
+    if cloud_norm == "cs_plus" and mask is not None and (set(norm_mask) & {"snow", "water"}):
+        effective = "both"
+        warnings.warn(
+            "Cloud Score+ does not separate snow or water from clear sky; "
+            "combining Cloud Score+ with SCL masking (effective cloud='both').",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    if effective == "cs_plus":
+        return apply_sentinel2_cs_plus_mask(image, cs_band=cs_band, cs_threshold=float(cs_threshold))
+    if effective == "scl":
+        return apply_sentinel2_scl_mask(image, mask)
+    clear = _sentinel2_cs_clear(image, cs_band=cs_band, cs_threshold=float(cs_threshold)).And(
+        _sentinel2_scl_clear(image, mask)
+    )
+    return image.updateMask(clear)
+
+
+def check_sensor_options(
+    sensor: str = "landsat",
+    *,
+    mask=None,
+    harmonize=None,
+    fit: str = "rma",
+    cloud=None,
+    cs_band: str = "cs_cdf",
+    cs_threshold: float = 0.60,
+    nir=None,
+    indices=None,
+    scale=None,
+) -> dict:
+    """Validate all sensor-specific options before making any Earth Engine request."""
+    from .._qa import normalize_mask
+    from ..indices import canonical_index
+
+    sensor_norm = str(sensor).lower()
+    if sensor_norm not in SENSORS:
+        raise ValueError(f"sensor must be one of {SENSORS}, got {sensor!r}.")
+
+    if scale is not None:
+        if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not math.isfinite(scale) or float(scale) <= 0:
+            raise ValueError(f"scale must be a finite positive number, got {scale!r}.")
+        scale_val = float(scale)
+    else:
+        scale_val = None
+
+    if sensor_norm == "landsat":
+        if cloud is not None:
+            raise ValueError("cloud is only supported for sensor='sentinel2', not sensor='landsat'.")
+        if nir is not None:
+            raise ValueError("nir is only supported for sensor='sentinel2', not sensor='landsat'.")
+        norm_mask = check_mask_harmonize(mask, harmonize, fit)
+        return dict(
+            sensor="landsat",
+            mask=norm_mask,
+            effective_cloud=None,
+            cs_band=cs_band,
+            cs_threshold=cs_threshold,
+            nir=None,
+            scale=30 if scale_val is None else scale_val,
+            harmonize=harmonize,
+            fit=fit,
+            warn_cs_scl=False,
+        )
+
+    # sentinel2
+    if harmonize is not None:
+        raise ValueError("harmonize is only supported for sensor='landsat', not sensor='sentinel2'.")
+
+    norm_mask = normalize_mask(mask)
+    eff_cloud = "cs_plus" if cloud is None else str(cloud).lower()
+    if eff_cloud not in _S2_CLOUD_MODES:
+        raise ValueError(f"cloud must be one of {_S2_CLOUD_MODES}, got {cloud!r}.")
+    if cs_band not in _CS_BANDS:
+        raise ValueError(f"cs_band must be one of {_CS_BANDS}, got {cs_band!r}.")
+    if isinstance(cs_threshold, bool) or not isinstance(cs_threshold, (int, float)) or not math.isfinite(cs_threshold) or not (0.0 <= float(cs_threshold) <= 1.0):
+        raise ValueError(f"cs_threshold must be a finite number in [0.0, 1.0], got {cs_threshold!r}.")
+
+    if nir is None:
+        nir_norm = "B8A"
+    else:
+        nir_upper = str(nir).upper()
+        if nir_upper not in _S2_NIR_BANDS:
+            raise ValueError(f"nir must be one of {_S2_NIR_BANDS}, got {nir!r}.")
+        nir_norm = nir_upper
+
+    if indices is not None:
+        for b in indices:
+            if canonical_index(b) == "NDFI":
+                raise ValueError(
+                    "NDFI is not supported for sensor='sentinel2': Souza et al. (2005) endmembers are Landsat-specific."
+                )
+
+    warn_cs_scl = False
+    if eff_cloud == "cs_plus" and mask is not None and norm_mask != () and (set(norm_mask) & {"snow", "water"}):
+        eff_cloud = "both"
+        warn_cs_scl = True
+
+    return dict(
+        sensor="sentinel2",
+        mask=norm_mask,
+        effective_cloud=eff_cloud,
+        cs_band=cs_band,
+        cs_threshold=float(cs_threshold),
+        nir=nir_norm,
+        scale=10 if scale_val is None else scale_val,
+        harmonize=None,
+        fit=fit,
+        warn_cs_scl=warn_cs_scl,
+    )
+
+
+def get_sentinel2_collection(
+    roi: ee.Geometry,
+    start_date: str,
+    end_date: str,
+    *,
+    cloud: str = "cs_plus",
+    cs_band: str = "cs_cdf",
+    cs_threshold: float = 0.60,
+    nir: str = "B8A",
+    mask=None,
+) -> ee.ImageCollection:
+    """Sentinel-2 L2A (`COPERNICUS/S2_SR_HARMONIZED`) masked with Cloud Score+ and/or SCL.
+
+    Selected bands are renamed to ``blue, green, red, nir, swir1, swir2`` as float32
+    scaled integers (scale ``1e-4``, offset ``0.0``; baseline 04.00 ``+1000`` shift is
+    already removed by Earth Engine). ``QA60`` is intentionally not used because it is
+    masked out in Earth Engine between 2022-01-25 and 2024-02-28 inclusive.
+    """
+    cfg = check_sensor_options(
+        "sentinel2",
+        mask=mask,
+        cloud=cloud,
+        cs_band=cs_band,
+        cs_threshold=cs_threshold,
+        nir=nir,
+    )
+    effective_cloud = cfg["effective_cloud"]
+    if cfg["warn_cs_scl"]:
+        warnings.warn(
+            "Cloud Score+ does not separate snow or water from clear sky; "
+            "combining Cloud Score+ with SCL masking (effective cloud='both').",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    s2 = ee.ImageCollection(_S2_COLLECTION).filterBounds(roi).filterDate(start_date, end_date)
+    mask_none = mask is not None and cfg["mask"] == ()
+    if effective_cloud in ("cs_plus", "both") and not mask_none:
+        cs_plus = ee.ImageCollection(_CS_PLUS_COLLECTION)
+        s2 = s2.linkCollection(cs_plus, [cfg["cs_band"]])
+
+    src_bands = ["B2", "B3", "B4", cfg["nir"], "B11", "B12"]
+    out_bands = list(_ROLES)
+
+    def _prepare(image: ee.Image) -> ee.Image:
+        masked = apply_sentinel2_mask(
+            image,
+            cloud=effective_cloud,
+            cs_band=cfg["cs_band"],
+            cs_threshold=cfg["cs_threshold"],
+            mask=mask,
+        )
+        return masked.select(src_bands, out_bands).toFloat()
+
+    return s2.map(_prepare).sort("system:time_start")
+
+
+def deduplicate_by_date_orbit(col: ee.ImageCollection) -> ee.ImageCollection:
+    """Collapse overlapping Sentinel-2 granules from the same UTC date and orbit into one mosaic.
+
+    Each group is mosaicked into a single image carrying the `'system:time_start'` of its
+    first image, and the resulting collection is sorted chronologically.
+    """
+    def _tag(img):
+        day = ee.Date(img.get("system:time_start")).format("YYYY-MM-dd")
+        orbit = ee.Algorithms.String(img.get("SENSING_ORBIT_NUMBER"))
+        return img.set("_date_orbit", ee.String(day).cat("_").cat(orbit))
+
+    tagged = col.map(_tag)
+    keys = ee.List(tagged.aggregate_array("_date_orbit")).distinct()
+
+    def _mosaic_key(key):
+        group = tagged.filter(ee.Filter.eq("_date_orbit", key))
+        first = ee.Image(group.first())
+        return group.mosaic().set("system:time_start", first.get("system:time_start"))
+
+    return ee.ImageCollection.fromImages(keys.map(_mosaic_key)).sort("system:time_start")
+
+
+def get_sensor_collection(
+    roi: ee.Geometry,
+    start_date: str,
+    end_date: str,
+    *,
+    sensor: str = "landsat",
+    mask=None,
+    harmonize: str = None,
+    fit: str = "rma",
+    cloud=None,
+    cs_band: str = "cs_cdf",
+    cs_threshold: float = 0.60,
+    nir=None,
+) -> ee.ImageCollection:
+    """Return the masked Earth Engine ImageCollection for the requested sensor."""
+    cfg = check_sensor_options(
+        sensor,
+        mask=mask,
+        harmonize=harmonize,
+        fit=fit,
+        cloud=cloud,
+        cs_band=cs_band,
+        cs_threshold=cs_threshold,
+        nir=nir,
+    )
+    if cfg["sensor"] == "landsat":
+        return get_harmonized_collection(roi, start_date, end_date, mask=mask, harmonize=harmonize, fit=fit)
+    return get_sentinel2_collection(
+        roi,
+        start_date,
+        end_date,
+        cloud="cs_plus" if cloud is None else cloud,
+        cs_band=cfg["cs_band"],
+        cs_threshold=cfg["cs_threshold"],
+        nir=cfg["nir"],
+        mask=mask,
+    )

@@ -8,7 +8,7 @@ ee.Geometry Earth Engine needs.
 import os
 import re
 import warnings
-from typing import Tuple
+from typing import Optional, Tuple
 
 import ee
 
@@ -161,7 +161,24 @@ def roi_bounds(roi) -> Tuple[float, float, float, float]:
     raise TypeError(f"Not a local ROI input: {type(roi).__name__}")
 
 
-def resolve_roi(roi) -> ee.Geometry:
+def check_roi_for_sensor(roi, sensor: Optional[str] = None) -> None:
+    """Validate that a string tile ID matches the requested sensor (offline check)."""
+    if sensor is None or not isinstance(roi, str) or os.path.isfile(roi):
+        return
+    sensor_norm = str(sensor).lower()
+    if _WRS_PATTERN.match(roi) and sensor_norm != "landsat":
+        raise ValueError(
+            f"WRS-2 tile {roi!r} is only for sensor='landsat', not sensor={sensor!r}. "
+            "Use an MGRS tile (e.g. '23KPQ'), bbox, vector/raster file, or ee.Geometry."
+        )
+    if _MGRS_PATTERN.match(roi) and sensor_norm == "landsat":
+        raise ValueError(
+            f"MGRS tile {roi!r} is for Sentinel-2/HLS, not sensor='landsat'. "
+            "Use a WRS-2 tile (e.g. '217/076'), bbox, vector/raster file, or ee.Geometry."
+        )
+
+
+def resolve_roi(roi, sensor: Optional[str] = None) -> ee.Geometry:
     """ROI as an ee.Geometry from any of:
 
     - a Landsat WRS-2 tile id: '217/076' (the tile's footprint, looked up
@@ -176,6 +193,7 @@ def resolve_roi(roi) -> ee.Geometry:
     Local inputs are reduced to their bounding box -- the download covers
     that box anyway, and a box keeps the request small no matter how
     detailed the source polygon is."""
+    check_roi_for_sensor(roi, sensor)
     if isinstance(roi, ee.Geometry):
         return roi
     try:
