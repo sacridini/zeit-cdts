@@ -110,5 +110,5 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists; skipping."
           else
-            gh release create "$TAG" --verify-tag --title "Zeit ${TAG#v}" --generate-release-notes
+            gh release create "$TAG" --verify-tag --title "Zeit ${TAG#v}" --generate-notes
           fi
