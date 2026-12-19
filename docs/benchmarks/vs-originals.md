@@ -352,6 +352,31 @@ After this comparison the writer gives `(short)` of an undefined value as FORCE 
 
 (FORCE's compute stage: 1.47 s without and 4.22 s with the filter with 1 thread, 0.40 and 0.98 s with 6.) **Zeit is as fast as FORCE here, and a little faster with 6 threads.** The same arithmetic as FORCE's loop in Rust, and the masks are the same (the tests above are unchanged). The core reads the cube as it is, (time, pixels), with no transposition by the caller: each thread copies a block of 64 pixels into series in a buffer that stays in its cache, screens them and writes the masks back; the residual runs in int32 where it cannot overflow (the int64 expression otherwise, a unit test compares the two on 200,000 draws), and the counts of removed and restored come from the core. Before that the call took 3.74 s with 1 thread and 1.08 s with 6 (the core alone 3.23 and 0.58 s: 0.5 s of the call went to the int16 conversion and to the transposes of a (325, 250,000) cube into series and back). `benchmarks/vs_originals/force_noise_timing.py`.
 
+### The executor against `force-higher-level`
+
+[`zeit.force_tsa`](../api/data.md#force_tsa) runs a TSA parameter file as it is. `benchmarks/vs_originals/force_tsa_run.py` takes every `.prm` FORCE 3.11.00 ran in the sections above (the 35 of the default cube, and the 10 of the noise filter's Sentinel-2A and Landsat 8 cubes), changes only `DIR_LOWER`, `DIR_HIGHER` and `DIR_PROVENANCE`, runs `zeit.force_tsa` on the same ARD and opens each of FORCE's files by its name in Zeit's folder. Here the whole chain is Zeit's (the reader, the index, the TSI, the folds, the polar metrics, and the trends and changes of Zeit's own folds and metrics), so a rounding propagates as it would in use.
+
+| What is compared | Result |
+|:---|:---|
+| Runs, files | 45 `.prm` files, 1,401 files; every file of FORCE is in Zeit's folder and Zeit writes no other |
+| Names, shape, type, no data, CRS, geotransform, band descriptions | equal in every file |
+| Values | 481.4 million; **every value equal or within 1 of FORCE's**, or one of the differences below, which the script tells apart pixel by pixel |
+
+How the script accounts for a value beyond 1, or a value only one side has (it exits with 1 on anything else):
+
+- **The RBF's +-1 that propagates.** Zeit's RBF TSI is within 1 of FORCE's; in the 97-190 pixels (of 10,000) where one of its bands differs by 1, what is computed from the TSI can differ by more: a polar metric whose threshold is crossed one step later, and the trend and change of it. Of FORCE's TSI the same products are equal (the `polar` and `writer` parts above). The script takes the pixels from a run that writes the TSI with the same parameters; 365,232 values.
+- **A season FORCE does not find.** FORCE writes 0 in every polar metric of a pixel-year with no season, Zeit no data, and FORCE's trend and change then fit over those zeros (1,764 pixels of the Landsat 8 cube's edge cases; most of the pixel-years of the runs whose `DATE_RANGE` starts on 10 February, 1 June or 1 December). 20.4 million values.
+- **By design, as in the sections above:** the bands of the change of the nine polar dates that FORCE's `in_ce` rescales (5.6 million values), the `LOSS` whose total offset differs by 1, `CHANGE_PENALTY` (Zeit's corrected comparison), `DPV` without `POL_ADAPTIVE`, the harmonic pixels whose fit does not converge, the standardization and the skewness and kurtosis folds, which multiply the RBF's +-1.
+- **A value within 1 of FORCE's that is the no data value** (Zeit's -9999 where FORCE has -10000, in a few gains of the trends) counts as within 1.
+
+What this comparison found and fixed: the standard deviation, skewness and kurtosis of a fold period with **one** value are 0/0 in FORCE's double arithmetic, and its `(short)` writes 0 (only a period with no value is no data); the executor wrote no data (1,140,000 values of the day folds). It now computes the count with those statistics and writes 0 there, as FORCE does. And the percentage gain of a trend with no fit is no data, not 0.
+
+**The time.** On these 100 x 100 pixel tiles `zeit.force_tsa` takes 4.4-5.4 s for a run (10 s for the 137 files of `noise_writer`), and FORCE's whole `force-higher-level` 0.8-2.7 s (3.4 s). The difference is a fixed cost per tile, not the computation: `load_force_ard` opens each of the 650 files (BOA and QAI of 325 dates) to build the cube (about 2 s), and they are read again for the block. On a tile of 3000 x 3000 pixels the computation is what counts; the timing of the TSA functions on a 500 x 500 cube is in [FORCE (TSA)](#force-tsa).
+
+```bash
+python benchmarks/vs_originals/force_tsa_run.py --jobs 8     # the folders of force_tsa.sh and NOISE=1 force_tsa.sh (SEN2A, LND08)
+```
+
 ### Tasseled Cap vs RStoolbox and FORCE
 
 [`tasseled_cap`](../api/preprocessing.md#tasseled_cap) is compared with **FORCE 3.11.00**'s `TC-BRIGHT`, `TC-GREEN`, `TC-WET` and `TC-DI` (one matrix, Crist 1985, for every sensor) and with the R package **RStoolbox 1.0.2.2**'s `tasseledCap` (a matrix per sensor).

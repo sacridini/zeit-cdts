@@ -44,6 +44,10 @@ _DEFINITION_TAGS = ("PROJECTION", "ORIGIN_GEO_X", "ORIGIN_GEO_Y", "ORIGIN_MAP_X"
 _CUM = np.array([0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334])
 
 
+class NoObservationsError(ValueError):
+    """The selected tiles, sensors and dates have no BOA/QAI file (FORCE: ``FAIL_IF_EMPTY`` decides whether it is an error)."""
+
+
 def read_datacube_definition(root: Any) -> Dict[str, Any]:
     """The grid of a FORCE datacube, from ``<root>/datacube-definition.prj`` (``read_datacube_def``, ``cube-cl.c``).
 
@@ -355,7 +359,7 @@ def load_force_ard(root: Any, *, tiles: Any = None, x_tiles: Optional[Sequence[i
         if files:
             listing[(tx, ty)] = files
     if not listing:
-        raise ValueError(f"no BOA/QAI files of {', '.join(tokens)} in the requested tiles and dates of {root}")
+        raise NoObservationsError(f"no BOA/QAI files of {', '.join(tokens)} in the requested tiles and dates of {root}")
     used_names = sorted({sen for files in listing.values() for (_, sen) in files}, key=list(tokens).index)
     keys = [tokens[n] for n in used_names]                       # the keys of the sensors in the files, in the order asked
     common = [b for b in FORCE_SENSORS[keys[0]][1] if all(b in FORCE_SENSORS[k][1] for k in keys[1:])]
@@ -452,10 +456,12 @@ def _build(root, grid, listing, members, table, tokens, read, wanted, noise_name
                     continue
                 sensor_bands = table[key_of[date_sensor[1]]][1]
                 idx = [sensor_bands.index(b) + 1 for b in read]
+                # inline_array: without it dask's fusion handed the data of one date to another (seen in 2026.7.1, hash-seed dependent)
                 boa_row.append(da.from_array(_TiffBlocks(entry[0], idx, (nb, ny, nx)), chunks=(nb, min(cy, ny), min(cx, nx)),
-                                             name=f"force-boa-{entry[0]}-{','.join(read)}", asarray=True))
+                                             name=f"force-boa-{entry[0]}-{','.join(read)}", asarray=True,
+                                             inline_array=True))
                 qai_row.append(da.from_array(_TiffBlocks(entry[1], [1], (1, ny, nx)), chunks=(1, min(cy, ny), min(cx, nx)),
-                                             name=f"force-qai-{entry[1]}", asarray=True)[0])
+                                             name=f"force-qai-{entry[1]}", asarray=True, inline_array=True)[0])
             boa_rows.append(boa_row)
             qai_rows.append(qai_row)
         rows_boa.append(da.block(boa_rows))

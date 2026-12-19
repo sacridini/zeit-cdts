@@ -205,6 +205,177 @@ zeit.save_force_tsa(zeit.linear_trend(fby.sel(metric="mean")), "higher", name="T
 
 **FORCE's calendar.** FORCE counts 365 days a year: 29 February and 1 March are the same day, and its 16-day grid steps over that calendar. `zeit.interpolate(step=16)` steps in real days by default, so from the first 29 February its dates and values are not FORCE's (on the Sentinel-2A comparison cube only 50 of 114 dates coincide, and the 64 after 29 February 2020 are 2.6% equal). To reproduce FORCE's TSI use `zeit.interpolate(ndvi, "rbf", step=16, calendar="force")`: the observations and the grid are counted in FORCE's days and the dates are the ones FORCE writes (never a 29 February), 114 of 114 dates and every value equal or within 1 (the RBF's rounding). The result is marked `calendar="force"` in its `attrs`, and `zeit.polar_metrics` and `zeit.polar_coordinates` read it from there (their `calendar=` argument says it when the attribute is lost, e.g. after going through numpy): the steps of that TSI are regular in FORCE's days, not in real days. `temporal_metrics(by=...)` needs no argument: it already counts the day of the year, the week and the month as FORCE does (29 February is day 60).
 
+## From a FORCE `.prm` to Zeit
+
+A `++PARAM_TSA_START++` parameter file runs as it is, tile by tile, with the names FORCE gives its files:
+
+```python
+report = zeit.force_tsa("tsa.prm", n_jobs=8)        # DIR_LOWER is read, DIR_HIGHER is written
+print(report)                                        # tiles done, skipped, empty and failed; the files; the seconds
+```
+
+```bash
+zeit force-tsa tsa.prm --jobs 8                      # the same; the exit code is 1 when a tile failed
+zeit force-tsa tsa.prm --dry-run                     # what it would do, and write nothing
+zeit force-tsa tsa.prm --tiles X0069_Y0042 --overwrite
+```
+
+What `zeit.force_tsa` does is what this page describes, in the order of FORCE's `tsa-hl.c`, with the public functions: [`load_force_ard`](../api/data.md#load_force_ard) (the tile, the quality screening, the noise filter), the index of `INDEX` (the 16-bit arithmetic of FORCE's `index-compute-hl.c`: `zeit.force_index`), [`interpolate`](../api/preprocessing.md#interpolate) with `calendar="force"`, [`temporal_metrics`](../api/time-series.md#temporal_metrics), [`linear_trend`](../api/time-series.md#linear_trend), [`cat`](../api/time-series.md#cat), [`polar_metrics`](../api/time-series.md#polar_metrics), [`polar_coordinates`](../api/time-series.md#polar_coordinates) and [`standardize`](../api/preprocessing.md#standardize), and [`save_force_tsa`](../api/data.md#save_force_tsa) for the files. The file is read and checked first (`zeit.read_force_prm`, `zeit.plan_force_tsa`): a parameter Zeit cannot run is refused **by name, all at once, before a file is written**. `dry_run=True` prints the plan: the call chain of a tile and the files, for example `INTERPOLATE = RBF` with the folds of the mean:
+
+```text
+cube = zeit.load_force_ard(root='ard', sensors=['SEN2A'], start='2018-01-01', end='2022-12-31', doy=(1, 365), bands=['RED', 'NIR'], ..., tiles=[tile])
+  Index NDVI: (NIR - RED) / (NIR + RED) x 10000, no data where the sum is 0 or |value| > 1 (index_differenced)
+    tss = force_index(cube, name='NDVI', kind='differenced', bands=['NIR', 'RED'])   # cast to int16 as FORCE stores it
+    zeit.save_force_tsa(tss, root='higher', name='TSS', index='NDVI', ..., tiles=[tile])
+    tsi = zeit.interpolate(tss, method='rbf', step=16, start='2018-01-01', end='2022-12-31', calendar='force', sigma=[8.0, 16.0, 32.0], cutoff=0.95)
+    fold_year = zeit.temporal_metrics(tsi, metrics=['mean'], by='year', nodata=None)
+    zeit.save_force_tsa(fold_year, root='higher', name='FBY', index='NDVI', ..., metric='mean')
+    ...
+    -> 6 files per tile: TSS, FBY, FBQ, FBM, FBW, FBD
+```
+
+**Blocks.** A tile is not held in memory: the reader is lazy, and each product is computed on a window of rows and columns (a block: `CHUNK_SIZE`, rounded up to the 256 pixels of the files, and made smaller until it fits the memory, `max_memory=` or a third of what is free up to 4 GiB) and written to its window of the file. The files are written under `<name>.part` and renamed when the tile is complete, so that a file with FORCE's name is never half-written. **A tile that failed leaves nothing** (no `.part`, no marker) and does not stop the others (`READ_ERROR_PRIMARY = STOP` does). A finished tile has a marker (`.zeit-force-tsa-<hash of the parameters>.json`) next to its files: a second run skips it, `overwrite=True` redoes it, and files of a tile that this parameter file did not finish are never replaced unless `overwrite=True`.
+
+**Folds and the periods.** FORCE writes the periods `DOY_RANGE` covers (a month, a quarter, a week or a day that has none of its days in the range is not written; `min > max` wraps the year) and one year for each year of `DATE_RANGE`; the executor writes exactly those. A period with no observation is no data, and `NUM` is 0 there as FORCE writes it. A period with one value has a standard deviation, skewness and kurtosis of 0/0, which FORCE writes as 0; the executor writes 0 there too (the plain `temporal_metrics` gives `NaN`).
+
+**`INTERPOLATE = NONE`.** FORCE copies the series into the TSI (`interpolate_none`): the TSI is the TSS, with the band names a TSI has (`YYYYMMDD`, no sensor).
+
+**The 16 bits.** FORCE keeps the index, the TSI and the folds as 16-bit integers, and what is computed from them (the folds from the TSI, the trends from the folds, the polar metrics from the TSI, the trend of those from the metrics) reads the integers, truncated toward zero. The executor does the same: every one of those steps is cut to 16 bits before the next one reads it, and the trends read the polar metrics as FORCE does, the dates in continuous days.
+
+### What each parameter does
+
+`runs`: Zeit runs it. `refused`: the file is not run and the error names the key (only when it is set to something that matters: `ADAPTIVE_RANGE = FALSE` is not refused). `ignored`: read, checked and without effect on the products. The table is the one of `zeit.force_prm.parameter_table()`.
+
+| Key | Zeit | FORCE's default | What Zeit does |
+| :--- | :--- | :--- | :--- |
+| `DIR_LOWER` | runs | (required) | root of zeit.load_force_ard (the ARD datacube) |
+| `DIR_HIGHER` | runs | (required) | root of zeit.save_force_tsa (created if needed) |
+| `DIR_PROVENANCE` | ignored | `NULL` | FORCE writes the list of the input files there; Zeit writes no provenance file |
+| `DIR_MASK` | refused | `NULL` | the analysis mask (a binary raster per tile) is not applied |
+| `BASE_MASK` | refused | `NULL` | the analysis mask is not applied (only read with DIR_MASK) |
+| `READ_ERROR_MASK` | ignored | `SKIP` | only about the analysis mask (DIR_MASK), which Zeit refuses |
+| `OUTPUT_FORMAT` | runs | `GTiff` | save_force_tsa writes FORCE's GTiff (ZSTD, predictor 2, BigTIFF, 256 x 256 blocks) |
+| `FILE_OUTPUT_OPTIONS` | ignored | `NULL` | GDAL options file, only read with OUTPUT_FORMAT = CUSTOM, which Zeit refuses |
+| `OUTPUT_INITIALIZE` | ignored | `TRUE` | FORCE pre-fills sparse outputs; Zeit writes each whole file |
+| `OUTPUT_EXPLODE` | refused | `FALSE` | one file per band is not written (save_force_tsa writes the multi-band files) |
+| `OUTPUT_SUBFOLDERS` | runs | `FALSE` | save_force_tsa(subfolders=) |
+| `FAIL_IF_EMPTY` | runs | `FALSE` | a tile that reads no observation is an error instead of a warning (the executor) |
+| `NTHREAD_READ` | ignored | `8` | Zeit reads through dask under the threads of n_jobs |
+| `NTHREAD_COMPUTE` | runs | `22` | an upper bound of n_jobs: the executor uses min(n_jobs, NTHREAD_COMPUTE) and Zeit's thread cap applies |
+| `NTHREAD_WRITE` | ignored | `4` | save_force_tsa writes tile by tile under n_jobs |
+| `STREAMING` | ignored | `TRUE` | FORCE's read/compute/write overlap; the executor schedules its own |
+| `PRETTY_PROGRESS` | ignored | `TRUE` | how FORCE prints its progress |
+| `X_TILE_RANGE` | runs | `0 0` | x_tiles= of load_force_ard (with FILE_TILE the tiles must pass both) |
+| `Y_TILE_RANGE` | runs | `0 0` | y_tiles= of load_force_ard |
+| `FILE_TILE` | runs | `NULL` | tiles= of load_force_ard (the .til allow-list) |
+| `CHUNK_SIZE` | runs | `NULL` | the executor's block size (only memory: the results do not depend on it) |
+| `RESOLUTION` | runs | `10.0` | must be the pixel size of the ARD (checked when it runs); FORCE would resample (nearest) |
+| `REDUCE_PSF` | refused | `FALSE` | the point-spread-function degradation of finer data to RESOLUTION is not implemented |
+| `USE_L2_IMPROPHE` | refused | `FALSE` | the ImproPhe-enhanced Level 2 products are not read |
+| `SENSORS` | runs | (required) | sensors= of load_force_ard (optical sensors of FORCE's sensors.json) |
+| `TARGET_SENSOR` | runs | `NULL` | target= of save_force_tsa (the <TARGET> of the file names); derived from SENSORS when missing |
+| `PRODUCT_TYPE_MAIN` | refused | `BOA` | load_force_ard reads the BOA files only |
+| `PRODUCT_TYPE_QUALITY` | refused | `QAI` | load_force_ard reads the QAI files only (no NULL, no INF) |
+| `READ_ERROR_PRIMARY` | runs | `SKIP` | SKIP: a tile that fails is reported and the batch goes on; STOP: the batch stops |
+| `SPECTRAL_ADJUST` | runs | `FALSE` | zeit.spectral_adjust after the filters, as FORCE |
+| `SCREEN_QAI` | runs | `NODATA CLOUD_OPAQUE CLOUD_BUFFER CLOUD_CIRRUS CLOUD_SHADOW SNOW SUBZERO SATURATION` | flags= of load_force_ard (zeit.qa_mask(..., 'force', flags=)) |
+| `ABOVE_NOISE` | runs | `0.0` | above_noise= of load_force_ard (zeit.screen_noise) |
+| `BELOW_NOISE` | runs | `0.0` | below_noise= of load_force_ard (zeit.screen_noise) |
+| `DATE_RANGE` | runs | (required) | start=/end= of load_force_ard; start/end of the TSI grid; the file names |
+| `DOY_RANGE` | runs | `1 365` | doy= of load_force_ard; the file names |
+| `DATE_IGNORE_LANDSAT_7` | runs | `2099-12-31` | ignore_landsat7_after= of load_force_ard |
+| `INDEX` | runs | (required) | the index of FORCE's indices.json (INDEX_TABLE) or a band of the sensors; one chain per index |
+| `STANDARDIZE_TSS` | runs | `NONE` | zeit.standardize of the written TSS |
+| `OUTPUT_TSS` | runs | `FALSE` | TSS of save_force_tsa |
+| `FILE_ENDMEM` | refused | `NULL` | FORCE's SMA (an endmember file, shade normalization) is not reproduced; INDEX = SMA is refused |
+| `SMA_SUM_TO_ONE` | refused | `TRUE` | SMA is not reproduced |
+| `SMA_NON_NEG` | refused | `TRUE` | SMA is not reproduced |
+| `SMA_SHD_NORM` | refused | `TRUE` | SMA is not reproduced |
+| `SMA_ENDMEMBER` | refused | `1` | SMA is not reproduced |
+| `OUTPUT_RMS` | refused | `FALSE` | SMA is not reproduced |
+| `INTERPOLATE` | runs | `NONE` | zeit.interpolate(method=, calendar='force'); NONE: the TSI is the TSS |
+| `MOVING_MAX` | runs | `16` | window= of interpolate (INTERPOLATE = MOVING) |
+| `RBF_SIGMA` | runs | `8 16 32` | sigma= of interpolate (INTERPOLATE = RBF; Zeit needs them increasing) |
+| `RBF_CUTOFF` | runs | `0.95` | cutoff= of interpolate (Zeit needs it above 0) |
+| `HARMONIC_TREND` | runs | `TRUE` | trend= of interpolate (INTERPOLATE = HARMONIC) |
+| `HARMONIC_MODES` | runs | `3` | modes= of interpolate (INTERPOLATE = HARMONIC) |
+| `HARMONIC_FIT_RANGE` | runs | `2015-01-01 2017-12-31` | fit= of interpolate; where the NRT starts |
+| `OUTPUT_NRT` | runs | `FALSE` | NRT of save_force_tsa: the TSS minus the harmonic prediction after the fit range |
+| `INT_DAY` | runs | `16` | step= of interpolate |
+| `STANDARDIZE_TSI` | runs | `NONE` | zeit.standardize of the written TSI |
+| `OUTPUT_TSI` | runs | `FALSE` | TSI of save_force_tsa |
+| `FILE_PYTHON` | refused | `NULL` | Python user-defined functions are not run (refused with OUTPUT_PYP = TRUE; FORCE itself ignores the file otherwise, with a warning) |
+| `PYTHON_TYPE` | refused | `PIXEL` | Python user-defined functions are not run |
+| `OUTPUT_PYP` | refused | `FALSE` | Python user-defined functions are not run |
+| `FILE_RSTATS` | refused | `NULL` | R user-defined functions are not run (refused with OUTPUT_RSP = TRUE; FORCE itself ignores the file otherwise, with a warning) |
+| `RSTATS_TYPE` | refused | `PIXEL` | R user-defined functions are not run |
+| `OUTPUT_RSP` | refused | `FALSE` | R user-defined functions are not run |
+| `OUTPUT_STM` | runs | `FALSE` | STM of save_force_tsa |
+| `STM` | runs | `Q25 Q50 Q75 AVG STD` | metrics= of temporal_metrics, in this order |
+| `FOLD_TYPE` | runs | `AVG` | the statistic of temporal_metrics(by=) (trend and change of SKW or KRT folds are refused) |
+| `STANDARDIZE_FOLD` | runs | `NONE` | zeit.standardize of the written folds |
+| `OUTPUT_FBY` | runs | `FALSE` | FBY of save_force_tsa (temporal_metrics by period of the TSI) |
+| `OUTPUT_FBQ` | runs | `FALSE` | FBQ of save_force_tsa (temporal_metrics by period of the TSI) |
+| `OUTPUT_FBM` | runs | `FALSE` | FBM of save_force_tsa (temporal_metrics by period of the TSI) |
+| `OUTPUT_FBW` | runs | `FALSE` | FBW of save_force_tsa (temporal_metrics by period of the TSI) |
+| `OUTPUT_FBD` | runs | `FALSE` | FBD of save_force_tsa (temporal_metrics by period of the TSI) |
+| `OUTPUT_TRY` | runs | `FALSE` | TRY of save_force_tsa (zeit.linear_trend of the fold) |
+| `OUTPUT_TRQ` | runs | `FALSE` | TRQ of save_force_tsa (zeit.linear_trend of the fold) |
+| `OUTPUT_TRM` | runs | `FALSE` | TRM of save_force_tsa (zeit.linear_trend of the fold) |
+| `OUTPUT_TRW` | runs | `FALSE` | TRW of save_force_tsa (zeit.linear_trend of the fold) |
+| `OUTPUT_TRD` | runs | `FALSE` | TRD of save_force_tsa (zeit.linear_trend of the fold) |
+| `OUTPUT_CAY` | runs | `FALSE` | CAY of save_force_tsa (zeit.cat of the fold) |
+| `OUTPUT_CAQ` | runs | `FALSE` | CAQ of save_force_tsa (zeit.cat of the fold) |
+| `OUTPUT_CAM` | runs | `FALSE` | CAM of save_force_tsa (zeit.cat of the fold) |
+| `OUTPUT_CAW` | runs | `FALSE` | CAW of save_force_tsa (zeit.cat of the fold) |
+| `OUTPUT_CAD` | runs | `FALSE` | CAD of save_force_tsa (zeit.cat of the fold) |
+| `POL_START_THRESHOLD` | runs | `0.2` | start= of polar_metrics |
+| `POL_MID_THRESHOLD` | runs | `0.5` | mid= of polar_metrics |
+| `POL_END_THRESHOLD` | runs | `0.8` | end= of polar_metrics |
+| `POL_ADAPTIVE` | runs | `TRUE` | adaptive= of polar_metrics |
+| `POL` | runs | `VSS VPS VES VSA RMR IGS` | metrics= of polar_metrics |
+| `STANDARDIZE_POL` | ignored | `NONE` | FORCE 3.11.00 reads it and never uses it (standardize-hl.c standardizes TSS, TSI and the folds only); Zeit does the same |
+| `OUTPUT_PCT` | runs | `FALSE` | PCX and PCY of save_force_tsa (zeit.polar_coordinates) |
+| `OUTPUT_POL` | runs | `FALSE` | <METRIC>-POL of save_force_tsa |
+| `OUTPUT_TRO` | runs | `FALSE` | <METRIC>-TRO of save_force_tsa (zeit.linear_trend of each polar metric) |
+| `OUTPUT_CAO` | runs | `FALSE` | <METRIC>-CAO of save_force_tsa (zeit.cat of each polar metric) |
+| `TREND_TAIL` | runs | `TWO` | tail= of linear_trend and cat |
+| `TREND_CONF` | runs | `0.95` | conf= of linear_trend and cat (Zeit needs it between 0 and 1, exclusive) |
+| `CHANGE_PENALTY` | runs | `FALSE` | penalty= of cat |
+| `ADAPTIVE_RANGE` | refused | `FALSE` | the per-pixel adaptive date range is not implemented |
+| `DIR_ADAPTIVE_RANGE` | refused | `NULL` | the adaptive date range is not implemented |
+| `BASE_ADAPTIVE_RANGE` | refused | `NULL NULL` | the adaptive date range is not implemented |
+| `ADAPTIVE_RANGE_NODATA` | refused | `-9999` | the adaptive date range is not implemented |
+| `ADAPTIVE_START` | refused | `736571` | the adaptive date range is not implemented |
+| `READ_ERROR_SECONDARY` | ignored | `SKIP` | only about the secondary input of the adaptive date range |
+| `BLOCK_SIZE` | old key |  | a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for |
+| `LSP` | old key |  | a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for |
+| `LSP_DOY_PREV_YEAR` | old key |  | a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for |
+| `LSP_DOY_NEXT_YEAR` | old key |  | a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for |
+| `LSP_HEMISPHERE` | old key |  | a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for |
+| `LSP_N_SEGMENT` | old key |  | a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for |
+| `LSP_AMP_THRESHOLD` | old key |  | a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for |
+| `LSP_MIN_VALUE` | old key |  | a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for |
+| `LSP_MIN_AMPLITUDE` | old key |  | a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for |
+| `STANDARDIZE_LSP` | old key |  | a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for |
+| `OUTPUT_LSP` | old key |  | a key of FORCE before 3.11: FALSE is accepted, TRUE is refused |
+| `OUTPUT_SPL` | old key |  | a key of FORCE before 3.11: FALSE is accepted, TRUE is refused |
+| `OUTPUT_TRP` | old key |  | a key of FORCE before 3.11: FALSE is accepted, TRUE is refused |
+| `OUTPUT_CAP` | old key |  | a key of FORCE before 3.11: FALSE is accepted, TRUE is refused |
+
+### What is refused and why
+
+The analysis mask (`DIR_MASK`), `OUTPUT_EXPLODE`, formats other than `GTiff`, `REDUCE_PSF`, `USE_L2_IMPROPHE`, products other than `BOA` and `QAI`, the spectral mixture analysis (`INDEX = SMA`, `OUTPUT_RMS`), the Python and R user-defined functions (when an output of them is asked), the adaptive date range, the indices of FORCE's table that Zeit has not validated against it (`ARVI`, `SARVI`, `EVI2`, the kernelized, continuum-removal, red-edge and ratio ones), an `RBF_SIGMA` Zeit's interpolation does not take (it needs them increasing) or an `RBF_CUTOFF` of 0, a `TREND_CONF` outside 0 and 1, the trend and change of a skewness or kurtosis fold, and `SPECTRAL_ADJUST` with Sentinel-2 and Landsat or MODIS together (FORCE keeps the union of their bands). A file FORCE itself would refuse (a sensor it does not know, a range that is not a range) is an error of the same kind. Each is refused with the key and the reason, **never run as something else**.
+
+### Known differences
+
+The executor's products are the public functions' results, and the differences from FORCE's files are the ones of those functions above; `benchmarks/vs_originals/force_tsa_run.py` runs the files of the benchmark folders (FORCE's own `.prm`) and compares each of FORCE's files with Zeit's ([the result](../benchmarks/vs-originals.md#the-executor-against-force-higher-level)):
+
+- the tail of the RBF is within 1 of FORCE's TSI in about 0.01% of the values, and what multiplies a TSI value (the z-score of a series with a small standard deviation, the skewness and kurtosis times 1000) shows it as a few larger differences; in the 1-2% of the pixels where a TSI band differs by 1, a polar metric can cross its threshold a step apart, and its trend and change follow;
+- where FORCE finds no season it writes 0 in every polar metric, Zeit no data, and FORCE's trend and change of the polar metrics fit over those zeros;
+- the change with `CHANGE_PENALTY = TRUE` picks another step where Zeit's corrected comparison does (by design);
+- the polar metrics: `DPV` without `POL_ADAPTIVE` is 0 (FORCE writes `-DPY`, and the trend and change read that as FORCE does), a series that does not start on 1 January has seasons FORCE does not find, and the change of the nine polar dates is in continuous days, which FORCE rescales in the bands the table of [Writing FORCE's file names](#writing-forces-file-names) lists.
+
 ## Differences from FORCE
 
 - **Floats, not int16.** FORCE scales its outputs by 10000 and rounds; Zeit returns floats (`rsq` from 0 to 1, `kurtosis` as is). Rounded, the values equal FORCE's to within 1 in all the comparisons below.

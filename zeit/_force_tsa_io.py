@@ -444,7 +444,8 @@ def _trend_array(tile: Any, conf_tail: Tuple[float, str], in_ce: bool, product: 
         slope = z[2] * 1000.0
         with np.errstate(all="ignore"):
             z[0] = z[0] + 365.0 * mean_index - float((365 * (nf - 1)) // 2)
-            z[3] = np.where(z[1] > 0, slope * z[11] / z[1] * 100.0, 0.0)
+            # a pixel with no trend (offset NaN) stays no data; FORCE's gain is 0 only where the offset is not positive
+            z[3] = np.where(np.isnan(z[1]), np.nan, np.where(z[1] > 0, slope * z[11] / z[1] * 100.0, 0.0))
             z[4] = slope * z[11]
         z[2] = slope
         z[5] = rsq
@@ -492,6 +493,9 @@ def _cat_unit(ds: xr.Dataset, product: str, index: str, counter: _Counter) -> _U
             if b.endswith("-RSQ"):
                 part = b.split("-")[0]
                 z[i] = _zero_if_undefined(z[i] * 10000.0, z[CAT_BANDS.index(f"{part}-NUM")] >= 3)
+            elif b.endswith("-PCT-GAIN"):                          # no offset, no gain: no data, not the 0 of offset <= 0
+                part = b.split("-")[0]
+                z[i] = np.where(np.isnan(z[CAT_BANDS.index(f"{part}-OFFSET")]), np.nan, z[i])
         out = _short(z, counter, product)
         # FORCE's LOSS is the (float) change over the offset it wrote, both truncated to 16 bits: from those values
         change, offset = out[0].astype(np.float32), out[CAT_BANDS.index("TOTAL-OFFSET")].astype(np.float32)
@@ -521,21 +525,28 @@ def _compression() -> str:
         return "deflate"
 
 
-def _write_file(path: Path, array: np.ndarray, descriptions: Sequence[str], meta: Sequence[Dict[str, str]],
-                tags: Dict[str, str], wkt: str, transform: Any) -> None:
+def _create_file(path: Path, nb: int, ny: int, nx: int, descriptions: Sequence[str], meta: Sequence[Dict[str, str]],
+                 tags: Dict[str, str], wkt: str, transform: Any):
+    """The GeoTIFF of FORCE's options, open for writing, with its descriptions and metadata set."""
     import rasterio
     from rasterio.crs import CRS
 
-    nb, ny, nx = array.shape
     path.parent.mkdir(parents=True, exist_ok=True)
-    with rasterio.open(path, "w", driver="GTiff", width=nx, height=ny, count=nb, dtype="int16", crs=CRS.from_wkt(wkt),
-                       transform=transform, nodata=_NODATA, tiled=True, blockxsize=256, blockysize=256,
-                       compress=_compression(), predictor=2, interleave="band", bigtiff="YES") as dst:
+    dst = rasterio.open(path, "w", driver="GTiff", width=nx, height=ny, count=nb, dtype="int16", crs=CRS.from_wkt(wkt),
+                        transform=transform, nodata=_NODATA, tiled=True, blockxsize=256, blockysize=256,
+                        compress=_compression(), predictor=2, interleave="band", bigtiff="YES")
+    for i, (d, m) in enumerate(zip(descriptions, meta), 1):
+        dst.set_band_description(i, d)
+        dst.update_tags(i, ns="FORCE", **m)
+    dst.update_tags(ns="FORCE", **tags)
+    return dst
+
+
+def _write_file(path: Path, array: np.ndarray, descriptions: Sequence[str], meta: Sequence[Dict[str, str]],
+                tags: Dict[str, str], wkt: str, transform: Any) -> None:
+    nb, ny, nx = array.shape
+    with _create_file(path, nb, ny, nx, descriptions, meta, tags, wkt, transform) as dst:
         dst.write(array)
-        for i, (d, m) in enumerate(zip(descriptions, meta), 1):
-            dst.set_band_description(i, d)
-            dst.update_tags(i, ns="FORCE", **m)
-        dst.update_tags(ns="FORCE", **tags)
 
 
 def _file_name(date_range: Tuple[pd.Timestamp, pd.Timestamp], doy_range: Tuple[int, int], target: str, index: str,
@@ -587,6 +598,131 @@ def _span(first: Any, name: str) -> Optional[Tuple[pd.Timestamp, pd.Timestamp]]:
         if len(y):
             return pd.Timestamp(int(y.min()), 1, 1), pd.Timestamp(int(y.max()), 12, 31)
     return None
+
+
+class _Job:
+    """What a call to ``save_force_tsa`` has worked out: the files to write and how the product is cut on the tiles."""
+
+    def __init__(self, **kw: Any):
+        self.__dict__.update(kw)
+
+
+def _prepare(product: Any, root: Any, *, name: Optional[str], index: Optional[str], sensors: Optional[Sequence[str]],
+             target: Optional[str], date_range: Any, doy_range: Optional[Sequence[int]], grid: Any,
+             tiles: Optional[Sequence[str]], metric: Optional[str], series: Any, subfolders: bool,
+             counter: Optional[_Counter] = None) -> _Job:
+    """The checks of ``save_force_tsa`` and the units (what is read tile by tile and the files made from it)."""
+    root = Path(root)
+    first = _first(product)
+    if not isinstance(first, (xr.DataArray, xr.Dataset)):
+        raise TypeError(f"product is an xarray DataArray or Dataset (a dict of them for TRO and CAO), got {type(product).__name__}")
+    if name is None:
+        name = _guess_name(first)
+    name = str(name).strip()
+    suffix = re.fullmatch(r"([A-Z]{3})-(POL|TRO|CAO)", name)
+    code = suffix.group(2) if suffix else name
+    if code not in PRODUCTS:
+        raise ValueError(f"unknown FORCE product {name!r}; the writer knows {', '.join(PRODUCTS)} and <METRIC>-POL, "
+                         "<METRIC>-TRO, <METRIC>-CAO")
+    if isinstance(product, dict) and code not in ("TRO", "CAO"):
+        raise TypeError(f"a dict of results is for TRO and CAO ({{metric: result}}), not {name}")
+    if code in ("TRO", "CAO") and not suffix and not isinstance(product, dict):
+        raise ValueError(f"{code} is written for each polar metric: name='DSS-{code}', or a dict {{'DSS': result}} with name={code!r}")
+
+    index = index if index is not None else first.attrs.get("index")
+    if index is None:
+        raise ValueError("index= is needed (FORCE's INDEX: NDVI, EVI, TC-BRIGHT...): it is in the file names")
+    index = str(index).strip()
+    if not re.fullmatch(r"[A-Za-z0-9\-]+", index):
+        raise ValueError(f"index {index!r}: letters, digits and '-' only (it is part of the file name)")
+
+    g = _grid_of(grid, first)
+    if sensors is None:
+        sensors = first.attrs.get("sensors")
+        if sensors is None and isinstance(grid, (xr.DataArray, xr.Dataset)):
+            sensors = grid.attrs.get("sensors")
+    if sensors is not None and isinstance(sensors, str):
+        sensors = [sensors]
+    if target is None:
+        if sensors is None:
+            raise ValueError("the <TARGET> of the file names is FORCE's TARGET_SENSOR: pass target= or sensors= (the cube "
+                             "of zeit.load_force_ard carries them: grid=cube)")
+        target = target_sensor(sensors)
+    else:
+        target = str(target)
+        if target not in FORCE_SENSORS:
+            raise ValueError(f"unknown target sensor {target!r}; FORCE's: {', '.join(FORCE_SENSORS)}")
+        target = FORCE_SENSORS[target][0]
+
+    if date_range is None:
+        date_range = first.attrs.get("date_range")
+    if date_range is None:
+        span = _span(first, code)
+        if span is None:
+            raise ValueError(f"date_range= is needed for {name}: the product has no dates (FORCE's DATE_RANGE, in the file "
+                             "names)")
+        dates = span
+    else:
+        if len(date_range) != 2:
+            raise ValueError("date_range is (first date, last date)")
+        dates = (pd.Timestamp(date_range[0]).normalize(), pd.Timestamp(date_range[1]).normalize())
+        if dates[1] < dates[0]:
+            raise ValueError("date_range is (first date, last date), in order")
+    doy = tuple(int(v) for v in (doy_range if doy_range is not None else first.attrs.get("doy_range", (1, 365))))
+    if len(doy) != 2 or not (1 <= doy[0] <= 365 and 1 <= doy[1] <= 365):
+        raise ValueError("doy_range is (first day, last day) of FORCE's 365-day year")
+
+    wanted = None
+    if tiles is not None:
+        wanted = [tiles] if isinstance(tiles, str) else list(tiles)
+    layout, n, res = _layout(first, g, wanted)
+    if not layout:
+        raise ValueError("no tile to write: the product does not touch the tiles asked for")
+
+    counter = counter if counter is not None else _Counter()
+    units: List[_Unit] = []
+    if code in _SERIES:
+        units.append(_series_unit(product, code, index, sensors, counter))
+    elif code == "PCT":
+        if "component" not in product.dims:
+            raise ValueError("PCT is the result of zeit.polar_coordinates (component, time, y, x); a single series is "
+                             "name='PCX' or 'PCY'")
+        for comp, pcode in (("x", "PCX"), ("y", "PCY")):
+            units.append(_series_unit(product.sel(component=comp, drop=True), pcode, index, sensors, counter))
+    elif code == "STM":
+        units.append(_stm_unit(product, index, counter))
+    elif code in _FOLDS:
+        units.append(_fold_unit(product, code, index, metric, counter))
+    elif code == "POL":
+        units.append(_polar_unit(product, index, dates[0].year, counter))
+    elif code in _TRENDS:
+        units.append(_trend_unit(product, code, index, counter))
+    elif code in _CATS:
+        units.append(_cat_unit(product, code, index, counter))
+    else:                                                                    # <METRIC>-TRO and <METRIC>-CAO
+        items = dict(product) if isinstance(product, dict) else {suffix.group(1): product}
+        names = _polar_names()
+        for m, ds in items.items():
+            m = str(m).upper()
+            if m not in names:
+                raise ValueError(f"unknown polar metric {m!r}: FORCE's are {', '.join(names)}")
+            pname = f"{m}-{code}"
+            if not isinstance(ds, xr.Dataset):
+                raise TypeError(f"{pname} is the result of zeit.{'linear_trend' if code == 'TRO' else 'cat'} (a Dataset)")
+            if code == "CAO":
+                units.append(_cat_unit(ds, pname, index, counter))
+                continue
+            if m in _POL_IN_CE:
+                if series is None:
+                    raise ValueError(f"{pname}: FORCE reads the date metric {m} in continuous days, which needs the yearly series "
+                                     "the trend came from: pass series= (the result of zeit.polar_metrics)")
+                s = series.sel(metric=m) if isinstance(series, xr.DataArray) and "metric" in series.dims else series
+                units.append(_trend_unit(ds, pname, index, counter, True, s))
+            else:
+                units.append(_trend_unit(ds, pname, index, counter))
+
+    return _Job(root=root, units=units, layout=layout, dates=dates, doy=doy, target=target, index=index, g=g, n=n, res=res,
+                counter=counter, subfolders=subfolders)
 
 
 def save_force_tsa(product: Any, root: Any, *, name: Optional[str] = None, index: Optional[str] = None,
@@ -702,114 +838,11 @@ def save_force_tsa(product: Any, root: Any, *, name: Optional[str] = None, index
     >>> fby = zeit.temporal_metrics(tsi, ["mean"], by="year")
     >>> zeit.save_force_tsa(fby, "higher", index="NDVI", grid=cube, date_range=("2018-01-01", "2022-12-31"))   # FBY
     """
-    root = Path(root)
-    first = _first(product)
-    if not isinstance(first, (xr.DataArray, xr.Dataset)):
-        raise TypeError(f"product is an xarray DataArray or Dataset (a dict of them for TRO and CAO), got {type(product).__name__}")
-    if name is None:
-        name = _guess_name(first)
-    name = str(name).strip()
-    suffix = re.fullmatch(r"([A-Z]{3})-(POL|TRO|CAO)", name)
-    code = suffix.group(2) if suffix else name
-    if code not in PRODUCTS:
-        raise ValueError(f"unknown FORCE product {name!r}; the writer knows {', '.join(PRODUCTS)} and <METRIC>-POL, "
-                         "<METRIC>-TRO, <METRIC>-CAO")
-    if isinstance(product, dict) and code not in ("TRO", "CAO"):
-        raise TypeError(f"a dict of results is for TRO and CAO ({{metric: result}}), not {name}")
-    if code in ("TRO", "CAO") and not suffix and not isinstance(product, dict):
-        raise ValueError(f"{code} is written for each polar metric: name='DSS-{code}', or a dict {{'DSS': result}} with name={code!r}")
-
-    index = index if index is not None else first.attrs.get("index")
-    if index is None:
-        raise ValueError("index= is needed (FORCE's INDEX: NDVI, EVI, TC-BRIGHT...): it is in the file names")
-    index = str(index).strip()
-    if not re.fullmatch(r"[A-Za-z0-9\-]+", index):
-        raise ValueError(f"index {index!r}: letters, digits and '-' only (it is part of the file name)")
-
-    g = _grid_of(grid, first)
-    if sensors is None:
-        sensors = first.attrs.get("sensors")
-        if sensors is None and isinstance(grid, (xr.DataArray, xr.Dataset)):
-            sensors = grid.attrs.get("sensors")
-    if sensors is not None and isinstance(sensors, str):
-        sensors = [sensors]
-    if target is None:
-        if sensors is None:
-            raise ValueError("the <TARGET> of the file names is FORCE's TARGET_SENSOR: pass target= or sensors= (the cube "
-                             "of zeit.load_force_ard carries them: grid=cube)")
-        target = target_sensor(sensors)
-    else:
-        target = str(target)
-        if target not in FORCE_SENSORS:
-            raise ValueError(f"unknown target sensor {target!r}; FORCE's: {', '.join(FORCE_SENSORS)}")
-        target = FORCE_SENSORS[target][0]
-
-    if date_range is None:
-        date_range = first.attrs.get("date_range")
-    if date_range is None:
-        span = _span(first, code)
-        if span is None:
-            raise ValueError(f"date_range= is needed for {name}: the product has no dates (FORCE's DATE_RANGE, in the file "
-                             "names)")
-        dates = span
-    else:
-        if len(date_range) != 2:
-            raise ValueError("date_range is (first date, last date)")
-        dates = (pd.Timestamp(date_range[0]).normalize(), pd.Timestamp(date_range[1]).normalize())
-        if dates[1] < dates[0]:
-            raise ValueError("date_range is (first date, last date), in order")
-    doy = tuple(int(v) for v in (doy_range if doy_range is not None else first.attrs.get("doy_range", (1, 365))))
-    if len(doy) != 2 or not (1 <= doy[0] <= 365 and 1 <= doy[1] <= 365):
-        raise ValueError("doy_range is (first day, last day) of FORCE's 365-day year")
-
-    wanted = None
-    if tiles is not None:
-        wanted = [tiles] if isinstance(tiles, str) else list(tiles)
-    layout, n, res = _layout(first, g, wanted)
-    if not layout:
-        raise ValueError("no tile to write: the product does not touch the tiles asked for")
-
-    counter = _Counter()
-    units: List[_Unit] = []
-    if code in _SERIES:
-        units.append(_series_unit(product, code, index, sensors, counter))
-    elif code == "PCT":
-        if "component" not in product.dims:
-            raise ValueError("PCT is the result of zeit.polar_coordinates (component, time, y, x); a single series is "
-                             "name='PCX' or 'PCY'")
-        for comp, pcode in (("x", "PCX"), ("y", "PCY")):
-            units.append(_series_unit(product.sel(component=comp, drop=True), pcode, index, sensors, counter))
-    elif code == "STM":
-        units.append(_stm_unit(product, index, counter))
-    elif code in _FOLDS:
-        units.append(_fold_unit(product, code, index, metric, counter))
-    elif code == "POL":
-        units.append(_polar_unit(product, index, dates[0].year, counter))
-    elif code in _TRENDS:
-        units.append(_trend_unit(product, code, index, counter))
-    elif code in _CATS:
-        units.append(_cat_unit(product, code, index, counter))
-    else:                                                                    # <METRIC>-TRO and <METRIC>-CAO
-        items = dict(product) if isinstance(product, dict) else {suffix.group(1): product}
-        names = _polar_names()
-        for m, ds in items.items():
-            m = str(m).upper()
-            if m not in names:
-                raise ValueError(f"unknown polar metric {m!r}: FORCE's are {', '.join(names)}")
-            pname = f"{m}-{code}"
-            if not isinstance(ds, xr.Dataset):
-                raise TypeError(f"{pname} is the result of zeit.{'linear_trend' if code == 'TRO' else 'cat'} (a Dataset)")
-            if code == "CAO":
-                units.append(_cat_unit(ds, pname, index, counter))
-                continue
-            if m in _POL_IN_CE:
-                if series is None:
-                    raise ValueError(f"{pname}: FORCE reads the date metric {m} in continuous days, which needs the yearly series "
-                                     "the trend came from: pass series= (the result of zeit.polar_metrics)")
-                s = series.sel(metric=m) if isinstance(series, xr.DataArray) and "metric" in series.dims else series
-                units.append(_trend_unit(ds, pname, index, counter, True, s))
-            else:
-                units.append(_trend_unit(ds, pname, index, counter))
+    job = _prepare(product, root, name=name, index=index, sensors=sensors, target=target, date_range=date_range,
+                   doy_range=doy_range, grid=grid, tiles=tiles, metric=metric, series=series, subfolders=subfolders)
+    root = job.root
+    units, layout, dates, doy, target, index = job.units, job.layout, job.dates, job.doy, job.target, job.index
+    g, n, res, counter = job.g, job.n, job.res, job.counter
 
     # the files
     stamp = {}
@@ -846,3 +879,99 @@ def save_force_tsa(product: Any, root: Any, *, name: Optional[str] = None, index
         warnings.warn("values outside the 16-bit integers wrapped, as FORCE's (short) does: "
                       + ", ".join(f"{k} {v}" for k, v in sorted(counter.wrapped.items())), stacklevel=2)
     return sorted(written)
+
+
+class TileSink:
+    """The files of one tile written window by window, as ``zeit.force_tsa`` does: ``write`` takes a product that covers a window
+    of the tile (a block of rows and columns), ``commit`` renames the files to their names, ``abort`` removes them.
+
+    The product of each call is turned into the 16-bit integers of ``save_force_tsa`` (the same code), so that the file is the
+    one ``save_force_tsa`` would write of the whole tile, band by band and pixel by pixel. The files are written under the name
+    plus ``.part`` and only get their names at ``commit``: a tile that stops half way leaves no file FORCE's names would let be
+    taken for a product. Each file is created by the first window it gets and stays open until ``commit``.
+    """
+
+    def __init__(self, root: Any, tile: str, *, overwrite: bool = False, suffix: str = ".part"):
+        self.root, self.tile, self.overwrite, self.suffix = Path(root), str(tile), bool(overwrite), suffix
+        self._open: Dict[Path, Any] = {}
+        self._closed: List[Path] = []
+        self._counter = _Counter()
+        self.paths: List[Path] = []
+
+    def targets(self, product: Any, **kw: Any) -> List[Path]:
+        """The final paths of the files ``write`` would make of ``product``."""
+        return self._plan(product, **kw)[1]
+
+    def _plan(self, product: Any, **kw: Any):
+        job = _prepare(product, self.root, tiles=[self.tile], counter=self._counter, **kw)
+        if len(job.layout) != 1:
+            raise ValueError(f"a window of tile {self.tile} was expected, the product touches {len(job.layout)} tiles")
+        paths = []
+        for u in job.units:
+            for o in u.outputs:
+                folder = job.root / self.tile / (o.product if job.subfolders else "")
+                paths.append(folder / _file_name(job.dates, job.doy, job.target, job.index, o.product))
+        return job, paths
+
+    def write(self, product: Any, **kw: Any) -> None:
+        job, paths = self._plan(product, **kw)
+        tx, ty, ys, xs, r0, c0 = job.layout[0]
+        from rasterio.transform import from_origin
+        from rasterio.windows import Window
+
+        self.root.mkdir(parents=True, exist_ok=True)
+        _write_definition(self.root, job.g)
+        g = job.g
+        transform = from_origin(g["origin_map"][0] + tx * g["tile_size"][0], g["origin_map"][1] - ty * g["tile_size"][1], job.res, job.res)
+        k = 0
+        for u in job.units:
+            tile = u.source.isel(y=ys, x=xs).load()
+            for o in u.outputs:
+                final = paths[k]
+                k += 1
+                part = o.fn(tile)
+                dst = self._open.get(final)
+                if dst is None:
+                    if final.exists() and not self.overwrite:
+                        raise FileExistsError(f"{final} exists (overwrite=True replaces it)")
+                    tags = {"FORCE_description": "FORCE Time Series Analysis", "FORCE_product": o.product,
+                            "Zeit_version": _version(), "Zeit_function": "save_force_tsa"}
+                    dst = _create_file(final.with_name(final.name + self.suffix), part.shape[0], job.n, job.n, o.descriptions, o.meta,
+                                       tags, g["wkt"], transform)
+                    self._open[final] = dst
+                dst.write(part, window=Window(c0, r0, part.shape[2], part.shape[1]))
+
+    def wrapped(self) -> Dict[str, int]:
+        """The values that did not fit 16 bits (they wrap as FORCE's ``(short)`` does), per product."""
+        return dict(self._counter.wrapped)
+
+    def close_open(self) -> None:
+        """Closes the files being written (a file closed is complete: the next window of it would need ``write`` to reopen
+        it, which it does not: use it between passes over the tile, when each product has all its windows)."""
+        for final, dst in self._open.items():
+            dst.close()
+            self._closed.append(final)
+        self._open = {}
+
+    def commit(self) -> List[Path]:
+        """Closes the files and gives them their names (replacing what is there); returns them, sorted."""
+        self.close_open()
+        out = []
+        for final in self._closed:
+            part = final.with_name(final.name + self.suffix)
+            part.replace(final)
+            out.append(final)
+        self._closed = []
+        self.paths = sorted(out)
+        return self.paths
+
+    def abort(self) -> None:
+        """Closes the files and deletes what was written under the ``.part`` names."""
+        self.close_open()
+        for final in self._closed:
+            part = final.with_name(final.name + self.suffix)
+            try:
+                part.unlink()
+            except OSError:
+                pass
+        self._closed = []

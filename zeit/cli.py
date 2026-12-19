@@ -638,6 +638,28 @@ def _add_embeddings_args(em_parser: argparse.ArgumentParser) -> None:
                            help="Save as int8 (about 1/4 of the size of float32; zeit.load_raster reads it back as float32)")
 
 
+def run_force_tsa_cli(args: argparse.Namespace) -> None:
+    """``zeit.force_tsa`` of a FORCE TSA parameter file; the exit code is 1 when a tile failed."""
+    import zeit
+    from ._force_prm import ForcePrmError
+    from ._force_tsa_run import ForceTsaFailed
+
+    try:
+        report = zeit.force_tsa(args.prm, n_jobs=args.jobs, tiles=args.tiles, overwrite=args.overwrite,
+                                dry_run=args.dry_run, verbose=True)
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except ForceTsaFailed as e:
+        print(e.report)
+        sys.exit(1)
+    except (ForcePrmError, ValueError, TypeError, OSError, RuntimeError) as e:
+        print(f"Error: {e}")
+        sys.exit(1)
+    print(report)
+    if not report.ok:
+        sys.exit(1)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="zeit: Change Detection Python Library")
     subparsers = parser.add_subparsers(dest="command", help="Available algorithms")
@@ -953,6 +975,14 @@ def build_parser() -> argparse.ArgumentParser:
                            "(default: deleted once the scene is done)")
     l2_parser.add_argument("--threads", type=int, default=8, help="Threads of each scene (default: 8)")
 
+    ft_run = subparsers.add_parser("force-tsa", help="Run a FORCE time series analysis parameter file (++PARAM_TSA_START++) "
+                                                     "with Zeit: the products of each tile under FORCE's file names")
+    ft_run.add_argument("prm", help="The .prm file (DIR_LOWER holds the ARD datacube, DIR_HIGHER receives the products)")
+    ft_run.add_argument("--jobs", type=int, default=8, help="Threads (default: 8; NTHREAD_COMPUTE of the file lowers it)")
+    ft_run.add_argument("--tiles", nargs="+", default=None, help="Only these tiles (X0069_Y0042 ...) of those the file selects")
+    ft_run.add_argument("--overwrite", action="store_true", help="Replace the files of the tiles that have them")
+    ft_run.add_argument("--dry-run", action="store_true", help="Print the plan (the calls and the files) and write nothing")
+
     dr_parser = subparsers.add_parser("doctor", help="What zeit finds here: threads and where their number comes "
                                                      "from, the job, the caches, the network, the versions")
     dr_parser.add_argument("--no-network", action="store_true", help="Do not check the services zeit downloads from")
@@ -1024,6 +1054,8 @@ def main(argv: Optional[List[str]] = None) -> None:
         run_embeddings_cli(args)
     elif args.command == "level2":
         run_level2_cli(args)
+    elif args.command == "force-tsa":
+        run_force_tsa_cli(args)
     elif args.command == "fetch":
         run_fetch_cli(args, parser)
     elif args.command == "doctor":

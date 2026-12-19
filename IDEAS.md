@@ -4597,6 +4597,57 @@ O desenho:
   - cada parâmetro sem suporte recusado com o nome;
   - a retomada depois de uma falha no meio.
 
+**29f: o que foi feito (2026-12-19, sem release)**
+
+- A parte 1 (`read_force_prm`, `plan_force_tsa`) está na a5c2911. A parte 2 é o executor:
+  - `zeit.force_tsa(prm, *, n_jobs=8, tiles=, overwrite=, dry_run=, block_size=, max_memory=,
+    max_open_files=)` e `zeit force-tsa arquivo.prm [--jobs --tiles --overwrite --dry-run]`;
+  - duas primitivas públicas: `zeit.force_index` (a aritmética de 16 bits do
+    `index-compute-hl.c`) e `zeit.force_nrt`.
+- **A execução.** Um tile por vez. Dentro dele, blocos de linhas e colunas: o `CHUNK_SIZE`
+  arredondado para 256, reduzido até caber na memória. O resultado não depende do bloco (há teste).
+- **A escrita.** O `TileSink` do `_force_tsa_io` grava cada produto janela a janela, com o mesmo
+  código do `save_force_tsa`. Os arquivos ficam como `<nome>.part` e só são renomeados quando o
+  tile termina.
+- **A retomada.** Um marcador `.zeit-force-tsa-<hash>.json` por tile; o hash ignora as chaves que
+  não mudam o resultado. Um tile que falha não deixa nada e não para o lote (`READ_ERROR_PRIMARY =
+  STOP` para). `FAIL_IF_EMPTY` vale.
+- **O que o FORCE faz e as chamadas simples não:** o int16 entre as etapas, os períodos dos folds
+  que o `DOY_RANGE` cobre, um ano por ano do `DATE_RANGE` no POL e as datas do POL em dias contínuos
+  para o TRO e o CAO.
+- **Contra o `force-higher-level`** (`benchmarks/vs_originals/force_tsa_run.py`): os 45 `.prm` que
+  o FORCE 3.11.00 rodou nas partes anteriores (35 do cubo padrão e 10 do filtro de ruído, SEN2A e
+  LND08), com só os caminhos trocados.
+  - São 1.401 arquivos e 481,4 milhões de valores. Todo arquivo do FORCE está na pasta do Zeit com
+    a mesma estrutura, e todo valor é igual ou fica a ±1, ou é uma diferença conhecida.
+  - **O script separa as diferenças pixel a pixel:**
+    - a propagação do ±1 da RBF: pixels em que uma banda do TSI difere por 1, de 97 a 190 em
+      10.000; são 365.232 valores;
+    - a estação que o FORCE não acha: ele grava 0, o Zeit sem dado, e o TRO e o CAO do FORCE
+      ajustam sobre esses zeros; são 20,4 milhões de valores, quase todos nas execuções com
+      `DATE_RANGE` fora de 1º de janeiro;
+    - as diferenças de propósito de antes: o `in_ce` (5,6 milhões), o `LOSS`, o `CHANGE_PENALTY`,
+      o `DPV` e o harmônico;
+    - um valor a 1 do FORCE que cai em -9999 conta como a ±1.
+  - Um valor de um lado só que não se explica agora também falha.
+- **Achados corrigidos pela comparação:**
+  - o STD, o SKW e o KRT de um período com **um** valor são 0/0 no FORCE, e o `(short)` grava 0;
+    o executor gravava sem dado (1.140.000 valores do FBD). Agora ele calcula a contagem junto e
+    grava 0 ali, como o FORCE (`fold-hl.c`, `stats-cl.c`);
+  - o `PCT_GAIN` de uma tendência sem ajuste ficava 0, e agora é sem dado (no TRO e no CAO);
+  - o leitor ganhou `inline_array=True` no `from_array` do dask: sem ele, a fusão do dask entregou
+    os dados de uma data a outra (dask 2026.7.1, dependia do hash seed).
+- **O tempo.** Num tile de 100 × 100, o `zeit.force_tsa` leva de 4,4 a 5,4 s, contra 0,8 a 2,7 s do
+  `force-higher-level` inteiro. É um custo fixo do leitor: o `load_force_ard` abre os 650 arquivos
+  para montar o cubo (~2 s) e depois os lê de novo no bloco. Num tile de 3000 × 3000 pesa pouco.
+  **Melhoria possível:** abrir só o primeiro arquivo de cada sensor para a forma e o tipo.
+- **Testes:** `tests/test_force_tsa_run.py` (25) cobre:
+  - o executor igual às chamadas uma a uma;
+  - blocos pequenos iguais a um bloco só;
+  - cada parâmetro sem suporte recusado pelo nome antes de escrever;
+  - a retomada depois de uma falha;
+  - o marcador de outro `.prm`, o tile vazio, o `STOP`, o CLI e o momento de um valor.
+
 **29g, o aceite da parte A.**
 
 - **O ambiente.** O env `force-ref` continua no WSL, ao contrário do que se anotou em 2026-12-17.
@@ -4605,10 +4656,16 @@ O desenho:
   - `~/force-bin/force-higher-level` é a 3.11.00.
 
   Lembrar das duas armadilhas da 23: o `OMP_NUM_THREADS` e o shim de tempo.
-- **Pendente (2026-12-19): os cinco `.prm` reais ainda não estão disponíveis.** O usuário vai
-  mandá-los depois. Até lá, o aceite usa os `.prm` que o FORCE rodou no cubo sintético e as
-  reconstruções em `tests/data/force_prm/`. Quando os reais chegarem, roda-se o passo abaixo com
-  eles.
+- **Os cinco `.prm` reais chegaram em 2026-12-19**, sem ARD: `LND_base`, `indeces_short`,
+  `indeces_v2_short`, `pheno_short` e `spectemp_short` (TSA), mais o `l2ps.prm` (Level 2, parte B),
+  os `.til` e os shapefiles.
+  - Ficam fora do repositório, porque têm os caminhos do servidor e o usuário do colega. O script
+    recebe a pasta como argumento.
+  - Quatro deles são lidos e planejados sem recusa, só com o aviso das 14 chaves antigas.
+  - O `indeces_short` tem `DIR_HIGHER` e `DIR_PROVENANCE` vazios no próprio arquivo, e é recusado
+    por isso, como o FORCE faria.
+  - As reconstruções em `tests/data/force_prm/` tinham só parte das chaves. Por exemplo, os reais
+    têm `DATE_RANGE` de 2017 e `BLOCK_SIZE = 0` sem `CHUNK_SIZE`.
 - **Os cinco `.prm`.** Com os caminhos trocados e um tile, rodam no `force-higher-level` sobre o
   cubo sintético do `force_tsa_cube.py` (Sentinel-2A e LND08). As mesmas `.prm` rodam no
   `zeit.force_tsa`.

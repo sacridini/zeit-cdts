@@ -680,6 +680,26 @@ One scene takes about 146 s and needs about 22 GiB of RAM (29 GiB with `--merge`
 
 ---
 
+### 26. A FORCE TSA parameter file (`zeit force-tsa`)
+
+```bash
+zeit force-tsa tsa.prm --jobs 8                       # DIR_LOWER read, DIR_HIGHER written, FORCE's file names
+zeit force-tsa tsa.prm --dry-run                      # the plan: the calls of a tile and the files; nothing is written
+zeit force-tsa tsa.prm --tiles X0069_Y0042 --overwrite
+```
+
+[`zeit.force_tsa`](api/data.md#force_tsa): the `++PARAM_TSA_START++` file FORCE's `force-higher-level` reads is run by Zeit, tile by tile and block by block, with the public functions of the [time series chain](tutorials/force_tsa.md#from-a-force-prm-to-zeit). A parameter Zeit cannot run is refused by name, all at once, before any file is written (exit code 1). A tile that fails is reported and the others go on; run it again and the tiles that finished are skipped (each leaves a marker next to its files). The command prints a line for each tile, then the summary; the exit code is 1 if any tile failed.
+
+| Option | Type | Default | Description |
+| :--- | :---: | :---: | :--- |
+| `prm` | path | required | The parameter file. `DIR_LOWER` is the ARD datacube, `DIR_HIGHER` the output folder. |
+| `--jobs` | `int` | `8` | Threads (`NTHREAD_COMPUTE` of the file lowers it). |
+| `--tiles` | `str ...` | all | Only these tiles (`X0069_Y0042 ...`) of the ones the file selects. |
+| `--overwrite` | `flag` | `False` | Replace the files of tiles that have them (without it, files this file did not finish are an error). |
+| `--dry-run` | `flag` | `False` | Print the plan and write nothing. |
+
+---
+
 ## Note on AI Tools (Deep Learning)
 
 Currently, the AI tools (`zeit.ai`) are **not** exposed via the CLI. 

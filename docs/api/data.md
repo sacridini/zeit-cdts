@@ -693,6 +693,43 @@ zeit.save_force_tsa(fby, "higher", index="NDVI", grid=cube, metric="mean", date_
 
 Where it differs: the `Sys_*` and `FORCE_version` dataset metadata (FORCE's machine and version) are not written; `Zeit_version` and `Zeit_function` are. `zeit.interpolate` steps in real days and FORCE in its 365-day calendar, so after a 29 February its dates and values are not FORCE's (the [tutorial](../tutorials/force_tsa.md#writing-forces-file-names) has the numbers). The trend of the nine polar dates (`TRO`) needs `series=` to be converted to continuous days as FORCE does; their change (`CAO`) is not converted, so 13 of its bands differ from FORCE's by design (give it the series in continuous days to match).
 
+### `force_tsa` { .api }
+
+```python
+zeit.force_tsa(
+    prm, *, n_jobs=8, tiles=None, overwrite=False, dry_run=False,
+    block_size=None, max_memory=None, max_open_files=400, verbose=False,
+)
+```
+
+Runs a FORCE time series analysis parameter file (`++PARAM_TSA_START++`) with Zeit: for each tile `DIR_LOWER` has (and `FILE_TILE`, `X_TILE_RANGE` and `Y_TILE_RANGE` select), the ARD is read with [`load_force_ard`](#load_force_ard), each index of `INDEX` goes through the chain of `tsa-hl.c` (the index in FORCE's 16-bit arithmetic, the interpolation, the folds, the trends and changes, the polar metrics, the standardization) and the products are written to `DIR_HIGHER` with [`save_force_tsa`](#save_force_tsa), under FORCE's file names. Exported as `zeit.force_tsa`; the command line is [`zeit force-tsa`](../cli.md#26-a-force-tsa-parameter-file-zeit-force-tsa). A parameter Zeit cannot run is refused by name, all of them at once, before a file is written: `zeit.read_force_prm(prm)` reads and checks a file, and `zeit.plan_force_tsa(prm)` returns the plan (`plan.describe()` is the chain of calls and the files). A tile is computed in blocks of rows and columns and each file is written window by window (under `<name>.part`, renamed when the tile is complete), so a tile need not fit in memory; a tile that fails is reported and the batch goes on (`READ_ERROR_PRIMARY = STOP` stops it), and a tile finished by an earlier run of the same file is skipped.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `prm` | path, text or plan | required | The parameter file. |
+| `n_jobs` | `int` | `8` | Threads, at most; `NTHREAD_COMPUTE` of the file lowers it. |
+| `tiles` | `list[str]` | `None` | Only these tiles (`"X0069_Y0042"`) of the ones the file selects. |
+| `overwrite` | `bool` | `False` | Replace the files of the tiles that have them. Without it, files of a tile that this file did not finish are an error before anything runs, and the tiles it finished are skipped. |
+| `dry_run` | `bool` | `False` | Print the plan (the calls and the files) and write nothing. |
+| `block_size` | `int` or `(int, int)` | `None` | Rows and columns of a block, instead of `CHUNK_SIZE` (in map units, rounded up to the 256 pixels of the files) reduced to fit `max_memory`. |
+| `max_memory` | `int` | `None` | Bytes a block may take (an estimate of `bytes_per_pixel x pixels`); default the smaller of 4 GiB and 35% of the free memory. |
+| `max_open_files` | `int` | `400` | The files of a tile stay open until it is done; with more than this many (many indices and folds), the indices go in passes. |
+| `verbose` | `bool` | `False` | Print a line for each tile. |
+
+</div>
+
+**Returns** a report: `done`, `skipped`, `empty` (no observation and `FAIL_IF_EMPTY = FALSE`) and `failed` tiles, `runs` (the files, the blocks and the seconds of each), `files`, `warnings` and `ok` (no tile failed); `str(report)` summarizes it. With `READ_ERROR_PRIMARY = STOP` a failed tile raises a `RuntimeError` (`ForceTsaFailed`, of `zeit._force_tsa_run`) whose `.report` has what was done.
+
+```python
+report = zeit.force_tsa("tsa.prm", n_jobs=8)
+zeit.force_tsa("tsa.prm", dry_run=True)                      # the chain of calls, the files
+plan = zeit.plan_force_tsa("tsa.prm"); print(plan.describe())
+```
+
+The tutorial [FORCE's Time Series Analysis Chain](../tutorials/force_tsa.md#from-a-force-prm-to-zeit) has the table of what each parameter does and what is refused. The index and the NRT of the plan are two public primitives, `zeit.force_index` (FORCE's `index-compute-hl.c`: the 16-bit differenced, resistance and Tasseled Cap indices, in float32 in FORCE's order) and `zeit.force_nrt` (the TSS minus the harmonic prediction).
+
 ### `save_raster` { .api }
 
 <!-- sig: zeit.io.save_raster -->
