@@ -4928,6 +4928,34 @@ manual:
 O aceite é contra o `force-l2ps` nas mesmas cenas (L8 e L9; L5 e L7 depois), produto a produto, e
 contra o L2 do USGS como referência independente, como na 23g.
 
+**29j parte 1: o que foi feito (2026-12-19, sem release).** O código entrou no `main` dentro do commit
+99e16ce, cuja mensagem é da 28c/28d: outro agente fez commit do índice compartilhado.
+
+- `zeit.find_landsat_l1(wrs=, bbox=, start=, end=, sensors=, tier=1, max_cloud=)`: busca no
+  STAC aberto do LandsatLook e devolve os `s3://usgs-landsat/...` e o SHA-512 de cada arquivo.
+- `zeit.download_landsat_l1(..., requester_pays=False)`: sem `requester_pays=True`, dá erro.
+  - Assina as requisições com AWS SigV4 (sem `boto3`), com as credenciais do ambiente ou de
+    `~/.aws/credentials`.
+  - Baixa o `MTL.txt` e as bandas que o FORCE lê, com `.part`, tamanho e SHA-512 conferidos.
+- `zeit.read_landsat_l1(folder)` faz o mesmo que o FORCE (`meta-ll.c:267` e `convert_level1` do
+  `read-ll.c`):
+  - o parse do `MTL.txt`, as bandas na ordem do FORCE e o tier pelo MTL;
+  - a TOA `(radd + rmul·DN)/cos(zen)·10000` truncada para int16;
+  - a BT pelo `lmax/lmin/qmax/qmin` e K1/K2, ×100.
+- Diferença ainda aberta: o FORCE usa o sol por célula (`sunpos`), e aqui o padrão é o
+  `SUN_ELEVATION` da cena (`cos_zenith=` aceita um array). Isso fica para a montagem do `level2`
+  do Landsat.
+- Testes: `tests/test_landsat_l1.py` (31 testes e 1 de rede, com `ZEIT_TEST_NETWORK=1`).
+  - A busca real no STAC funciona.
+  - O download e a assinatura foram testados só com mocks, porque faltam credenciais da AWS.
+  - O MTL usado é sintético.
+- Próximas partes:
+  - o ramo Landsat do Fmask (temperatura, nuvem fria, parâmetros L4-L9);
+  - a montagem do `level2` do Landsat (sol por célula, visada `viewgeo`, vapor d'água sem LUT,
+    BRDF);
+  - o `IMPULSE_NOISE` e o `BUFFER_NODATA`;
+  - a aceitação contra o `force-l2ps`, que precisa das credenciais.
+
 **29k, a detecção de cirrus do FORCE no `level2`** (pedida pelo usuário em 2026-12-19 para
 registro; ainda não começada). Hoje o Fmask do Zeit nunca marca cirrus (estado 3 do QAI). O
 FORCE marca, e na granule sintética da 29h foram 5,98 milhões de pixels.
