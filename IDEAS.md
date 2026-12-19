@@ -4814,10 +4814,21 @@ definição (WKT, origem geográfica, tamanho do tile; o que o `force-cube-init`
   - Prova: o Catmull-Rom calculado à mão nas coordenadas do PROJ do FORCE reproduz o FORCE em
     160 000 de 160 000 pixels.
 - **Ficou em aberto:**
-  - a aceitação numa cena real (precisa de uma L1C baixada);
-  - o merge do mesmo dia contra o FORCE (só o teste unitário da regra);
   - OVV, DST, VZN, HOT, AOD, WVP e a proveniência.
   - O tempo é 590 s no Zeit contra 222 s no FORCE (GLANCE7, 4 tiles, 8 threads).
+- **A aceitação real (2026-12-19).** Foram duas granules S2A de Berlim, T33UUU e T33UVU de
+  2023-06-05, mesma órbita, em GLANCE7 com CC e `MAXTC 75`. Os scripts estão em
+  `benchmarks/vs_originals/force_cube_real.py`.
+  - Ficaram idênticos os 4 tiles, os nomes, o `.prj` e os metadados.
+  - Nos pixels da 1ª cena, o BOA é igual em 99,7 %, com a diferença em ±1 (o PROJ).
+  - **A regra do merge é exata.** Os tiles de duas cenas do FORCE são iguais à combinação dos
+    tiles do FORCE de cada cena sozinha: 0 de 1,08 bilhão de valores diferem.
+  - Na 2ª cena, 94 a 97 % dos valores são iguais. A causa é do próprio FORCE: com `DO_REPROJ`
+    ou `DO_TILE`, ele recorta a cena à grade de ângulos antes da correção (`meta-ll.c` ~1107).
+    Isso muda a cobertura e as dark targets do AOD, então o plano do FORCE não é a entrada exata
+    do cubo do FORCE em cenas com borda sem dados.
+  - Imitar esse recorte no `level2` do Zeit seria outra tarefa, só se pedida.
+  - Tempo: o Zeit levou 243 e 498 s, e o FORCE com cubo 201 e 245 s.
 - A lista de tiles permitidos do GLANCE7 **não** é usada pelo `tile_level2`, conforme o fonte.
   Só os módulos de nível superior a usam. O Zeit segue o fonte.
 
