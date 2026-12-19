@@ -1,6 +1,6 @@
 # Against the Original Implementations
 
-Twelve of Zeit's newer methods were checked against published implementations: emerging hot spots, recovery metrics, EWMACD, spectral unmixing, Bayesian smoothing of class probabilities, the area of applicability, BEAST, the AR(1) trends with their regional test (PARTS), the range of a map's autocorrelation, kNNDM's spatial folds and the error profile against their R originals, and S-CCD against pyxccd, its authors' Python package. This page times each port against that original on the same inputs, and records how the results were checked to agree. Every number comes from `benchmarks/results/vs-originals.json`, written by the scripts in `benchmarks/vs_originals/`, one per method.
+This page compares Zeit's newer ports against their published reference implementations on the same inputs: the R and Python ports (emerging hot spots, recovery metrics, EWMACD, spectral unmixing, Bayesian smoothing, area of applicability, BEAST, AR(1) trends and PARTS, autocorrelation range, kNNDM spatial folds, error profiles, S-CCD, EOFs and lagged correlation, MNF vs SPy, topographic correction, global and local co-registration vs AROSICS, iMAD/radcal/omnibus vs Canty, and spatiotemporal fusion vs ESTARFM) **and the full suite of FORCE 3.11.00 ports** (Sentinel-2 Level 1C → Level 2 atmospheric correction, datacube tiling, TSA, `.prm` executor, noise filter, spectral adjustment, Tasseled Cap, ImproPhe, resolution merge and STARFM, and parallax clouds and buffers). The timing chart below and `benchmarks/results/vs-originals.json` cover the scripted timing runs in `benchmarks/vs_originals/`, while the C-harness and whole-scene FORCE parity tables are recorded directly in each section below.
 
 ---
 
@@ -197,6 +197,23 @@ The user's and producer's accuracies come from `svyratio` and the overall accura
 **How they were checked.** For every transition, the script compares the mapped area, the estimate and its standard error, and the user's and producer's accuracies with their standard errors. It also compares the overall accuracy. Each must agree with survey's to 1e-9 of the value (or of 1 for values below 1). A value survey leaves undefined (NA) must be NaN in Zeit, for example the ratio estimate of a transition no point is mapped as. The fixtures of `tests/test_accuracy_survey.py` (`tests/data/make_survey_fixtures.R`) hold the same estimators to 1e-10 on a smaller landscape.
 
 Most of the time on both sides is reading the rasters and counting the pairs, not the estimates. A map of integer classes of up to 2^26 pixels is read once into memory, and Zeit counts its classes, the pairs and the pixels of each stratum per row with a few `bincount`s; larger maps stay lazy and are counted through dask. Before this, Zeit read each raster several times through dask and took 0.73–0.85 s, 0.6× survey's speed. The Janus benchmark of the same estimators (its `tools/bench_validation_vs_survey.py`) has the count in Rust.
+
+### FORCE 3.11.00 at a glance
+
+Overview of every port from **FORCE 3.11.00** (David Frantz, GPL-3.0-or-later) documented in the sections below.
+
+| Tool / Module | FORCE Reference | Accuracy / Parity | Speed vs. FORCE | Section |
+|:---|:---|:---|:---:|:---|
+| **Sentinel-2 Level 1C → Level 2** (`level2`) | `force-l2ps` + 7 C harnesses + ESA Sen2Cor L2A | **100% identical** (all 7 products, 120.6M px/band) with FORCE inputs; **0 diffs** across 245M+ C-harness values; **98.12%** cloud/shadow (IoU 0.910) with Zeit Fmask | 1.3×–2.1× (8 threads) | [L1C → L2](#sentinel-2-l1c-to-level-2-zeitlevel2) · [buffers](#the-mask-buffers-of-zeitlevel2-vs-force) · [core stages](#the-radiative-transfer-vs-force) |
+| **Level 2 Datacube Tiling** (`to_force_cube`) | `force-l2ps` (`DO_REPROJ`, `DO_TILE`) | **99.76%–99.999%** BOA, **99.9999%** QAI; identical tiles/metadata (0.3 mm PROJ 9.8.1 vs 9.6.2 diff) | ~2×–3× slower (not clean) | [Datacube tiles](#the-level-2-tiles-on-a-datacube-grid-vs-force-zeitto_force_cube) |
+| **Time Series Analysis** (`temporal_metrics`, `standardize`, `interpolate`, `linear_trend`, `cat`, `clear_observations`, `polar_metrics`, `polar_coordinates`) | `force-higher-level` & R `PolarMetrics` 0.1.0 | **100% equal** STM, folds, standardize, linear/moving, TRY/TRM, 39 polar, PCX/PCY & CSO counts; **99.98%–99.999%** RBF/harmonic/CAT | 1.4×–18× (1t) / 2.7×–14× (6t) | [FORCE (TSA)](#force-tsa) |
+| **Noise Filter & TSA Writer** (`screen_noise`, `save_force_tsa`) | `quality-hl.c` & `force-higher-level` | **20,000/20,000** C-harness series; **100%** exact obs set in chain; 25/25 file groups identical | 1.0× (1t) / 1.2× (6t) | [Noise filter](#force-noise-filter) |
+| **TSA `.prm` Executor** (`force_tsa`) | `force-higher-level` | **0 unexplained diffs** across 540.5M values (45 synthetic + 5 real `.prm`) | 0.2×–0.5× (100² px, I/O-bound) | [Executor](#the-executor-against-force-higher-level) |
+| **Spectral Adjustment** (`spectral_adjust`) | `SPECTRAL_ADJUST` | **100% identical** (148M values, 0 off by 1) with `force_search=True` | 2.5× (1t & 6t) | [Spectral adjustment](#force-spectral-adjustment) |
+| **Tasseled Cap** (`tasseled_cap`) | `TC-*` & R `RStoolbox` 1.0.2.2 | **100% identical** (70.9M values, 0 off by 1); ≤1e-7 vs RStoolbox (OLI/ETM+) | 3.6× (1t) / 2.4× (6t) | [Tasseled Cap](#tasseled-cap-vs-rstoolbox-and-force) |
+| **ImproPhe** (`improphe`) | `CF-ImproPhe` & `L2-ImproPhe` | **100% identical** (`force=True`, GSL CBLAS); 99.997%–100% vs OpenBLAS | 1.5×–2.1× (1t) / 1.2×–2.4× (6t) | [ImproPhe](#improphe-vs-force) |
+| **S2 Resolution Merge & STARFM** (`sentinel2_resmerge`, `starfm`) | `resmerge-ll.c` | **100% identical** (`force=True`, max \|diff\| = 0); **0 diffs** in general `starfm` | Reg 5.9×/7.0×; Imp 0.6×/0.8×; STARFM 0.7×/2.2× | [Resolution merge](#the-resolution-merge-vs-force) |
+| **Parallax Cloud Test & Buffer** (`parallax_clouds`, `cloud_displacement_index`, `buffer_mask`) | `cloud_parallax` & `buffer_` | **100% identical** cloud mask, **bit-for-bit** CDI, **100% identical** buffer (`force=True`) | Core 1.0×; buffer 6.3×/6.9× | [Parallax & buffer](#the-parallax-cloud-test-and-the-cloud-buffer-vs-force) |
 
 ### FORCE (TSA)
 

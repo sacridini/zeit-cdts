@@ -117,6 +117,25 @@ The table below summarizes the scope of our validation suite. Each comparison re
 
 ---
 
+## FORCE 3.11.00 Ports at a Glance
+
+Every tool ported from **FORCE 3.11.00** (David Frantz, GPL-3.0-or-later) is checked pixel-for-pixel or bit-for-bit against FORCE's own executables or C harnesses compiled with the real GSL 2.7 and GDAL 3.9.3. The table below summarizes the fidelity and speed comparisons across all ten tool families.
+
+| Tool / Module | FORCE Reference | Test Scope | Primary Fidelity / Accuracy Metric | Speed vs. FORCE | Details |
+|:---|:---|:---|:---|:---:|:---|
+| **Sentinel-2 Level 1C → Level 2** (`level2`) | `force-l2ps` + ESA Sen2Cor L2A | Real tile `23LKC` (10,980 × 10,980 px, baselines 05.09 & 03.01) + 7 C harnesses (245M+ values) | **100% identical** across all 7 products with FORCE inputs; **0 diffs** in 7 C harnesses; **98.12%** cloud/shadow agreement (IoU 0.910) with Zeit Fmask | **1.3×–2.1×** (8 threads; `merge="starfm"` 153 s vs 318 s) | [vs-originals](vs-originals.md#sentinel-2-l1c-to-level-2-zeitlevel2) · [buffers](vs-originals.md#the-mask-buffers-of-zeitlevel2-vs-force) |
+| **Level 2 Datacube Tiling** (`to_force_cube`) | `force-l2ps` (`DO_REPROJ`, `DO_TILE`) | Synthetic 10,980 × 10,980 px L1C on GLANCE-7 & EPSG:3035 (CC, BL, NN) | **99.76%–99.999%** equal BOA, **99.9999%** equal QAI; identical tiles/metadata (0.3 mm PROJ 9.8.1 vs 9.6.2 diff) | ~2×–3× slower on GLANCE-7 (not a clean benchmark) | [vs-originals](vs-originals.md#the-level-2-tiles-on-a-datacube-grid-vs-force-zeitto_force_cube) |
+| **Time Series Analysis** (`temporal_metrics`, `standardize`, `interpolate`, `linear_trend`, `cat`, `clear_observations`, `polar_metrics`, `polar_coordinates`) | `force-higher-level` & R `PolarMetrics` 0.1.0 | 10,000 px × 325 dates (2018–2022) | **100% equal** on STM, folds, standardize, linear/moving interp, TRY/TRM, 39 polar metrics, PCX/PCY & CSO counts; **99.98%–99.999%** on RBF, harmonic & CAT | **1.4×–18×** (1 thread) / **2.7×–14×** (6 threads; harmonic 10× / 9.2×) | [vs-originals](vs-originals.md#force-tsa) · [fidelity](fidelity.md#9-newer-ports-against-their-originals) |
+| **Noise Filter & TSA Writer** (`screen_noise`, `save_force_tsa`) | `quality-hl.c` & `force-higher-level` | 20,000 synthetic series (C harness) + 100 × 100 × 325 S2A & L8 cubes (`NOISE=1`, 137 files/sensor) | **20,000/20,000** series identical; **100%** of pixels keep exact obs set; 25/25 file groups identical layout/metadata | **1.0×** (1 thread) / **1.2×** (6 threads) | [vs-originals](vs-originals.md#force-noise-filter) |
+| **TSA `.prm` Executor** (`force_tsa`) | `force-higher-level` | 45 synthetic `.prm` (1,401 files, 481.4M values) + 5 real project `.prm` (56 files, 59.1M values) | **0 unexplained differences** across 540.5M values; identical names, geometry & metadata | 0.2×–0.5× on 100 × 100 px (I/O-bound per-tile setup) | [vs-originals](vs-originals.md#the-executor-against-force-higher-level) |
+| **Spectral Adjustment** (`spectral_adjust`) | `SPECTRAL_ADJUST` | 200 × 200 px × 136 dates (49.4M values/sensor: L8, L7, L5 → 10 S2A bands) | **100% identical** (0 off by 1 in 148M values) with `force_search=True` | **2.5×** (1 and 6 threads) | [vs-originals](vs-originals.md#force-spectral-adjustment) |
+| **Tasseled Cap** (`tasseled_cap`) | `TC-*` & R `RStoolbox` 1.0.2.2 | S2A (11.7M) + L8/L7/L5 (19.7M each); 1000 × 1000 × 6 vs RStoolbox | **100% identical** vs FORCE (70.9M values, 0 off by 1); **≤1e-7** vs RStoolbox (OLI/ETM+) | **3.6×** (1 thread) / **2.4×** (6 threads); **50×–107×** vs RStoolbox | [vs-originals](vs-originals.md#tasseled-cap-vs-rstoolbox-and-force) |
+| **ImproPhe** (`improphe`) | `CF-ImproPhe` & `L2-ImproPhe` | 297 × 297 px S2A/L8/CF cube (176k CF & 12.5M L2 values/config, r = 10, 20) | **100% identical** (`force=True`, GSL CBLAS); **99.997%–100%** vs OpenBLAS | **1.5×–2.1×** (1 thread) / **1.2×–2.4×** (6 threads) | [vs-originals](vs-originals.md#improphe-vs-force) |
+| **S2 Resolution Merge & STARFM** (`sentinel2_resmerge`, `starfm`) | `resmerge-ll.c` | 500 × 500 px S2 scene (6 bands, 1.5M values) + 200 × 200 general STARFM (592,775 values) | **100% identical** (`force=True`, max \|diff\| = 0) across regression, ImproPhe & STARFM; **0 diffs** in `starfm` | Regression **5.9× / 7.0×**; ImproPhe 0.6× / 0.8×; STARFM 0.7× / 2.2× | [vs-originals](vs-originals.md#the-resolution-merge-vs-force) |
+| **Parallax Cloud Test & Buffer** (`parallax_clouds`, `cloud_displacement_index`, `buffer_mask`) | `cloud_parallax` & `buffer_` | 5 synthetic 512 × 512 px scenes (262k px / 65k CDI blocks) + 9 buffer cases (r = 1–30) | **100% identical** cloud mask, **bit-for-bit** CDI, **100% identical** buffer (`force=True`) | Core parity **1.0×**; buffer **6.3× / 6.9×** | [vs-originals](vs-originals.md#the-parallax-cloud-test-and-the-cloud-buffer-vs-force) |
+
+---
+
 ## Hardware & Test Environment
 
 All performance benchmarks were measured on a modern workstation environment:
@@ -219,7 +238,7 @@ To examine the detailed evidence, methodology, and visualizations, navigate to t
 
     ---
 
-    Detailed test batteries, root-cause parity analyses, verifications against the authors' code, and per-metric accuracy breakdowns for LandTrendr, CCDC, BFAST, Phenology, TWDTW, SOM, and Deep Learning.
+    Detailed test batteries, root-cause parity analyses, verifications against the authors' code, and per-metric accuracy breakdowns for LandTrendr, CCDC, BFAST, Phenology, TWDTW, SOM, Deep Learning, and the full FORCE 3.11.00 port suite.
 
     [:octicons-arrow-right-24: Read Algorithm Fidelity](fidelity.md)
 
@@ -235,7 +254,7 @@ To examine the detailed evidence, methodology, and visualizations, navigate to t
 
     ---
 
-    The newer ports timed against their R originals on the same inputs (sfdep, RecoverMetricsR, Brooks' EWMACD, RStoolbox, CAST): 3× to 30,000× faster on one thread, the outputs checked to agree on every run.
+    The newer ports timed and checked against their R, Python and C originals on the same inputs (sfdep, RecoverMetricsR, Brooks' EWMACD, RStoolbox, CAST, pyxccd, AROSICS, Canty, SPy, ESTARFM, and the full FORCE 3.11.00 suite): 3× to 30,000× faster on one thread against R, pixel-for-pixel or bit-for-bit parity against FORCE's C executables.
 
     [:octicons-arrow-right-24: Read Against the Originals](vs-originals.md)
 

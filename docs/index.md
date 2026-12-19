@@ -189,6 +189,8 @@ Several of FORCE's steps (Frantz 2019, *Remote Sensing* 11:1124; FORCE 3.11.00, 
 
 </div>
 
+[FORCE fidelity & benchmarks](benchmarks/fidelity.md#comprehensive-fidelity-matrix) · [Against the originals](benchmarks/vs-originals.md#force-31100-at-a-glance)
+
 <span class="kicker">Workflow</span>
 
 ## How a Zeit analysis fits together
