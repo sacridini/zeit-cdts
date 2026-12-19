@@ -110,7 +110,7 @@ Annual composites from a STAC catalog, built by each computer for the tiles it p
 | `index` | `str` | `None` | `"NBR"`, `"NDVI"`, ...: one index instead of the bands. |
 | `scale` | `float` | `10000.0` | With an integer `dtype`, values are written as `value * scale`. |
 | `dtype` | `str` | `"int16"` | `"int16"`, `"int32"` (NoData: the type's minimum) or `"float32"` (values as they are). |
-| `**options` | | | Of `build_annual_composites`: `source`, `collection`, `start_year`, `end_year`, `season`, `bands` (required), `cloud_cover_max`, `method`, `apply_cloud_mask`, `mask`, `resolution`, `epsg`, `chunksize`. `mask` is the QA mask of [`build_time_series`](data.md#build_time_series): cloud, shadow, cirrus and snow by default, `"none"` for the pixels without data only. Without `epsg`, each tile is built in its own UTM zone, so `resolution` (30 by default) is in metres. |
+| `**options` | | | Of `build_annual_composites`: `source`, `collection`, `start_year`, `end_year`, `season`, `bands` (required), `cloud_cover_max`, `method`, `apply_cloud_mask`, `mask`, `buffer`, `harmonize`, `fit`, `noise`, `resolution`, `epsg`, `chunksize`. `mask` is the QA mask of [`build_time_series`](data.md#build_time_series): cloud, shadow, cirrus and snow by default, `"none"` for the pixels without data only. `buffer` dilates masked classes (metres, scalar or per-class dict), `noise` applies FORCE's noise filter (`(above, below)`), and `harmonize`/`fit` apply Roy et al. (2016) between Landsat sensors. Without `epsg`, each tile is built in its own UTM zone, so `resolution` (30 by default) is in metres. |
 
 </div>
 
@@ -121,25 +121,35 @@ Annual composites from a STAC catalog, built by each computer for the tiles it p
 zeit.gee_tiles(
     tiles, *, start_year, end_year, index="NBR", project=None,
     method="auto", scale=10000.0, dtype="int16", mask=None,
-    harmonize=None, fit="rma",
+    buffer=None, harmonize=None, fit="rma", sensor="landsat",
+    cloud=None, cs_band="cs_cdf", cs_threshold=0.6, nir=None,
 )
 ```
 
-Annual medoid composites from Earth Engine, downloaded by each computer for the tiles it processes ([`download_gee_timeseries`](data.md#download_gee_timeseries) with `composite_type="annual"`) and stacked into one file per tile. Every computer needs Earth Engine credentials (`earthengine authenticate`). Earth Engine limits concurrent requests per project, so computers using the same project share that limit.
+Annual medoid composites from Earth Engine (Landsat 5/7/8/9, Sentinel-2 L2A with Cloud Score+/SCL, or HLS v2.0), downloaded by each computer for the tiles it processes ([`download_gee_timeseries`](data.md#download_gee_timeseries) with `composite_type="annual"`) and stacked into one file per tile. Every computer needs Earth Engine credentials (`earthengine authenticate`). Earth Engine limits concurrent requests per project, so computers using the same project share that limit.
 
 <div class="params" markdown>
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `tiles` | list or `dict` | required | Landsat WRS-2 ids (`"217/076"`, named `217_076`), Sentinel-2 ids, boxes, or `{name: tile}`. |
+| `tiles` | list or `dict` | required | Landsat WRS-2 ids (`"217/076"`, named `217_076`, Landsat only), Sentinel-2 MGRS ids (Sentinel-2 and HLS only), boxes, or `{name: tile}`. |
 | `start_year`, `end_year` | `int` | required | The years, inclusive. |
 | `index` | `str` | `"NBR"` | One index, or `None` for the six surface reflectance bands. |
 | `project` | `str` | `None` | Google Cloud project for Earth Engine. |
 | `method` | `str` | `"auto"` | Download method of `download_gee_image`: `"auto"`, `"direct"` or `"drive"`. |
 | `scale`, `dtype` | | `10000.0`, `"int16"` | As in `stac_tiles`. |
-| `mask`, `harmonize`, `fit` | | `None`, `None`, `"rma"` | As in [`download_gee_timeseries`](data.md#download_gee_timeseries): `mask=None` is cloud, shadow, cirrus and snow (the same as `stac_tiles`). The tile recipe key includes the Zeit version, so tiles cached by 3.12 or earlier are rebuilt. |
+| `mask` | `list[str]` | `None` | As in [`download_gee_timeseries`](data.md#download_gee_timeseries): `mask=None` is cloud, shadow, cirrus and snow (the same as `stac_tiles`). |
+| `buffer` | `float` or `dict` | `None` | Optional buffer distance in metres around masked classes, applied server-side with `focalMax`, as in [`download_gee_timeseries`](data.md#download_gee_timeseries). |
+| `harmonize`, `fit` | `str` | `None`, `"rma"` | Landsat only: Roy et al. (2016) harmonization between sensors, as in [`download_gee_timeseries`](data.md#download_gee_timeseries). |
+| `sensor` | `str` | `"landsat"` | `"landsat"` (C2 L2, default), `"sentinel2"` (`COPERNICUS/S2_SR_HARMONIZED`), or `"hls"` (`NASA/HLS/HLSL30/v002` + `NASA/HLS/HLSS30/v002`). |
+| `cloud` | `str` | `None` | Sentinel-2 only: `"cs_plus"` (default, Cloud Score+), `"scl"` (Scene Classification Layer), or `"both"`. |
+| `cs_band` | `str` | `"cs_cdf"` | Sentinel-2 Cloud Score+ band: `"cs_cdf"` (default) or `"cs"`. |
+| `cs_threshold` | `float` | `0.6` | Minimum Cloud Score+ value in `[0.0, 1.0]` kept as clear. |
+| `nir` | `str` | `None` | Sentinel-2 only: `"B8A"` (default, narrow NIR) or `"B8"` (10 m broad NIR). |
 
 </div>
+
+Optional keys (`mask`, `buffer`, `harmonize`, `fit`, `sensor`, `cloud`, `cs_band`, `cs_threshold`, `nir`) are omitted from the tile recipe when unset / at default, so existing cache keys stay unchanged. The tile recipe key includes the Zeit version, so tiles cached by 3.12 or earlier are rebuilt.
 
 ## Lending a computer
 

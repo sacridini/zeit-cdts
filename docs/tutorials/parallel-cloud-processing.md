@@ -125,7 +125,7 @@ tiles = zeit.gee_tiles(["215/067", "216/067"], start_year=1985, end_year=2024)  
 zeit.run_tiles("landtrendr", tiles, "lt_out/", helpers=True)
 ```
 
-From the terminal, a text file of URLs (one per line) works as the input: `zeit landtrendr urls.txt lt_out/ --helpers`. The composites are written as int16 (the index × 10000) unless `dtype="float32"`.
+From the terminal, a text file of URLs (one per line) works as the input: `zeit landtrendr urls.txt lt_out/ --helpers`. The composites are written as int16 (the index × 10000) unless `dtype="float32"`. `stac_tiles` accepts `buffer=` and `noise=` (plus `harmonize=` and `fit=`), and `gee_tiles` supports `sensor="sentinel2"` (with `cloud=`, `cs_band=`, `cs_threshold=`, `nir=`), `sensor="hls"`, and `buffer=`.
 
 This only pays off when the computers have **independent internet links** (another building, a colleague's home over a VPN, cloud machines near the data). In the same office they share one link: a Landsat tile built from STAC is ~41 GB of scenes, so the link, not the number of computers, sets the pace. Earth Engine limits concurrent requests per project, not per computer. The run warns when a helper is on the main computer's network.
 

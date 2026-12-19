@@ -166,7 +166,7 @@ PyTorch models for classification and change detection, checked against their re
 - **[Spatiotemporal Fusion](fusion.md)**: daily Landsat from MODIS with STARFM and ESTARFM, the plan of pairs and dates, and the leave-one-date-out check.
 - **[FORCE's Time Series Analysis Chain](force_tsa.md)**: interpolation, spectral-temporal metrics (`temporal_metrics`), land surface phenology (`polar_metrics`), trends and change.
 - **[Plotting & Exploring Results](plotting.md)**: `zeit.plot` for maps, dense time series and pixel fits, in a notebook or a window.
-- **[Google Earth Engine](gee-downloads.md)**: harmonised Landsat composites prepared on Google's servers.
+- **[Google Earth Engine](gee-downloads.md)**: Landsat 5/7/8/9, Sentinel-2 L2A (Cloud Score+/SCL) and HLS v2.0 composites prepared on Google's servers, with `buffer=` and `noise=`.
 - **[Embeddings (TESSERA, AlphaEarth)](embeddings.md)**: the yearly embeddings of foundation models as a cube: classify from few samples, find similar places, follow change year to year.
 - **[Parallel & Cloud Processing](parallel-cloud-processing.md)**: from one core to a cluster, with Dask and Zarr.
 - **[Zeit on a Cluster (HPC, Slurm)](hpc-slurm.md)**: installing on a cluster, a job array over the tiles with `zeit slurm`, time limits, nodes without internet access.

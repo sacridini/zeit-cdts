@@ -349,6 +349,73 @@ download_gee_timeseries(
 
 Masked pixels are written as `-inf` (float outputs), the files' NoData value: `load_raster` reads them as `NaN`, which LandTrendr treats as a missing year. See the [worked example](../tutorials/gee-downloads.md#worked-example-a-full-landsat-tile-19852025-ready-for-landtrendr).
 
+### `download_gee_timeseries_drive` { .api }
+
+<!-- sig: zeit.gee.download_gee_timeseries_drive -->
+```python
+zeit.gee.download_gee_timeseries_drive(
+    roi, start_date, end_date, out_dir, tile_label, indices=None,
+    project=None, drive_folder="zeit_exports",
+    max_concurrent_tasks=10, delete_after=True, poll_interval=15,
+    bands=None, mask=None, harmonize=None, fit="rma",
+    sensor="landsat", cloud=None, cs_band="cs_cdf",
+    cs_threshold=0.6, nir=None, scale=None, buffer=None,
+)
+```
+
+Exports annual medoid composites (Landsat 5/7/8/9, Sentinel-2 L2A with Cloud Score+/SCL, or HLS v2.0) to Google Drive as batch tasks, polls until they finish, and downloads the resulting GeoTIFFs to `out_dir`. Useful for full tiles on accounts with tight interactive request limits. Exported in `zeit.gee.__all__`.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `roi` | `str`, `tuple`, `list` or `ee.Geometry` | required | WRS-2 path/row (Landsat only), MGRS tile (Sentinel-2 and HLS only), bbox, file path, or `ee.Geometry`, as in [`download_gee_timeseries`](#download_gee_timeseries). |
+| `start_date`, `end_date` | `str` | required | Date range, `YYYY-MM-DD`. |
+| `out_dir` | `str` | required | Local folder where finished GeoTIFFs are saved. |
+| `tile_label` | `str` | required | Short label used to name the exported files in Drive and `out_dir`. |
+| `indices` | `list` | `None` | Indices and SR bands to export, as in [`download_gee_timeseries`](#download_gee_timeseries). Default: the six reflective bands. |
+| `project` | `str` | `None` | Google Cloud project used to initialise Earth Engine. |
+| `drive_folder` | `str` | `"zeit_exports"` | Folder name in Google Drive for temporary exports. |
+| `max_concurrent_tasks` | `int` | `10` | Maximum number of Earth Engine batch export tasks active at once. |
+| `delete_after` | `bool` | `True` | Delete each file from Google Drive after downloading it locally. |
+| `poll_interval` | `int` | `15` | Seconds between task status checks. |
+| `bands` | `list` | `None` | Deprecated name of `indices` (warns). |
+| `mask`, `buffer` | | `None`, `None` | As in [`download_gee_timeseries`](#download_gee_timeseries). |
+| `harmonize`, `fit` | `str` | `None`, `"rma"` | Landsat only, as in [`download_gee_timeseries`](#download_gee_timeseries). |
+| `sensor` | `str` | `"landsat"` | `"landsat"`, `"sentinel2"`, or `"hls"`, as in [`download_gee_timeseries`](#download_gee_timeseries). |
+| `cloud`, `cs_band`, `cs_threshold`, `nir` | | `None`, `"cs_cdf"`, `0.6`, `None` | Sentinel-2 only, as in [`download_gee_timeseries`](#download_gee_timeseries). |
+| `scale` | `float` | `None` | Output pixel size in metres (`30` for Landsat and HLS, `10` for Sentinel-2 by default). |
+
+</div>
+
+**Returns** a list of paths to the downloaded GeoTIFFs.
+
+### `compute_stm` { .api }
+
+<!-- sig: zeit.gee.compute_stm -->
+```python
+zeit.gee.compute_stm(
+    col, indices=None,
+    metrics=('median', 'p10', 'p25', 'p75', 'p90', 'std'),
+    sensor="landsat",
+)
+```
+
+Computes spectral temporal metrics (STMs) on an Earth Engine `ee.ImageCollection` in one combined reducer pass, matching the band names and order of [`build_spectral_temporal_metrics`](#build_spectral_temporal_metrics). Each index is computed on every image before reducing across time. Exported in `zeit.gee.__all__`.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `col` | `ee.ImageCollection` | required | Cloud-masked Earth Engine collection (e.g. from `get_harmonized_collection`, `get_sentinel2_collection`, or `get_hls_collection`). |
+| `indices` | `list` | `None` | Indices (`"NDVI"`, `"NBR"`, `"TCB"`, `"TCG"`, `"TCW"`, `"TCD"`, `"NDFI"` on Landsat/HLS, etc.) and SR bands to summarize. Default: the six reflective bands. |
+| `metrics` | `Sequence[str]` | `('median', 'p10', 'p25', 'p75', 'p90', 'std')` | `median`, `mean`, `std`, `min`, `max`, `iqr`, `count` or any percentile such as `"p10"`. |
+| `sensor` | `str` | `"landsat"` | `"landsat"`, `"sentinel2"`, or `"hls"`: controls band scaling and which indices are allowed. |
+
+</div>
+
+**Returns** an `ee.Image` with one band per `(index, metric)` named `"<index>_<metric>"`, ready for [`download_gee_image`](#download_gee_image).
+
 ### `download_gee_image` { .api }
 
 <!-- sig: zeit.gee.downloader.download_gee_image -->

@@ -200,7 +200,7 @@ Several of FORCE's steps (Frantz 2019, *Remote Sensing* 11:1124; FORCE 3.11.00, 
 <div markdown>
 **Get the data**
 
-Stream a cube from a STAC catalog, Earth Engine or local GeoTIFFs.
+Stream a cube from a STAC catalog, Earth Engine (Landsat, Sentinel-2 Cloud Score+/SCL, HLS v2.0) or local GeoTIFFs, with optional `buffer=` and `noise=`.
 
 `build_time_series` · `download_gee_timeseries`
 </div>

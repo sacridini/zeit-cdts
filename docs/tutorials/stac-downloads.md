@@ -68,6 +68,46 @@ cube_clean = zeit.build_time_series(
 
 Water is not masked by default: Fmask and Sen2Cor call water some burned areas, reservoirs, floods, irrigated rice and moving rivers, and the water indices need it. `mask=` chooses the classes that are removed, from `"cloud"`, `"shadow"`, `"cirrus"`, `"snow"` and `"water"`; for example, `mask=("cloud", "shadow", "cirrus", "snow", "water")` also removes water. Opting out is explicit: `mask="none"` masks only the pixels without data, and `apply_cloud_mask=False` does not load the QA band. The QA bits of each class are listed in [`build_time_series`](../api/data.md#build_time_series). The same default holds in `build_annual_composites`, `build_spectral_temporal_metrics`, `stac_tiles`, `load_raster(qa=)`, `qa_mask` and the Earth Engine downloads.
 
+### Buffer masked classes (`buffer=`)
+
+To dilate cloud, shadow, cirrus or snow edges by a distance in metres, pass `buffer=` as a single number or a dict mapping class names to metres (each buffered class must be in `mask`). Distances convert to integer pixel radii using FORCE's midpoint-circle truncation formula (`int(np.float32(m) / np.float32(res))`), matching `zeit.buffer_mask`.
+
+```python
+cube_buf = zeit.build_time_series(
+    source="planetary_computer",
+    collection="landsat-c2-l2",
+    bbox=[-48.5, -22.5, -48.0, -22.0],
+    start_date="2022-01-01",
+    end_date="2022-12-31",
+    bands=["blue", "red", "nir08", "swir22"],
+    buffer={"cloud": 90, "shadow": 60},   # or scalar buffer=90 for all classes in mask
+    resolution=30,
+    epsg=32722,
+)
+```
+
+For Landsat `QA_PIXEL`, `"cloud"` dilates only bit 3 (not bit 1, which is already USGS's dilated cloud). For HLS `Fmask`, `"cloud"` dilates only bit 1 (bit 2, adjacent to cloud or shadow, stays masked and sums with `buffer=`). Halos are read across chunk boundaries in the composite and STM builders so results are identical regardless of `chunksize`.
+
+### FORCE noise screening (`noise=`)
+
+Pass `noise=(above, below)` to run FORCE's iterative per-pixel noise filter (`zeit.screen_noise`) after QA masking (and `buffer=`). It inspects the raw unmasked blue reflectance × 10000 (`arithmetic="force"`), restoring coherent observations that the QA band masked while dropping unmasked outliers. Nodata (`0` in `uint16`, `NaN` in float) is never restored.
+
+```python
+cube_clean = zeit.build_time_series(
+    source="planetary_computer",
+    collection="sentinel-2-l2a",
+    tiles=["22JFQ"],
+    start_date="2022-01-01",
+    end_date="2022-12-31",
+    bands=["red", "nir"],                 # blue asset is read automatically for screening if omitted
+    noise=(3, 1),                         # (above, below) thresholds — FORCE's starting point
+    resolution=20,
+    epsg=32722,
+)
+```
+
+`(3, 1)` are FORCE's starting-point thresholds, not separately validated for Sen2Cor or LaSRC. If no blue band is included in `bands`, the collection's blue asset is read over the network for screening and excluded from the returned cube.
+
 ## 3. Other sensors (MODIS and Sentinel-1)
 
 `build_time_series` is not hardcoded to Sentinel-2/Landsat — it talks to any STAC API, so switching `source`/`collection`/`bands` is enough to pull other sensors from a catalog that hosts them. Microsoft Planetary Computer is the most complete public option for MODIS and Sentinel-1.
@@ -181,7 +221,7 @@ zeit.save_raster(nbr, "nbr_1985_2024.tif")
     Landsat 8 to ETM+ with Roy et al. (2016), add `harmonize="oli_to_etm"`. The adjustment is
     applied to each scene before the medoid is chosen.
 
-It reads the scenes as raw integers and reduces each spatial chunk as soon as all of its scenes have arrived, so memory stays bounded however many scenes a year has (in our test, a lazy `cube.median("time")` over a 150 km tile with 100 scenes exhausted 68 GB of RAM). See [STAC download throughput](../benchmarks/performance.md#stac-download-throughput-landsat-annual-composites) for timings.
+It reads the scenes as raw integers and reduces each spatial chunk as soon as all of its scenes have arrived, so memory stays bounded however many scenes a year has (in our test, a lazy `cube.median("time")` over a 150 km tile with 100 scenes exhausted 68 GB of RAM). `buffer=` and `noise=` work here too: halos are read across chunks, `n_clear` reflects the post-buffer / post-noise mask, and `method="bap"` treats buffered sky classes as clouds for `cloud_distance`. See [STAC download throughput](../benchmarks/performance.md#stac-download-throughput-landsat-annual-composites) for timings.
 
 !!! tip "Download speed"
     - **Read only what you need.** Download time grows with scenes × bands: each extra band adds about a third for an NBR stack (2 bands + QA).
@@ -235,7 +275,7 @@ stm = zeit.build_spectral_temporal_metrics(
 zeit.save_raster(stm.sel(year=2024), "stm_2024.tif")
 ```
 
-The index is computed on every observation before the statistics, so `NDVI_median` is the median NDVI, not the NDVI of the median bands. Band names and order match the Earth Engine version (`download_gee_timeseries(composite_type="stm")`).
+The index is computed on every observation before the statistics, so `NDVI_median` is the median NDVI, not the NDVI of the median bands. Both `buffer=` and `noise=` are supported before index computation and reduction (with cross-chunk halos for `buffer=`, and automatic blue-band loading if omitted when `noise=` is set). Band names and order match the Earth Engine version (`download_gee_timeseries(composite_type="stm")`).
 
 ## 6. Smooth noisy series
 

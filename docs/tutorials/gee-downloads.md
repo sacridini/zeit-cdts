@@ -1,9 +1,9 @@
 # Google Earth Engine
 
-<p class="lead">Let Google's servers do the heavy preparation (cloud masking, compositing and, if asked, Landsat sensor harmonisation) and download a ready-to-use time series as GeoTIFFs. This is the quickest way to get the annual stacks LandTrendr needs.</p>
+<p class="lead">Let Google's servers do the heavy preparation (cloud masking, mask buffering, compositing and, if asked, Landsat sensor harmonisation) and download ready-to-use Landsat 5/7/8/9, Sentinel-2 L2A (Cloud Score+/SCL) or HLS v2.0 time series as GeoTIFFs. This is the quickest way to get the annual stacks LandTrendr needs.</p>
 
 <div class="glance" markdown>
-<div><span class="k">Does</span><span class="v">Merge Landsat 5/7/8/9, mask clouds, composite, download</span></div>
+<div><span class="k">Does</span><span class="v">Build Landsat 5/7/8/9, Sentinel-2 L2A (Cloud Score+/SCL) or HLS v2.0 composites, buffer masks, download</span></div>
 <div><span class="k">Area</span><span class="v">WRS-2 path/row, Sentinel-2 tile, bbox, vector or raster file</span></div>
 <div><span class="k">Output</span><span class="v">One GeoTIFF per composite, on a shared pixel grid</span></div>
 <div><span class="k">Needs</span><span class="v">An Earth Engine account and a Google Cloud project</span></div>
@@ -296,7 +296,7 @@ Every file written by the direct download has:
 
 ## What happens on the server
 
-When using `composite_type='annual'` (the current `zeit` default for LandTrendr integration):
+For `sensor="landsat"` with `composite_type='annual'` (the current `zeit` default for LandTrendr integration; Sentinel-2 and HLS follow the analogous steps described in the [Sentinel-2](#sentinel-2-sensorsentinel2) and [HLS](#hls-sensorhls) sections above):
 
 1. **Sensor Fusion:** The function fetches Landsat 5, 7, 8, and 9 collections (Surface Reflectance Collection 2).
 2. **Harmonization (optional):** By default, Collection 2 surface reflectance is used across sensors as it comes. Earth Engine's FAQ recommends this, and LT-GEE 0.2.0 does the same. `harmonize="oli_to_etm"` takes Landsat 8 and 9 (OLI) to ETM+ with the lines of Roy et al. (2016) (see [References](#references)), as LT-GEE 0.1 did with Collection 1; `harmonize="etm_to_oli"` takes Landsat 5 and 7 to OLI instead. `fit` is `"rma"` (default) or `"ols"`. The adjustment is applied to each image in reflectance, before the composite.

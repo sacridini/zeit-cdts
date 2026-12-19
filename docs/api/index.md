@@ -90,7 +90,9 @@
 | **Data & I/O** | |
 | [`build_time_series`](data.md#build_time_series) | Lazy cube from a STAC catalog |
 | [`build_annual_composites`](data.md#build_annual_composites) | Cloud-masked annual composites from a STAC catalog (LandTrendr input) |
-| [`download_gee_timeseries`](data.md#download_gee_timeseries) | Harmonised Landsat composites from Earth Engine |
+| [`download_gee_timeseries`](data.md#download_gee_timeseries) | Harmonised Landsat, Sentinel-2 (Cloud Score+/SCL) and HLS v2.0 composites from Earth Engine |
+| [`download_gee_timeseries_drive`](data.md#download_gee_timeseries_drive) | Batch-export annual medoid composites (Landsat, Sentinel-2, HLS) via Google Drive and download locally |
+| [`compute_stm`](data.md#compute_stm) | Compute spectral temporal metrics on an Earth Engine `ee.ImageCollection` |
 | [`download_gee_image`](data.md#download_gee_image) / [`resolve_roi`](data.md#resolve_roi) | Download any `ee.Image`; turn tile ids, files or boxes into an area |
 | [`regularize_time_series`](data.md#regularize_time_series) | Median, medoid or clearest-date composites at a fixed step, gaps filled |
 | [`load_raster`](data.md#load_raster) / [`save_raster`](data.md#save_raster) | Read any time series as a georeferenced cube (scale and offset, bands by role, quality band, pixel windows) / write GeoTIFFs (with class names and colours) |

@@ -2,6 +2,15 @@
 
 <p class="lead">Notes on the releases that change what a call returns. Each section lists the old and the new behaviour and how to get the old one back.</p>
 
+## Zeit 3.14
+
+Zeit 3.14 is **backward-compatible with 3.13**: all new parameters default to `None` or the existing Landsat behavior, so existing calls return the same results.
+
+- **Mask buffering (`buffer=`):** Available on `build_time_series`, `build_annual_composites`, `build_spectral_temporal_metrics`, `stac_tiles`, `download_gee_timeseries`, `download_gee_timeseries_drive`, and `gee_tiles`. Accepts a scalar distance in metres or a per-class dict. STAC uses FORCE's midpoint-circle truncation (`int(np.float32(m) / np.float32(res))`) with cross-chunk halos; Earth Engine applies `focalMax` server-side.
+- **FORCE noise screening (`noise=(above, below)`):** Available on `build_time_series`, `build_annual_composites`, `build_spectral_temporal_metrics`, `stac_tiles`, and `download_gee_timeseries(..., composite_type="dense")`. Runs `zeit.screen_noise` on raw unmasked blue reflectance × 10000 after QA masking and `buffer=`, restoring coherent masked observations while dropping outliers (nodata is never restored).
+- **Sentinel-2 and HLS v2.0 on Earth Engine:** `download_gee_timeseries`, `download_gee_timeseries_drive`, `compute_stm`, and `gee_tiles` now accept `sensor="sentinel2"` (`COPERNICUS/S2_SR_HARMONIZED` with Cloud Score+ `"cs_plus"`, `"scl"`, or `"both"`; `cs_band`, `cs_threshold`, `nir`) and `sensor="hls"` (`NASA/HLS/HLSL30/v002` + `NASA/HLS/HLSS30/v002` with `Fmask`). Optional `gee_tiles` keys are omitted from the tile recipe when unset / at default, so existing cache keys remain valid.
+- **Rust speedups:** `buffer_mask` (`parallax::buffer`) now runs **229× / 193×** faster than FORCE 3.11.00 (18 ms / 6 ms vs 4,119 ms / 1,158 ms, 0 pixels differ), and zero-copy `screen_noise` tile scaling for STAC `u16` cubes runs in `0.507 s` at 6T (**1.15×** vs FORCE `0.582 s`) and `0.436 s` at 8T (**1.33×** vs FORCE 6T).
+
 ## Zeit 3.13: one cloud mask
 
 Every function that masks observations with a quality band now follows one convention.
