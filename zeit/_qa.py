@@ -6,7 +6,10 @@ cirrus and snow (not water); ``mask="none"`` (or an empty sequence) removes only
 ``MASK_CLASSES`` mask exactly those classes. The algorithms with a QA logic of their own (CCDC and SCCD's Fmask codes,
 tmask, FORCE's screening, the ``qc_*`` weights) do not use it. Numpy only: no heavy imports.
 """
-from typing import Sequence, Tuple, Union
+from collections.abc import Mapping
+from typing import Dict, Optional, Sequence, Tuple, Union
+
+import numpy as np
 
 #: The classes of the ``mask=`` option, in canonical order, and what ``mask=None`` masks (water stays).
 MASK_CLASSES = ("cloud", "shadow", "cirrus", "snow", "water")
@@ -100,3 +103,144 @@ def sky_classes(mask: Union[None, str, Sequence[str]]) -> Tuple[str, ...]:
     """The cloud-like classes (cloud, shadow, cirrus) of ``mask``: the ones that score the pixels near them lower
     in a best available pixel composite."""
     return tuple(c for c in normalize_mask(mask) if c in ("cloud", "shadow", "cirrus"))
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool)
+
+
+def normalize_buffer(
+    buffer: Union[None, float, Mapping],
+    mask: Union[None, str, Sequence[str]] = None,
+) -> Dict[str, float]:
+    """Normalize ``buffer=`` (metres) to a dict ``{class: metres}`` in canonical `MASK_CLASSES` order.
+
+    ``None`` and ``0`` return ``{}``. A positive number applies to every class in ``normalize_mask(mask)``.
+    A mapping gives per-class distances in metres; every class with a positive distance must be in
+    ``normalize_mask(mask)``. Only entries with distance > 0 are returned.
+    """
+    if buffer is None:
+        return {}
+    classes = normalize_mask(mask)
+    if _is_number(buffer):
+        dist = float(buffer)
+        if not np.isfinite(dist) or dist < 0:
+            raise ValueError(f"buffer must be a finite non-negative number of metres, got {buffer!r}")
+        if dist == 0:
+            return {}
+        return {c: dist for c in classes}
+    if isinstance(buffer, Mapping):
+        parsed: Dict[str, float] = {}
+        for raw_k, raw_v in buffer.items():
+            if not isinstance(raw_k, str):
+                raise ValueError(f"Unknown buffer class {raw_k!r}: use names from {list(MASK_CLASSES)}.")
+            key = raw_k.strip().lower()
+            if key not in MASK_CLASSES:
+                raise ValueError(f"Unknown buffer class {raw_k!r}: use names from {list(MASK_CLASSES)}.")
+            if not _is_number(raw_v):
+                raise ValueError(f"buffer[{key!r}] must be a finite non-negative number of metres, got {raw_v!r}")
+            dist = float(raw_v)
+            if not np.isfinite(dist) or dist < 0:
+                raise ValueError(f"buffer[{key!r}] must be a finite non-negative number of metres, got {raw_v!r}")
+            if dist > 0:
+                if key not in classes:
+                    raise ValueError(
+                        f"buffer[{key!r}]={dist:g}m requires {key!r} to be included in mask={list(classes)}."
+                    )
+                parsed[key] = dist
+        return {c: parsed[c] for c in MASK_CLASSES if c in parsed}
+    raise ValueError(
+        f"buffer must be None, a non-negative number of metres, or a mapping from {list(MASK_CLASSES)} to metres; "
+        f"got {type(buffer).__name__}."
+    )
+
+
+def buffer_label(buffer_map: Mapping) -> str:
+    """Deterministic string for ``attrs["buffer"]``."""
+    return ",".join(f"{k}:{v:g}m" for k, v in buffer_map.items())
+
+
+def buffer_radii_px(buffer_map: Mapping, resolution_m: float) -> Dict[str, int]:
+    """Convert per-class buffer distances in metres to integer pixel radii.
+
+    Uses FORCE's truncation formula (same as ``zeit.buffer_mask`` and Level-2 ``buffer_``):
+    ``int(np.float32(dist) / np.float32(resolution_m))``. Only entries with radius > 0 are returned.
+    """
+    if not _is_number(resolution_m) or not np.isfinite(resolution_m) or float(resolution_m) <= 0:
+        raise ValueError(f"resolution_m must be finite and positive, got {resolution_m!r}")
+    res32 = np.float32(resolution_m)
+    out: Dict[str, int] = {}
+    for cls, dist in buffer_map.items():
+        r = int(np.float32(dist) / res32)
+        if r > 0:
+            out[cls] = r
+    return out
+
+
+# Core class bitmasks for dilation (excludes pre-dilated/adjacent bits: Landsat bit 1 and HLS bit 2).
+_LANDSAT_CORE_BITS = dict(cloud=1 << 3, cirrus=1 << 2, shadow=1 << 4, snow=1 << 5, water=1 << 7)
+_HLS_CORE_BITS = dict(cirrus=1, cloud=1 << 1, shadow=1 << 3, snow=1 << 4, water=1 << 5)
+
+
+def class_mask(qa, product: str, cls: str):
+    """Boolean mask of the core pixels of a single QA class, excluding fill pixels.
+
+    For ``landsat_c2``, ``cloud`` uses only bit 3 (not bit 1 dilated, which is already USGS's buffer).
+    For ``hls_fmask``, ``cloud`` uses only bit 1 (not bit 2 adjacent, which stays masked in ``clear()``).
+    """
+    if cls not in MASK_CLASSES:
+        raise ValueError(f"Unknown mask class {cls!r}: use one of {list(MASK_CLASSES)}.")
+    if product == "landsat_c2":
+        return ((qa & 1) == 0) & ((qa & _LANDSAT_CORE_BITS[cls]) != 0)
+    if product == "scl":
+        codes = SCL_CLASSES[cls]
+        out = qa == codes[0]
+        for c in codes[1:]:
+            out = out | (qa == c)
+        return out
+    if product == "hls_fmask":
+        return (qa != 255) & (qa >= 0) & ((qa & _HLS_CORE_BITS[cls]) != 0)
+    if product == "fmask":
+        codes = FMASK_CODES.get(cls, ())
+        if not codes:
+            return np.zeros(np.shape(qa), dtype=bool)
+        out = qa == codes[0]
+        for c in codes[1:]:
+            out = out | (qa == c)
+        return out
+    raise ValueError(f"unknown QA product {product!r}: use one of {', '.join(PRODUCTS)}")
+
+
+def clear_buffered(
+    qa: np.ndarray,
+    product: str,
+    mask: Union[None, str, Sequence[str]] = None,
+    radii: Optional[Mapping] = None,
+    *,
+    n_jobs: int = 1,
+) -> np.ndarray:
+    """Clear-sky boolean mask with optional per-class midpoint-circle buffers (FORCE's ``buffer_``)."""
+    valid = np.array(clear(qa, product, mask), dtype=bool, copy=True)
+    active = {k: int(v) for k, v in (radii or {}).items() if int(v) > 0}
+    if not active:
+        return valid
+    from . import _core
+
+    qa_arr = np.asarray(qa)
+    if qa_arr.ndim not in (2, 3):
+        raise ValueError(f"buffered QA mask needs 2D (y, x) or 3D (time, y, x) array, got {qa_arr.ndim}D")
+    threads = int(n_jobs)
+    for cls, r in active.items():
+        hit = np.asarray(class_mask(qa_arr, product, cls), dtype=bool)
+        if not hit.any():
+            continue
+        if qa_arr.ndim == 2:
+            dilated = _core.parallax.buffer_batch(np.ascontiguousarray(hit), r, False, threads)
+            valid &= ~dilated
+        else:
+            for t in range(qa_arr.shape[0]):
+                if not hit[t].any():
+                    continue
+                dilated = _core.parallax.buffer_batch(np.ascontiguousarray(hit[t]), r, False, threads)
+                valid[t] &= ~dilated
+    return valid

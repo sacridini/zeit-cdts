@@ -15,7 +15,7 @@ zeit.cube.build_time_series(
     apply_cloud_mask=None, resolution=None, epsg=4326,
     validate_items=False, access_token=None, chunksize=2048,
     dtype="float32", platforms=None, slc_off=False, align="native",
-    mask=None, harmonize=None, fit="rma",
+    mask=None, buffer=None, harmonize=None, fit="rma",
 )
 ```
 
@@ -43,6 +43,7 @@ Builds a lazy, Dask-backed `xarray.DataArray` from a STAC catalog. It searches t
 | `platforms` | `list[str]` | `None` | Keep only the items of these platforms, e.g. `["landsat-8", "landsat-9"]` (the items' `platform` property: `landsat-5` to `landsat-9` on Planetary Computer and Earth Search; case and `_` / `-` do not matter). Applied to the items before anything is read. |
 | `slc_off` | `bool` | `False` | Keep the Landsat 7 scenes acquired from 2003-05-31 on, after its scan line corrector failed (stripes of no data in every band). They are dropped by default. |
 | `mask` | `list[str]` | `None` | What the QA band masks: names from `"cloud"`, `"shadow"`, `"cirrus"`, `"snow"`, `"water"` (a single name may be a string). `None` is the default, `("cloud", "shadow", "cirrus", "snow")`: water is not masked. `"none"` (or an empty list) masks only the pixels without data. Add water with `("cloud", "shadow", "cirrus", "snow", "water")`. Pixels without data are always masked. The QA bits of each class are listed below. `attrs["mask"]` lists the classes masked. |
+| `buffer` | `float` or `dict` | `None` | Optional buffer distance in metres around the masked classes: a single non-negative number applied to every class in `mask`, or a dict mapping class names to metres (each buffered class must be in `mask`). Distances convert to integer pixel radii using FORCE's midpoint-circle truncation formula (`int(np.float32(m) / np.float32(res))`), the same as `zeit.buffer_mask`. For Landsat `QA_PIXEL`, `"cloud"` dilates only bit 3 (not bit 1, already USGS's dilated cloud). For HLS `Fmask`, `"cloud"` dilates only bit 1 (bit 2, adjacent to cloud or shadow, stays masked and sums with `buffer=`). `attrs["buffer"]` records the active buffers. |
 | `harmonize` | `str` | `None` | `"oli_to_etm"` takes the Landsat 8 and 9 dates to ETM+'s radiometry, and `"etm_to_oli"` takes the Landsat 4, 5 and 7 dates to OLI's, with the lines of Roy et al. (2016, Table 2). The lines are applied per scene in reflectance, on `blue`, `green`, `red`, `nir08`, `swir16` and `swir22`. Each scene's sensor comes from the `platform` coordinate, else from the scene id. Only for the Landsat Collection 2 and a float `dtype`. `attrs["harmonized"]` says what was done, and `bandpass_adjust` refuses such a cube. |
 | `fit` | `str` | `"rma"` | The fit of the `harmonize` lines: `"rma"` (reduced major axis, as LT-GEE 0.1 used) or `"ols"` (ordinary least squares). |
 | `align` | `str` | `"native"` | `"native"` puts the grid on the pixel edges of the scenes' own grid when they are in the requested `epsg` at the requested `resolution` (Landsat on UTM: edges at 15 mod 30 m, so no pixel is resampled); `"resolution"` snaps the bounds to multiples of `resolution`, as before. Anything else (another CRS or resolution, no `bbox`) uses `"resolution"` too. |
@@ -100,7 +101,7 @@ zeit.cube.build_annual_composites(
     access_token=None, chunksize=2048, target_doy=None,
     doy_sigma=30.0, cloud_distance=(30.0, 1500.0), weights=None,
     bap_info=False, platforms=None, slc_off=None, align="native",
-    clear_count=False, mask=None, harmonize=None, fit="rma",
+    clear_count=False, mask=None, buffer=None, harmonize=None, fit="rma",
 )
 ```
 
@@ -121,6 +122,7 @@ Builds one cloud-masked composite per year from a STAC catalog: the annual stack
 | `method` | `str` | `"median"` | `"median"` (per band), `"medoid"` (the real observation closest to the multi-band median) or `"bap"` (the best available pixel: each pixel's clear observation of the highest score, every band from that date; below). |
 | `apply_cloud_mask` | `bool` | `True` | Mask with the collection's QA band, by what `mask` says. `False` does not load the QA band. `False` together with `mask` is an error. |
 | `mask` | `list[str]` | `None` | What the QA band masks, as in `build_time_series`: by default cloud, shadow, cirrus and snow (`"none"` masks only the pixels without data; `("cloud", "shadow", "snow")` is LT-GEE's default). With `"bap"`, a pixel masked as snow or water is not an observation and does not lower its neighbours' score; the cloud distance comes from the cloud classes in `mask`. Needs a collection with a known QA band. |
+| `buffer` | `float` or `dict` | `None` | Optional buffer distance in metres around masked classes, as in `build_time_series`. Halos are read across chunk boundaries so buffers match regardless of chunking; `n_clear` reflects the buffered mask and `method="bap"` treats buffered sky classes as clouds for `cloud_distance`. `attrs["buffer"]` records the active buffers. |
 | `harmonize`, `fit` | `str` | `None`, `"rma"` | Roy et al. (2016) between Landsat sensors, per scene and before the composite, as in `build_time_series`. |
 | `target_doy` | `float` | `None` | `"bap"`: the day of the year the composite aims at (default: the middle of `season`). |
 | `doy_sigma` | `float` | `30.0` | `"bap"`: days from the target at which the day's score falls to 0.61 (`exp(-0.5 (days / doy_sigma)²)`). |
@@ -183,7 +185,7 @@ zeit.cube.build_spectral_temporal_metrics(
     band_map=None, cloud_cover_max=30, apply_cloud_mask=True,
     resolution=30, epsg=4326, access_token=None, chunksize=1024,
     platforms=None, slc_off=False, align="native", mask=None,
-    harmonize=None, fit="rma",
+    buffer=None, harmonize=None, fit="rma",
 )
 ```
 
@@ -205,6 +207,7 @@ Builds per-year spectral temporal metrics (STMs) from a STAC catalog: the median
 | `cloud_cover_max` | `int` | `30` | Maximum scene cloud cover, in percent. |
 | `apply_cloud_mask` | `bool` | `True` | Mask with the collection's QA band, by what `mask` says. `False` does not load the QA band. `False` together with `mask` is an error. |
 | `mask` | `list[str]` | `None` | What the QA band masks, as in `build_time_series`: cloud, shadow, cirrus and snow by default; `"none"` masks only the pixels without data. |
+| `buffer` | `float` or `dict` | `None` | Optional buffer distance in metres around masked classes, as in `build_time_series`. Halos are read across chunk boundaries so buffers match regardless of chunking. `attrs["buffer"]` records the active buffers. |
 | `harmonize`, `fit` | `str` | `None`, `"rma"` | Roy et al. (2016) between Landsat sensors, per scene and before the indices, as in `build_time_series`. |
 | `resolution` | `float` | `30` | Output pixel size, in units of `epsg`. |
 | `epsg` | `int` | `4326` | Output coordinate reference system. |

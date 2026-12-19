@@ -4109,7 +4109,21 @@ nuvem e da sombra (28c) e o filtro de ruído do FORCE nas séries do STAC (28d).
   entram na receita quando dadas, para não mudar o cache das receitas antigas.
 - Testes: `tests/test_cube_mask_harmonize.py` (24) e `tests/test_gee_harmonization.py`.
 
-**28c, buffer configurável em volta da nuvem e da sombra:**
+**28c, buffer configurável em volta da nuvem e da sombra — Feito:**
+- **Implementado.** `buffer=` (em metros: número único para todas as classes em `mask=` ou dict por
+  classe) em `build_time_series`, `build_annual_composites` (`median`, `medoid`, `bap`) e
+  `build_spectral_temporal_metrics`, e aceito em `stac_tiles`. Usa a fórmula de truncamento e o disco
+  midpoint-circle do FORCE (`zeit._core.parallax.buffer_batch`, igual a `zeit.buffer_mask`).
+  - Helpers em `zeit/_qa.py`: `normalize_buffer`, `buffer_label`, `buffer_radii_px`, `class_mask`,
+    `clear_buffered`.
+  - No Landsat QA_PIXEL, `cloud` dilata apenas o bit 3 (não o bit 1); no HLS Fmask, apenas o bit 1
+    (o bit 2 adjacente continua mascarado e se soma ao `buffer=`).
+  - Margem espacial (`da.overlap.map_overlap`, `boundary=0`) só na banda de QA, então as bordas de
+    bloco batem bit a bit com o cubo inteiro; `n_clear` e `attrs["buffer"]` refletem o buffer e o BAP
+    trata as classes de céu dilatadas como `BAP_CLOUD` para `cloud_distance`.
+  - Testes: `tests/test_cube_buffer.py`.
+
+**28c (especificação original):**
 - **O problema.** Hoje a máscara não tem buffer nenhum.
   - No Landsat isso pesa pouco: o QA_PIXEL já traz a nuvem dilatada do USGS (bit 1).
   - No Sentinel-2, o SCL do Sen2Cor deixa passar bordas de nuvem e névoa. Isso atinge as classes

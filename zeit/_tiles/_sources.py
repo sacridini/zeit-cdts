@@ -26,7 +26,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 KINDS = ("raster", "stac_annual", "gee_annual")
 URL = re.compile(r"^(https?|s3|gs|az|abfs|oss)://", re.I)
 STAC_OPTIONS = {"source", "collection", "start_year", "end_year", "season", "bands", "cloud_cover_max", "method",
-                "apply_cloud_mask", "resolution", "epsg", "chunksize", "mask", "harmonize", "fit"}
+                "apply_cloud_mask", "resolution", "epsg", "chunksize", "mask", "buffer", "harmonize", "fit"}
 DTYPES = ("int16", "int32", "float32")
 
 
@@ -114,7 +114,7 @@ def stac_tiles(tiles, *, index: Optional[str] = None, scale: float = 10000.0, dt
     minimum); ``dtype="float32"`` writes them as they are.
     ``**options``: of ``build_annual_composites``: ``source``, ``collection``,
     ``start_year``, ``end_year``, ``season``, ``bands``, ``cloud_cover_max``, ``method``,
-    ``apply_cloud_mask``, ``resolution``, ``epsg``, ``chunksize``, ``mask``, ``harmonize``, ``fit``. Without ``epsg``, each tile
+    ``apply_cloud_mask``, ``resolution``, ``epsg``, ``chunksize``, ``mask``, ``buffer``, ``harmonize``, ``fit``. Without ``epsg``, each tile
     is built in its own UTM zone (so that ``resolution``, 30 by default, is in metres)."""
     from ..gee.roi import roi_bounds
 
