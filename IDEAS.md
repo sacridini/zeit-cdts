@@ -3450,7 +3450,8 @@ duas coisas, a ordem é corrigir as bandas de 8 m e só depois fusionar.
   de calibração carregado (`.../CBERS-4A/WPM/20191220010000000.cal`: coeficientes de dezembro de 2019, sem
   atualização pelo envelhecimento do sensor, ao que parece). A convenção (L = coef x DN ou L = DN / coef) e a
   unidade não estão no XML: conferir contra Landsat ou Sentinel-2 do mesmo dia antes de usar.
-- Ainda faltam: o leitor do XML, a máscara de nuvem sem SWIR e o AOD externo.
+- Ainda faltam: o leitor do XML, a máscara de nuvem sem SWIR e o AOD externo. O plano está na Fase 32
+  (só se pedida).
 
 ## Fase 24: limites de talhão pelo stochastic watershed (pedido de 2026-11-13)
 
@@ -5230,6 +5231,53 @@ tabela única de classes em `docs/api/data.md` e os tutoriais do STAC e do GEE.
 qualidade mascara observações. As classes são escolhidas no painel Display, no composto do STAC, no
 MCP (`qa_mask`, `composite.mask`) e no CLI (`mask=`). Os scripts do *Copy Python* que mascaram por QA
 pedem `zeit-cdts>=3.13`.
+
+## Fase 32: correção atmosférica do CBERS-4A WPM (proposta de 2026-12-19) — **só se pedida**
+
+**Não começar sem pedido explícito do usuário** (2026-12-19: "registrar, mas não começar com a
+implementação agora"). A regra de seguir sozinho para a próxima fase não vale aqui.
+
+Continuação da seção "CBERS-4A WPM: fusão e correção atmosférica" acima, que traz o que se achou: as
+curvas de resposta espectral públicas do INPE e o `<absoluteCalibrationCoefficient>` no XML de cada banda.
+Objetivo: reflectância de superfície das quatro bandas de 8 m (e da pan) do `CB4A-WPM-L4-DN-1` (o L4, já
+ortorretificado; o L2 só se o L4 faltar), com o motor de transferência radiativa da Fase 23, que não depende
+do sensor. Depois, a fusão com `zeit.pansharpen` sobre as bandas já corrigidas.
+
+**Onde está cada peça:**
+
+| Peça | Situação |
+| --- | --- |
+| DN → radiância → TOA | coeficientes no XML e curvas do INPE; falta o leitor do XML |
+| Transferência radiativa | o motor da 23g; faltam as tabelas do WPM (`tools/gen_radtran_tables.py`) e o WPM em `Mission` |
+| Ozônio, topografia | reaproveitáveis |
+| Vapor d'água | externo, como no Landsat do FORCE; pesa pouco (só o NIR) |
+| Máscara de nuvem | método novo: o Fmask precisa de SWIR e térmico |
+| Aerossol | o ponto crítico: sem SWIR, o DDV do FORCE não se aplica |
+
+**O aerossol.** Três caminhos: (1) AOD externo (CAMS ou MERRA-2), simples e robusto, mas a 0,4°-0,5°, erra
+em queimada e pluma local; (2) referência de superfície de outro sensor: a reflectância de superfície do
+Sentinel-2 ou do HLS em alvos estáveis (vegetação densa, água) numa data próxima, invertendo o AOD que a leva
+ao TOA medido pelo WPM; (3) os dois juntos: o CAMS dá o valor inicial e o tipo de aerossol, a referência
+ajusta a espessura localmente. A escolha é o (3). O (2) também confere a calibração, que é de 2019-12-20 e
+talvez não acompanhe o envelhecimento do sensor.
+
+**Expectativa:** em dia limpo, perto de um Landsat corrigido (0,01 a 0,02 de reflectância no visível);
+com aerossol alto ou heterogêneo, pior, sobretudo no azul; NIR e NDVI saem bem. O efeito de adjacência pesa
+mais a 8 m do que a 30 m: conferir o tratamento do FORCE nessa escala. Validação contra o Sentinel-2 L2A do
+mesmo dia ou de um dia próximo (revisita do WPM: 31 dias; em um ano de cenas sobram coincidências).
+
+**Os passos:**
+
+- **32a: leitor do XML e reflectância TOA.** `absoluteCalibrationCoefficient`, `sunPosition`, horário,
+  `gain`; o ESUN de cada banda integrado das curvas do INPE (as curvas entram no repositório, CC BY 4.0, com
+  a atribuição em `THIRD_PARTY_NOTICES.md`). Conferir contra o TOA do Sentinel-2 ou do Landsat do mesmo dia:
+  isso decide a convenção (L = coef x DN ou L = DN / coef) e a unidade, e mede o viés da calibração.
+  **Se o 32a não fechar, o resto não vale a pena.**
+- **32b: tabelas de transferência radiativa do WPM** a partir das curvas, e o WPM como `Mission`.
+- **32c: correção com o AOD do CAMS** (e o vapor externo); comparação com o Sentinel-2 L2A.
+- **32d: inversão do AOD pela referência do Sentinel-2 ou do HLS** em alvos estáveis; comparação de novo.
+- **32e: máscara de nuvem sem SWIR** (própria, a definir; ver se o INPE tem uma).
+- **32f: fusão** com `zeit.pansharpen` sobre as bandas corrigidas, e a documentação (tutorial e API).
 
 ## Para depois
 
