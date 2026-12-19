@@ -3438,6 +3438,20 @@ duas coisas, a ordem é corrigir as bandas de 8 m e só depois fusionar.
 
 **O que destrava:** as RSR e os coeficientes de calibração do WPM. Sem eles, não vale começar.
 
+**Atualização de 2026-12-19: as duas coisas existem e são públicas.**
+
+- RSR: o INPE publica em https://data.inpe.br/dados/cbers-4a/ (CC BY 4.0) a planilha
+  `CB4A_WPM-Spectral_Response.xlsx` (https://data.inpe.br/dados/wp-content/uploads/sites/8/2025/08/CB4A_WPM-Spectral_Response.xlsx):
+  colunas `Wavelength, PAN, B1, B2, B3, B4`, de 350 a 1000 nm a cada 1 nm, normalizadas a pico 1. Meia altura:
+  PAN 532-901, B1 455-521, B2 520-591, B3 637-695, B4 773-889 nm. Há as do MUX e da WFI (duas câmeras) também.
+- Calibração: cada banda do `CB4A-WPM-L2-DN-1` tem um XML (asset `BANDn_xml` no STAC) com
+  `<absoluteCalibrationCoefficient>` por banda (cena de 2026-12-18: 0,184 / 0,291 / 0,298 / 0,233 / 0,179 para
+  0 a 4), o ganho e os estágios do detector, `sunPosition` (elevação e azimute), o horário e o caminho do arquivo
+  de calibração carregado (`.../CBERS-4A/WPM/20191220010000000.cal`: coeficientes de dezembro de 2019, sem
+  atualização pelo envelhecimento do sensor, ao que parece). A convenção (L = coef x DN ou L = DN / coef) e a
+  unidade não estão no XML: conferir contra Landsat ou Sentinel-2 do mesmo dia antes de usar.
+- Ainda faltam: o leitor do XML, a máscara de nuvem sem SWIR e o AOD externo.
+
 ## Fase 24: limites de talhão pelo stochastic watershed (pedido de 2026-11-13)
 
 O ponto de partida é o notebook `MappingDemo` de um amigo do usuário (Baumann, agosto de 2020;
