@@ -90,3 +90,25 @@ jobs:
           # Um upload interrompido (o limite de tamanho do projeto, uma queda de rede)
           # pode ser refeito: os arquivos que já estão no PyPI são pulados.
           skip-existing: true
+
+  github_release:
+    name: Create GitHub Release
+    needs: [upload_pypi]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; skipping."
+          else
+            gh release create "$TAG" --verify-tag --title "Zeit ${TAG#v}" --generate-release-notes
+          fi
