@@ -296,7 +296,7 @@ zeit.gee.download_gee_timeseries(
     metrics=('median', 'p10', 'p25', 'p75', 'p90', 'std'), bands=None,
     mask=None, harmonize=None, fit="rma", sensor="landsat",
     cloud=None, cs_band="cs_cdf", cs_threshold=0.6, nir=None,
-    scale=None,
+    scale=None, buffer=None, noise=None,
 )
 ```
 
@@ -323,6 +323,8 @@ Builds harmonised Landsat 5/7/8/9, Sentinel-2 L2A (`COPERNICUS/S2_SR_HARMONIZED`
 | `cs_threshold` | `float` | `0.6` | Minimum Cloud Score+ value in `[0.0, 1.0]` kept as clear (Pasquarella et al. 2023). |
 | `nir` | `str` | `None` | Sentinel-2 only: `"B8A"` (default, narrow NIR for FORCE/Crist TC) or `"B8"` (10 m broad NIR). |
 | `scale` | `float` | `None` | Output pixel size in metres (`30` for Landsat and HLS, `10` for Sentinel-2 by default). |
+| `buffer` | `float` or `dict` | `None` | Optional buffer distance in metres around masked classes, applied server-side with `focalMax` (circular pixel kernel). For Landsat `QA_PIXEL`, `"cloud"` dilates only bit 3 (not bit 1); for HLS `Fmask`, `"cloud"` dilates only bit 1 (not bit 2); for Sentinel-2 `cloud="cs_plus"`, the max sky buffer (`cloud`/`shadow`/`cirrus`) dilates non-clear pixels, and a dict containing `"snow"` or `"water"` upgrades `"cs_plus"` to `"both"` with a warning. `None` and `0` emit no `focalMax`. |
+| `noise` | `tuple[float, float]` | `None` | Optional `(above, below)` thresholds for FORCE's noise filter (`zeit.screen_noise`), e.g. `(3, 1)`. Supported with `composite_type="dense"`: downloads unmasked bands with `"_zeit_clear"` (and blue if not requested), runs the iterative filter locally on blue reflectance × 10000 (`arithmetic="force"`), drops rejected observations, restores coherent masked observations (never nodata), and removes temporary bands. Rejected with a `ValueError` for `"annual"` and `"stm"`. |
 
 </div>
 

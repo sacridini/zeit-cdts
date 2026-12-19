@@ -4959,7 +4959,7 @@ FORCE marca, e na granule sintética da 29h foram 5,98 milhões de pixels.
   produtos antigos, primeiro descobrir a versão usada e o que mudou desde então na RBF, no filtro
   de ruído e no POL.
 
-## Fase 30: Sentinel-2 e HLS no download do GEE, com o Cloud Score+ e a máscara alinhada (pedido de 2026-12-17)
+## Fase 30: Sentinel-2 e HLS no download do GEE, com o Cloud Score+ e a máscara alinhada (pedido de 2026-12-17) — **Feito**
 
 O `zeit.gee` baixa compostos anuais (medoide), a série densa (para o CCDC) e as STM calculadas
 no servidor, mas **só do Landsat**. A pergunta foi se dá para ter o mesmo com o Sentinel-2.
@@ -5095,9 +5095,10 @@ Implementado em `zeit.gee.harmonization`: `apply_sentinel2_cs_plus_mask`, `apply
 1. 30a, pequena, é uma correção. Pode ir junto com a 28a.
 2. 30b e 30c, juntas: o Sentinel-2 sem uma máscara boa não serve.
 3. 30d, que reusa o mapa de bandas por sensor da 30b.
-4. A 28c (buffer) e a 28d (filtro de ruído) entram no GEE quando forem feitas no STAC. O filtro de
-   ruído no servidor é outra conversa: ele é iterativo por pixel, o que no GEE é caro. Se for
-   preciso, o caminho é baixar a série densa e filtrar localmente.
+4. **28c (buffer) e 28d (filtro de ruído) no GEE — Feito.**
+   - **28c (`buffer=` no servidor):** `focalMax(radius=r, kernelType="circle", units="pixels")` em `zeit/gee/harmonization.py` para Landsat (`QA_PIXEL` bit 3, não bit 1), Sentinel-2 (`SCL` por classe, `cs_plus` no `cs_clear.Not()`, `both`, upgrade automático com `UserWarning` para dict contendo `snow`/`water`) e HLS (`Fmask` bit 1, não bit 2); exposto em `download_gee_timeseries`, `download_gee_timeseries_drive` e `gee_tiles` (omitido da receita quando `None`/`0`). `buffer=None`/`0` não emite `focalMax`.
+   - **28d (`noise=(above, below)` local no `dense`):** `keep_clear_band=True` baixa as bandas sem máscara + `_zeit_clear` (e a banda azul se não pedida) para um `.unfiltered.tif` temporário, roda `zeit._tsa._noise_block_counts` localmente na refletância azul × 10000 (`arithmetic="force"`), grava o GeoTIFF final só com as bandas pedidas e tags `ZEIT_NOISE`, `ZEIT_NOISE_REMOVED`, `ZEIT_NOISE_RESTORED`, e remove o temporário no `finally`. Recusado com `ValueError` em `annual` e `stm`.
+   - Testes offline e em GeoTIFF sintético em `tests/test_gee_buffer_noise.py`.
 
 ### Documentação
 

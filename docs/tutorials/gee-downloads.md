@@ -174,6 +174,17 @@ download_gee_timeseries(
 - **Per-observation sensor tag & outputs.** Each image carries the `'hls_sensor'` property (`"L30"` or `"S30"`). Dense downloads write `hls_dense_stack.tif` and `hls_dates.csv` with columns `Date,Ordinal_Day,Sensor`. Annual and STM outputs are named `hls_medoid_<year>.tif` and `hls_stm_<year>.tif`.
 - **Unsupported options.** `harmonize`, `cloud`, and `nir` are rejected before contacting Earth Engine.
 
+## Buffers (`buffer=`) and FORCE noise screening (`noise=`)
+
+Both options match the STAC builders (`zeit.build_time_series`, `zeit.build_annual_composites`, `zeit.build_spectral_temporal_metrics`):
+
+- **`buffer=` (server-side, all sensors and composite types).** Pass a non-negative distance in metres (e.g. `buffer=90`) to dilate every masked class, or a dict per class (e.g. `buffer={"cloud": 90, "shadow": 60}`). Earth Engine dilates binary masks server-side using `focalMax(radius=..., kernelType="circle", units="pixels")`, with pixel radii computed from `scale` using FORCE's truncation formula (`int(np.float32(m) / np.float32(scale))`).
+  - Landsat `QA_PIXEL`: `"cloud"` dilates only bit 3 (not bit 1, already USGS's dilated cloud).
+  - HLS `Fmask`: `"cloud"` dilates only bit 1 (bit 2, adjacent, stays masked and sums with `buffer=`).
+  - Sentinel-2: `"scl"` dilates each class individually; `"cs_plus"` dilates the non-clear Cloud Score+ mask by the largest sky radius (`cloud`/`shadow`/`cirrus`); `"both"` applies both. Passing a dict with `"snow"` or `"water"` on `cloud="cs_plus"` upgrades to `"both"` with a `UserWarning`.
+  - When `buffer=None` (default) or `0`, no `focalMax` operations are emitted. `download_gee_timeseries_drive` and `zeit.gee_tiles` accept `buffer=` as well.
+- **`noise=(above, below)` (local, `composite_type="dense"` only).** FORCE's iterative per-pixel noise filter (`zeit.screen_noise`) is not run on Earth Engine's server, so passing `noise=` to `composite_type="annual"` or `"stm"` raises a `ValueError`. On `composite_type="dense"`, `zeit` downloads unmasked spectral/index bands alongside a temporary `"_zeit_clear"` band (plus the sensor's blue band if not already requested), runs `zeit.screen_noise` locally on blue reflectance × 10000 (`arithmetic="force"`), drops outliers while restoring coherent QA-masked observations (never nodata), removes the temporary file and bands, and writes the tags `ZEIT_NOISE`, `ZEIT_NOISE_REMOVED`, and `ZEIT_NOISE_RESTORED` to the output GeoTIFF.
+
 ## Large areas: export to Google Drive
 
 For state-level or national-scale analyses, downloading data directly over the internet in real-time might fail due to API payload limits or simply take too long.

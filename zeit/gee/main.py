@@ -3,10 +3,11 @@ import math
 import os
 import warnings
 import concurrent.futures
-from typing import Optional, Sequence, Tuple, Union
+from typing import Mapping, Optional, Sequence, Tuple, Union
 from ..indices import DEFAULT_METRICS, INDICES, NORMALIZED_DIFFERENCES, canonical_index, parse_metrics
 from .auth import initialize_gee
 from .harmonization import (
+    _CLEAR_BAND,
     check_mask_harmonize,
     check_sensor_options,
     deduplicate_by_date_orbit,
@@ -190,6 +191,96 @@ def compute_stm(col: "ee.ImageCollection", indices: Optional[list] = None,
     return ee.Image.cat(out)
 
 
+def _filter_dense_stack_noise(
+    raw_path: str,
+    out_path: str,
+    dates: Sequence[str],
+    per_date_bands: Sequence[str],
+    blue_band: str,
+    keep_bands: Sequence[str],
+    scale_offset: Tuple[float, float],
+    noise_pair: Tuple[float, float],
+) -> Tuple[int, int]:
+    """Run FORCE's iterative noise filter locally on an unmasked dense GEE stack GeoTIFF.
+
+    Expects ``raw_path`` to hold ``len(dates) * len(per_date_bands)`` bands ordered by date
+    then band (the layout of ``ee.ImageCollection.toBands()``), including ``blue_band`` and
+    ``"_zeit_clear"``. Writes ``out_path`` containing only ``keep_bands`` per date, with
+    rejected observations set to nodata and coherent masked observations restored.
+    """
+    import numpy as np
+    import pandas as pd
+    import rasterio
+
+    from .._threads import resolve
+    from .._tsa import _force_calendar, _noise_block_counts
+
+    above, below = float(noise_pair[0]), float(noise_pair[1])
+    n_dates = len(dates)
+    n_per_date = len(per_date_bands)
+    blue_idx = list(per_date_bands).index(blue_band)
+    clear_idx = list(per_date_bands).index(_CLEAR_BAND)
+    keep_indices = [list(per_date_bands).index(b) for b in keep_bands]
+    n_keep = len(keep_bands)
+
+    with rasterio.open(raw_path) as src:
+        expected = n_dates * n_per_date
+        if src.count != expected:
+            raise ValueError(
+                f"Expected {expected} bands ({n_dates} dates x {n_per_date} bands) in {raw_path}, "
+                f"got {src.count}."
+            )
+        blue_raw = np.stack([src.read(t * n_per_date + blue_idx + 1) for t in range(n_dates)], axis=0)
+        clear_raw = np.stack([src.read(t * n_per_date + clear_idx + 1) for t in range(n_dates)], axis=0)
+
+        src_nodata = src.nodata
+        if src_nodata is not None and np.isfinite(src_nodata):
+            is_nodata = (~np.isfinite(blue_raw)) | (blue_raw == src_nodata)
+        else:
+            is_nodata = ~np.isfinite(blue_raw)
+
+        valid = (clear_raw > 0.5) & (~is_nodata)
+        scale, offset = scale_offset
+        refl_blue = np.where(is_nodata, np.nan, blue_raw.astype(np.float64) * scale + offset)
+
+        ce = _force_calendar(pd.DatetimeIndex(dates))
+        threads = resolve(-1)
+        keep, n_removed, n_restored = _noise_block_counts(
+            refl_blue, valid, ce, 10000.0, above, below, "force", threads
+        )
+
+        dtype = np.dtype(src.dtypes[0])
+        if np.issubdtype(dtype, np.floating):
+            out_nodata = float("nan")
+        else:
+            out_nodata = src_nodata if src_nodata is not None else 0
+
+        profile = src.profile.copy()
+        profile.update(count=n_dates * n_keep, nodata=out_nodata)
+        descriptions = src.descriptions or (None,) * src.count
+
+        with rasterio.open(out_path, "w", **profile) as dst:
+            for t in range(n_dates):
+                drop = ~keep[t]
+                for k, b_idx in enumerate(keep_indices):
+                    src_band_idx = t * n_per_date + b_idx + 1
+                    dst_band_idx = t * n_keep + k + 1
+                    arr = src.read(src_band_idx)
+                    if drop.any():
+                        arr = arr.copy()
+                        arr[drop] = out_nodata
+                    dst.write(arr, dst_band_idx)
+                    desc = descriptions[src_band_idx - 1]
+                    dst.set_band_description(dst_band_idx, desc or f"{dates[t]}_{keep_bands[k]}")
+            dst.update_tags(
+                ZEIT_NOISE=f"above={above:g},below={below:g}",
+                ZEIT_NOISE_REMOVED=str(int(n_removed)),
+                ZEIT_NOISE_RESTORED=str(int(n_restored)),
+            )
+
+    return int(n_removed), int(n_restored)
+
+
 def download_gee_timeseries_drive(
     roi: Union[str, tuple, list, "ee.Geometry"],
     start_date: str,
@@ -212,6 +303,7 @@ def download_gee_timeseries_drive(
     cs_threshold: float = 0.60,
     nir: Optional[str] = None,
     scale: Optional[float] = None,
+    buffer: Optional[Union[float, Mapping[str, float]]] = None,
 ) -> list:
     """
     Downloads an annual-medoid time series via GEE batch Export.image.toDrive
@@ -252,6 +344,8 @@ def download_gee_timeseries_drive(
             Landsat 5/7 to OLI. None (default) leaves the sensors as they come, as
             LT-GEE 0.2.0 does on Collection 2.
         fit (str): "rma" (default) or "ols", the regression of Roy et al.'s lines.
+        buffer (float or Mapping, optional): Buffer distance in metres around masked classes,
+            applied server-side with ``focalMax``.
 
     Returns:
         list[str]: Local file paths successfully downloaded.
@@ -268,6 +362,7 @@ def download_gee_timeseries_drive(
         nir=nir,
         indices=indices,
         scale=scale,
+        buffer=buffer,
     )
     check_roi_for_sensor(roi, cfg["sensor"])
     sensor_name = cfg["sensor"]
@@ -281,13 +376,19 @@ def download_gee_timeseries_drive(
     # all SR bands); indices are derived only from the single per-year composite
     # pixel that selection picks.
     if sensor_name == "landsat":
-        col = get_harmonized_collection(geom, start_date, end_date, mask=cfg["mask"], harmonize=cfg["harmonize"], fit=cfg["fit"])
+        ls_kw = dict(mask=cfg["mask"], harmonize=cfg["harmonize"], fit=cfg["fit"])
+        if buffer is not None:
+            ls_kw.update(buffer=buffer, scale=cfg["scale"])
+        col = get_harmonized_collection(geom, start_date, end_date, **ls_kw)
     else:
-        col = get_sensor_collection(
-            geom, start_date, end_date, sensor=sensor_name, mask=mask,
+        s_kw = dict(
+            sensor=sensor_name, mask=mask,
             harmonize=harmonize, fit=fit, cloud=cloud,
             cs_band=cfg["cs_band"], cs_threshold=cfg["cs_threshold"], nir=cfg["nir"],
         )
+        if buffer is not None:
+            s_kw.update(buffer=buffer, scale=cfg["scale"])
+        col = get_sensor_collection(geom, start_date, end_date, **s_kw)
 
     start_year = int(start_date.split('-')[0])
     end_year = int(end_date.split('-')[0])
@@ -344,6 +445,8 @@ def download_gee_timeseries(
     cs_threshold: float = 0.60,
     nir: Optional[str] = None,
     scale: Optional[float] = None,
+    buffer: Optional[Union[float, Mapping[str, float]]] = None,
+    noise: Optional[Tuple[float, float]] = None,
 ) -> None:
     """
     Downloads time series data from Google Earth Engine.
@@ -381,6 +484,12 @@ def download_gee_timeseries(
             Landsat 5/7 to OLI. None (default) leaves the sensors as they come, as
             LT-GEE 0.2.0 does on Collection 2.
         fit (str): "rma" (default) or "ols", the regression of Roy et al.'s lines.
+        buffer (float or Mapping, optional): Buffer distance in metres around masked classes,
+            applied server-side with ``focalMax``.
+        noise (tuple[float, float], optional): ``(above, below)`` thresholds for FORCE's noise
+            filter (``zeit.screen_noise``). Supported for ``composite_type="dense"``: downloads
+            unmasked bands with ``"_zeit_clear"``, filters locally on blue reflectance x 10000,
+            and drops temporary bands. Rejected for ``"annual"`` and ``"stm"``.
     """
     if composite_type not in ('annual', 'dense', 'stm'):
         raise NotImplementedError(f"Composite type '{composite_type}' is not currently supported.")
@@ -396,9 +505,19 @@ def download_gee_timeseries(
         nir=nir,
         indices=indices,
         scale=scale,
+        buffer=buffer,
+        noise=noise,
     )
+    if cfg["noise"] is not None and composite_type != 'dense':
+        raise ValueError(
+            f"noise={noise!r} is only supported for composite_type='dense', not {composite_type!r}: "
+            "FORCE's iterative per-pixel noise filter does not run on Earth Engine's server. "
+            "Use composite_type='dense' with noise=(above, below) to filter locally, or call "
+            "zeit.screen_noise on a downloaded dense stack."
+        )
     check_roi_for_sensor(roi, cfg["sensor"])
     sensor_name = cfg["sensor"]
+    use_noise = cfg["noise"] is not None
     if composite_type == 'stm':
         metrics = parse_metrics(metrics, extended=False)
     n_bands = len(_band_names(indices, sensor=sensor_name)) * (len(metrics) if composite_type == 'stm' else 1)
@@ -411,13 +530,23 @@ def download_gee_timeseries(
 
     print(f"Preparing {sensor_name} collection...")
     if sensor_name == "landsat":
-        col = get_harmonized_collection(geom, start_date, end_date, mask=cfg["mask"], harmonize=cfg["harmonize"], fit=cfg["fit"])
+        ls_kw = dict(mask=cfg["mask"], harmonize=cfg["harmonize"], fit=cfg["fit"])
+        if buffer is not None:
+            ls_kw.update(buffer=buffer, scale=cfg["scale"])
+        if use_noise:
+            ls_kw["keep_clear_band"] = True
+        col = get_harmonized_collection(geom, start_date, end_date, **ls_kw)
     else:
-        col = get_sensor_collection(
-            geom, start_date, end_date, sensor=sensor_name, mask=mask,
+        s_kw = dict(
+            sensor=sensor_name, mask=mask,
             harmonize=harmonize, fit=fit, cloud=cloud,
             cs_band=cfg["cs_band"], cs_threshold=cfg["cs_threshold"], nir=cfg["nir"],
         )
+        if buffer is not None:
+            s_kw.update(buffer=buffer, scale=cfg["scale"])
+        if use_noise:
+            s_kw["keep_clear_band"] = True
+        col = get_sensor_collection(geom, start_date, end_date, **s_kw)
 
     start_year = int(start_date.split('-')[0])
     end_year = int(end_date.split('-')[0])
@@ -440,9 +569,20 @@ def download_gee_timeseries(
         # so each overpass produces one observation in the dense stack and dates CSV.
         if sensor_name == "sentinel2":
             col = deduplicate_by_date_orbit(col)
-        # Dense per-observation stack, not a medoid composite -- indices are
-        # computed per image before flattening, same as any other band.
-        if indices:
+        keep_bands = _band_names(indices, sensor=sensor_name)
+        blue_band = _GEE_BANDS[sensor_name]["blue"]
+        if use_noise:
+            compute_list = list(keep_bands) + ([blue_band] if blue_band not in keep_bands else [])
+            per_date_bands = list(compute_list) + [_CLEAR_BAND]
+            if indices:
+                col = col.map(
+                    lambda img: _compute_indices(img, compute_list, sensor=sensor_name).addBands(
+                        img.select([_CLEAR_BAND]), overwrite=True
+                    )
+                )
+        elif indices:
+            # Dense per-observation stack, not a medoid composite -- indices are
+            # computed per image before flattening, same as any other band.
             col = col.map(lambda img: _compute_indices(img, indices, sensor=sensor_name))
         print("Extracting dense time series dates...")
 
@@ -482,7 +622,30 @@ def download_gee_timeseries(
         dense_image = col.toBands()
 
         filename = os.path.join(out_dir, f"{file_prefix}_dense_stack.tif")
-        download_gee_image(dense_image, geom, filename, method=method, scale=cfg["scale"])
+        if use_noise:
+            raw_filename = filename + ".unfiltered.tif"
+            try:
+                download_gee_image(dense_image, geom, raw_filename, method=method, scale=cfg["scale"])
+                if os.path.exists(raw_filename):
+                    n_removed, n_restored = _filter_dense_stack_noise(
+                        raw_filename,
+                        filename,
+                        dates_list,
+                        per_date_bands,
+                        blue_band,
+                        keep_bands,
+                        _GEE_SCALE[sensor_name],
+                        cfg["noise"],
+                    )
+                    print(
+                        f"Applied FORCE noise filter (above={cfg['noise'][0]:g}, below={cfg['noise'][1]:g}): "
+                        f"removed {n_removed}, restored {n_restored}."
+                    )
+            finally:
+                if os.path.exists(raw_filename):
+                    os.remove(raw_filename)
+        else:
+            download_gee_image(dense_image, geom, filename, method=method, scale=cfg["scale"])
     else:
         # Spectral temporal metrics: indices on every observation, then statistics
         # over the year, reduced server-side so only the metrics are downloaded.
