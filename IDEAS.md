@@ -5007,6 +5007,35 @@ contra o L2 do USGS como referência independente, como na 23g.
   testes de fmask/level2 do pytest, 145 no total.
 - Próximo: a parte 3, a montagem do `level2` do Landsat.
 
+**29j parte 3: o plano (2026-12-19, pausada a pedido do usuário antes de começar o código).** O
+core já tem o Landsat na correção atmosférica: o `Mission::Landsat` no `sunview.rs` (sol por
+célula, `viewgeo`, `view_angle`), as RSR do LND04-09 no `radtran_tables.rs` e o vapor d'água pela
+LUT no `l2.rs`. A entrada da cena é que só aceita o Sentinel-2:
+`l2scene::level2_scene` recebe o `L1c` do `s2l1c` (13 bandas, `Mission::Sentinel2` fixo, os
+`bounds_level1`/`convert_level1` do S2), e o `zeit.level2` lê o `.SAFE`. Três tarefas, nesta ordem:
+
+- **3a (core):** um `landsat_l1.rs`, no molde do `s2l1c.rs`, com o ramo Landsat do FORCE:
+  - o `MTL.txt` no `Meta`/`Cal` (`meta-ll.c`, a partir da linha 267; a detecção de missão e
+    resolução por volta da linha 1459; saturação 255/65535 pelo `dtype`, linhas 316-326);
+  - o `bounds_level1`;
+  - o `convert_level1` (`read-ll.c`), com a TOA e a BT. Conferir no C qual zênite solar ele usa,
+    o da célula ou o da cena;
+  - o `impulse_noise_level1` (`read-ll.c`, linha 245; só `dtype` 8, gated por `IMPULSE_NOISE`);
+  - aceite contra o `force-l2ps` numa cena Landsat sintética (MTL e GeoTIFFs com os nomes do
+    USGS, uma OLI e uma TM/ETM+). Com `DO_ATMO = FALSE` o FORCE gera a TOA, sem download nenhum.
+    Comparar TOA, BT e os bits de sem-dado e saturação.
+- **3b:** um `level2_scene` genérico pelo sensor (missão, número de bandas, os domínios das
+  bandas no `brdf_fn`), com o S2 bit a bit igual, mais o binding.
+- **3c:** o `zeit.level2` com uma pasta Landsat:
+  - lê com o `read_landsat_l1`;
+  - roda o Fmask com `sensor=` e `bt=`, a 30 m, com cirrus só no OLI;
+  - pula o `_toa_merge`/`_toa_coregister` e os ângulos do `MTD_TL.xml`;
+  - usa as bandas BOA do Landsat (conferir no `table-ll.c`) e os nomes de sensor `LND0x`;
+  - passa o `DIR_WVPLUT` (o padrão do FORCE com `NULL` no Landsat ainda não foi conferido,
+    `atmo-ll.c` por volta das linhas 2059-2062).
+- Depois a parte 4, o aceite em cena real contra o `force-l2ps`, que precisa das credenciais da
+  AWS do usuário.
+
 **29k, a detecção de cirrus do FORCE no `level2`** (pedida pelo usuário em 2026-12-19 para
 registro; ainda não começada). Hoje o Fmask do Zeit nunca marca cirrus (estado 3 do QAI). O
 FORCE marca, e na granule sintética da 29h foram 5,98 milhões de pixels.
