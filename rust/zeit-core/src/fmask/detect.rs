@@ -7,9 +7,12 @@
 //! `problBrightness.m` and `problSpectralVaribility.m`; one function for each, taking and giving what the .m does,
 //! so that each is compared alone with the original (`benchmarks/vs_originals/fmask4.py`).
 //!
-//! Only the Sentinel-2 route is ported: where the .m branches by sensor or by the presence of the brightness
-//! temperature (`data_toabt.BandBT`, Landsat only) the S2 branch is the one here (no BT, `NormalizeBT`,
-//! `probwTemperature`, `problTemperature`, the cold cloud test), and the Landsat ones are not ported.
+//! Both routes are ported. The Sentinel-2 one is the default (no BT: [`detect_snow`], [`detect_potential_pixels`],
+//! [`detect_potential_cloud`]); the Landsat one (TM, ETM+, OLI/TIRS: `FmaskParameters::for_sensor`) takes the
+//! brightness temperature (`data_toabt.BandBT`, degrees Celsius times 100, single) in [`detect_snow_bt`] (`bt < 1000`),
+//! [`detect_potential_pixels_bt`] (`bt < 2700`, and no cirrus test when `BandCirrus` is empty, Landsat 4-7) and
+//! [`detect_potential_cloud_bt`] (`probwTemperature`, `NormalizeBT` and `problTemperature` of [`super::thermal`], the
+//! cold cloud test); the S2 functions call them without a BT, so their results do not change.
 //!
 //! The input is the TOA reflectance at 20 m, `f32` times 10000, -9999 where there is no data (`mask` is
 //! `band > -9999`), row-major slices (the MATLAB column order shows only in [`super::mlab`]). The numeric classes of
@@ -31,7 +34,61 @@ pub(super) fn pmap<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> V
 // FmaskParameters.m
 // ---------------------------------------------------------------------------------------------------------------
 
-/// `FmaskParameters.m`: the parameters, here the Sentinel-2 ones (`'S_MSI'`); the Landsat sets are not ported.
+/// The sensors of `FmaskParameters.m` (`LoadSensorType.m` gives the names): Sentinel-2 MSI and the three Landsat ones,
+/// TM (Landsat 4 and 5), ETM+ (7) and OLI/TIRS (8 and 9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sensor {
+    /// `'S_MSI'`.
+    SMsi,
+    /// `'L_TM'` (no cirrus band; thermal band 6).
+    LTm,
+    /// `'L_ETM_PLUS'` (no cirrus band; thermal band 6, the first of the two).
+    LEtmPlus,
+    /// `'L_OLI_TIRS'` (band 9 is the cirrus band; thermal band 10).
+    LOliTirs,
+}
+
+impl Sensor {
+    /// The name the .m uses.
+    pub fn name(self) -> &'static str {
+        match self {
+            Sensor::SMsi => "S_MSI",
+            Sensor::LTm => "L_TM",
+            Sensor::LEtmPlus => "L_ETM_PLUS",
+            Sensor::LOliTirs => "L_OLI_TIRS",
+        }
+    }
+    /// The sensor of a name of the .m (`S_MSI`, `L_TM`, `L_ETM_PLUS`, `L_OLI_TIRS`).
+    pub fn from_name(s: &str) -> Option<Sensor> {
+        Some(match s {
+            "S_MSI" => Sensor::SMsi,
+            "L_TM" => Sensor::LTm,
+            "L_ETM_PLUS" => Sensor::LEtmPlus,
+            "L_OLI_TIRS" => Sensor::LOliTirs,
+            _ => return None,
+        })
+    }
+    /// The sensor of a Landsat mission (4 to 9).
+    pub fn from_landsat(mission: u32) -> Option<Sensor> {
+        match mission {
+            4 | 5 => Some(Sensor::LTm),
+            7 => Some(Sensor::LEtmPlus),
+            8 | 9 => Some(Sensor::LOliTirs),
+            _ => None,
+        }
+    }
+    /// A Landsat sensor (it has a brightness temperature and the view geometry of the track).
+    pub fn is_landsat(self) -> bool {
+        self != Sensor::SMsi
+    }
+    /// The sensor has a cirrus band (Sentinel-2 band 10, Landsat 8 and 9 band 9).
+    pub fn has_cirrus(self) -> bool {
+        matches!(self, Sensor::SMsi | Sensor::LOliTirs)
+    }
+}
+
+/// `FmaskParameters.m`: the parameters of a sensor (`FmaskParameters(sensor)`); [`Default`] is the Sentinel-2 set
+/// (`'S_MSI'`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FmaskParameters {
     /// Pixels.
@@ -52,20 +109,48 @@ pub struct FmaskParameters {
     pub shadow_water: f64,
 }
 
-impl Default for FmaskParameters {
-    fn default() -> Self {
-        FmaskParameters {
+impl FmaskParameters {
+    /// `FmaskParameters(sensor)`: the public constants (buffers of 3 pixels, no snow buffer, no extension of the false
+    /// positive layer, no shadow over water) and the ones of the sensor.
+    pub fn for_sensor(sensor: Sensor) -> Self {
+        let mut p = FmaskParameters {
             cloud_buffer: 3.0,
             cloud_shadow_buffer: 3.0,
             snow_buffer: 0.0,
             pfpc_layer_extension_radius: 0.0,
             shadow_water: 0.0,
-            // case 'S_MSI'
-            thin_weight: 0.5,
-            cloud_probability_threshold: 20.00,
-            output_resolution: 20.0,
-            pfpc_erosion_radius: 90.0, // mirrored from Landsat 8 (the .m)
+            thin_weight: 0.0,
+            cloud_probability_threshold: 0.0,
+            output_resolution: 0.0,
+            pfpc_erosion_radius: 0.0,
+        };
+        match sensor {
+            Sensor::SMsi => {
+                p.thin_weight = 0.5;
+                p.cloud_probability_threshold = 20.00;
+                p.output_resolution = 20.0;
+                p.pfpc_erosion_radius = 90.0; // mirrored from Landsat 8 (the .m)
+            }
+            Sensor::LOliTirs => {
+                p.thin_weight = 0.3;
+                p.cloud_probability_threshold = 17.50;
+                p.output_resolution = 30.0;
+                p.pfpc_erosion_radius = 90.0;
+            }
+            Sensor::LTm | Sensor::LEtmPlus => {
+                p.thin_weight = 0.0;
+                p.cloud_probability_threshold = 10.00;
+                p.output_resolution = 30.0;
+                p.pfpc_erosion_radius = 150.0;
+            }
         }
+        p
+    }
+}
+
+impl Default for FmaskParameters {
+    fn default() -> Self {
+        FmaskParameters::for_sensor(Sensor::SMsi)
     }
 }
 
@@ -111,10 +196,18 @@ pub fn saturate(blue: &[u8], green: &[u8], red: &[u8]) -> Vec<u8> {
 // DetectSnow.m
 // ---------------------------------------------------------------------------------------------------------------
 
-/// `DetectSnow.m`: `ndsi > 0.15 & nir > 1100 & green > 1000` (the BT test, `band_bt < 1000`, is Landsat's and not
-/// ported).
+/// `DetectSnow.m` without a BT band (Sentinel-2): `ndsi > 0.15 & nir > 1100 & green > 1000`.
 pub fn detect_snow(green: &[f32], nir: &[f32], ndsi: &[f32]) -> Vec<u8> {
-    pmap(green.len(), |i| (ndsi[i] > 0.15f32 && nir[i] > 1100.0 && green[i] > 1000.0) as u8)
+    detect_snow_bt(green, nir, None, ndsi)
+}
+
+/// `DetectSnow.m`: `ndsi > 0.15 & nir > 1100 & green > 1000` and, with a BT band (Landsat), `band_bt < 1000` (below 10
+/// degrees Celsius; NaN is not).
+pub fn detect_snow_bt(green: &[f32], nir: &[f32], bt: Option<&[f32]>, ndsi: &[f32]) -> Vec<u8> {
+    pmap(green.len(), |i| {
+        let s = ndsi[i] > 0.15f32 && nir[i] > 1100.0 && green[i] > 1000.0;
+        (s && bt.map_or(true, |b| b[i] < 1000.0)) as u8
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -262,13 +355,23 @@ pub struct PotentialPixels {
 
 /// `DetectPotentialPixels.m`: the basic test (`ndsi < 0.8 & ndvi < 0.8 & swir2 > 300`), the whiteness test (`< 0.7`,
 /// 0 where a visible band is saturated), the haze test (`HOT > 0` or saturated), the ratio test (`nir / swir1 >
-/// 0.75`) and, with the cirrus band (always, for S2), the cirrus test (normalized cirrus `> 100`). The BT test
-/// (Landsat) is not ported.
+/// 0.75`) and, with the cirrus band (always, for S2), the cirrus test (normalized cirrus `> 100`). Without a BT band
+/// (Sentinel-2); see [`detect_potential_pixels_bt`] for Landsat.
 pub fn detect_potential_pixels(mask: &[u8], toa: &Toa20, dem: Option<&[f32]>, ndvi: &[f32], ndsi: &[f32], satu_bv: &[u8]) -> PotentialPixels {
+    detect_potential_pixels_bt(mask, toa, None, dem, ndvi, ndsi, satu_bv)
+}
+
+/// [`detect_potential_pixels`] with the BT band of Landsat: the basic test also needs `bt < 2700` (27 degrees Celsius; NaN
+/// fails it). An empty `toa.cirrus` is the empty `BandCirrus` of Landsat 4-7 (`~isempty(data_toabt.BandCirrus)` is
+/// false): there is no cirrus test and `cirrus_normal` is empty (`[]`).
+pub fn detect_potential_pixels_bt(mask: &[u8], toa: &Toa20, bt: Option<&[f32]>, dem: Option<&[f32]>, ndvi: &[f32], ndsi: &[f32], satu_bv: &[u8]) -> PotentialPixels {
     let n = mask.len();
     let v: Vec<(bool, f32, f32)> = pmap(n, |i| {
         let (b, g, r) = (toa.blue[i], toa.green[i], toa.red[i]);
         let mut p = ndsi[i] < 0.8f32 && ndvi[i] < 0.8f32 && toa.swir2[i] > 300.0;
+        if let Some(bt) = bt {
+            p = p && bt[i] < 2700.0;
+        }
         let visimean = (b + g + r) / 3.0f32;
         let mut whiteness = ((b - visimean).abs() + (g - visimean).abs() + (r - visimean).abs()) / visimean;
         if satu_bv[i] == 1 {
@@ -285,9 +388,12 @@ pub fn detect_potential_pixels(mask: &[u8], toa: &Toa20, dem: Option<&[f32]>, nd
     let whiteness = v.iter().map(|t| t.1).collect();
     let hot = v.iter().map(|t| t.2).collect();
     drop(v);
-    let cirrus_normal = normaliza_cirrus_dem(mask, &idplcd, toa.cirrus, dem);
-    for i in 0..n {
-        idplcd[i] = (idplcd[i] != 0 || cirrus_normal[i] > 100.0) as u8;
+    let mut cirrus_normal = Vec::new();
+    if !toa.cirrus.is_empty() {
+        cirrus_normal = normaliza_cirrus_dem(mask, &idplcd, toa.cirrus, dem);
+        for i in 0..n {
+            idplcd[i] = (idplcd[i] != 0 || cirrus_normal[i] > 100.0) as u8;
+        }
     }
     PotentialPixels { idplcd, cirrus_normal, whiteness, hot }
 }
@@ -437,7 +543,8 @@ pub struct PotentialCloud {
     /// `idused` (the clear land pixels, or all clear ones when under 0.1 % of the observed): `None` (`[]`) when
     /// `sum_clr <= 40000`.
     pub idused: Option<Vec<u8>>,
-    /// Low and high temperature levels: 0, they are set only with a BT band (Landsat, not ported).
+    /// Low and high temperature levels (the 17.5th and 82.5th percentiles of the clear BT, hundredths of a degree): 0
+    /// where the .m leaves them so (no BT band, or `sum_clr <= 40000`).
     pub t_templ: f64,
     pub t_temph: f64,
 }
@@ -494,6 +601,47 @@ pub fn detect_potential_cloud_probs(
     wpt: f64,
     cldprob: f64,
 ) -> (PotentialCloud, Option<CloudProbs>) {
+    detect_potential_cloud_bt(mask, water, swir1, cirrus, satu_green, satu_red, ndvi, ndsi, ndbi, idplcd, whiteness, hot, wpt, cldprob, None)
+}
+
+/// The brightness temperature side of `DetectPotentialCloud.m` (Landsat): the BT band of `data_toabt` (single, hundredths
+/// of a degree), the DEM that `NormalizeBT.m` uses (`dem`, single, filled; `None` for `[]`) and the size and
+/// resolution (`data_meta.Dim`, `data_meta.Resolution(1)`) that it needs.
+pub struct CloudThermal<'a> {
+    pub bt: &'a [f32],
+    pub dem: Option<&'a [f32]>,
+    pub rows: usize,
+    pub cols: usize,
+    pub resolution: f64,
+}
+
+/// [`detect_potential_cloud_probs`] with the thermal branches of Landsat (`thermal = Some`): the water probability is
+/// multiplied by the temperature probability of [`super::thermal::probw_temperature`] (raw BT), the land one by
+/// [`super::thermal::probl_temperature`] of the BT normalized along the DEM ([`super::thermal::normalize_bt`]) in place
+/// of the HOT probability (`lprob_brightness = 1`), `t_templ` and `t_temph` come from it, and the clouds also include the
+/// extremely cold pixels (normalized BT `< t_templ - 3500`, not restricted to the potential pixels). An empty `cirrus` is Landsat
+/// 4-7's empty band (`prob_thin = 0`). The classes follow the .m: the double temperature probability that a DEM gives
+/// meets the single spectral variability and is taken to single; the cold test is on the normalized BT (`SegementClouds`
+/// gets `data_toabt.BandBT`, which the .m replaced), double against double with a DEM, single against single without.
+#[allow(clippy::too_many_arguments)]
+pub fn detect_potential_cloud_bt(
+    mask: &[u8],
+    water: &[u8],
+    swir1: &[f32],
+    cirrus: &[f64],
+    satu_green: &[u8],
+    satu_red: &[u8],
+    ndvi: &[f32],
+    ndsi: &[f32],
+    ndbi: &[f32],
+    idplcd: &[u8],
+    whiteness: &[f32],
+    hot: &[f32],
+    wpt: f64,
+    cldprob: f64,
+    thermal: Option<&CloudThermal>,
+) -> (PotentialCloud, Option<CloudProbs>) {
+    use super::thermal::{self, BtNorm};
     let n = mask.len();
     let l_pt = 0.175f64;
     let h_pt = 1.0 - l_pt;
@@ -505,29 +653,73 @@ pub fn detect_potential_cloud_probs(
         let cloud = pmap(n, |i| (idplcd[i] == 1 && mask[i] != 0) as u8);
         return (PotentialCloud { sum_clr, cloud, idused: None, t_templ: 0.0, t_temph: 0.0 }, None);
     }
-    let prob_thin = prob_thin(cirrus);
+    // prob_thin = 0 where there is no cirrus band; wpt .* prob_thin is double, then converted to single where it meets one
+    let thin32: Vec<f32> = if cirrus.is_empty() {
+        vec![0.0f32; n]
+    } else {
+        let pt = prob_thin(cirrus);
+        pmap(n, |i| (wpt * pt[i]) as f32)
+    };
     let wprob_brightness = probw_brightness(swir1);
     let n_lnd = idlnd.iter().map(|&c| c as usize).sum::<usize>();
     let n_obs = mask.iter().map(|&c| c as usize).sum::<usize>();
     let lndptm = 100.0 * n_lnd as f64 / n_obs as f64;
     let idused = if lndptm >= 0.1 { idlnd.clone() } else { idclr.clone() };
-    let lprob_brightness = probl_brightness(hot, &idused, l_pt, h_pt);
     let lprob_vari = probl_spectral_variability(ndvi, ndsi, ndbi, whiteness, satu_green, satu_red);
-    // wprob_final = 1 .* wprob_brightness + wpt .* prob_thin, then 100 .*: wpt .* prob_thin is double, and single + double
-    // is single (the double is converted first), so the probabilities, their percentiles and the thresholds are single
-    let wprob_final: Vec<f32> = pmap(n, |i| 100.0f32 * (wprob_brightness[i] + (wpt * prob_thin[i]) as f32));
-    let lprob_final: Vec<f32> = pmap(n, |i| 100.0f32 * (lprob_vari[i] * lprob_brightness[i] + (wpt * prob_thin[i]) as f32));
+    let (mut t_templ, mut t_temph) = (0.0f64, 0.0f64);
+    // wprob_final = wprob_temp .* wprob_brightness + wpt .* prob_thin, then 100 .*: wpt .* prob_thin is double, and single +
+    // double is single (the double is converted first), so the probabilities, their percentiles and the thresholds are single
+    let (wprob_final, lprob_final): (Vec<f32>, Vec<f32>);
+    let mut btn_keep: Option<BtNorm> = None;
+    match thermal {
+        None => {
+            let lprob_brightness = probl_brightness(hot, &idused, l_pt, h_pt);
+            wprob_final = pmap(n, |i| 100.0f32 * (wprob_brightness[i] + thin32[i]));
+            lprob_final = pmap(n, |i| 100.0f32 * (lprob_vari[i] * lprob_brightness[i] + thin32[i]));
+        }
+        Some(th) => {
+            let wprob_temp = thermal::probw_temperature(th.bt, &idwt, h_pt);
+            wprob_final = pmap(n, |i| 100.0f32 * (wprob_temp[i] * wprob_brightness[i] + thin32[i]));
+            drop(wprob_temp);
+            let (btn, _) = thermal::normalize_bt(th.dem, mask, th.bt, &idused, l_pt, h_pt, th.resolution, th.rows, th.cols);
+            let pt = thermal::probl_temperature(&btn, &idused, l_pt, h_pt);
+            btn_keep = Some(btn);
+            t_templ = pt.t_templ;
+            t_temph = pt.t_temph;
+            // lprob_temp .* lprob_vari .* lprob_brightness (= 1) + wpt .* prob_thin
+            lprob_final = match &pt.prob {
+                BtNorm::Single(p) => pmap(n, |i| 100.0f32 * ((p[i] * lprob_vari[i]) * 1.0f32 + thin32[i])),
+                BtNorm::Double(p) => pmap(n, |i| 100.0f32 * (((p[i] as f32) * lprob_vari[i]) * 1.0f32 + thin32[i])),
+            };
+        }
+    }
     let take = |v: &[f32], m: &[u8]| -> Vec<f32> { v.iter().zip(m).filter(|(_, &k)| k != 0).map(|(&x, _)| x).collect() };
     let wclr_h = prctile(&take(&wprob_final, &idwt), 100.0 * h_pt);
     let clr_h = prctile(&take(&lprob_final, &idlnd), 100.0 * h_pt);
     let wclr_max = wclr_h + cldprob as f32;
     let clr_max = clr_h + cldprob as f32;
-    // SegementClouds (without the BT test), then cloud(mask == 0) = 0
+    // SegementClouds gets `data_toabt.BandBT`, which `DetectPotentialCloud.m` has replaced by the normalized BT (line 99):
+    // `bt < t_templ - 3500` is double against double with a DEM, single against single without one
+    let cold: Vec<bool> = match &btn_keep {
+        None => Vec::new(),
+        Some(BtNorm::Single(b)) => {
+            let lvl = (t_templ as f32) - 3500.0f32;
+            pmap(n, |i| b[i] < lvl)
+        }
+        Some(BtNorm::Double(b)) => {
+            let lvl = t_templ - 3500.0;
+            pmap(n, |i| b[i] < lvl)
+        }
+    };
+    // SegementClouds (with the BT test when there is a BT band), then cloud(mask == 0) = 0
     let cloud = pmap(n, |i| {
-        let c = idplcd[i] == 1 && ((lprob_final[i] > clr_max && water[i] == 0) || (wprob_final[i] > wclr_max && water[i] == 1));
+        let mut c = idplcd[i] == 1 && ((lprob_final[i] > clr_max && water[i] == 0) || (wprob_final[i] > wclr_max && water[i] == 1));
+        if !cold.is_empty() {
+            c = c || cold[i]; // extremely cold cloud
+        }
         (c && mask[i] != 0) as u8
     });
-    (PotentialCloud { sum_clr, cloud, idused: Some(idused), t_templ: 0.0, t_temph: 0.0 }, Some(CloudProbs { lprob_final, wprob_final, clr_max, wclr_max }))
+    (PotentialCloud { sum_clr, cloud, idused: Some(idused), t_templ, t_temph }, Some(CloudProbs { lprob_final, wprob_final, clr_max, wclr_max }))
 }
 
 #[cfg(test)]
@@ -539,6 +731,26 @@ mod tests {
         let p = FmaskParameters::default();
         assert_eq!((p.thin_weight, p.cloud_probability_threshold, p.output_resolution, p.pfpc_erosion_radius), (0.5, 20.0, 20.0, 90.0));
         assert_eq!((p.cloud_buffer, p.cloud_shadow_buffer, p.snow_buffer, p.pfpc_layer_extension_radius, p.shadow_water), (3.0, 3.0, 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn parameters_landsat() {
+        let oli = FmaskParameters::for_sensor(Sensor::LOliTirs);
+        assert_eq!((oli.thin_weight, oli.cloud_probability_threshold, oli.pfpc_erosion_radius, oli.output_resolution), (0.3, 17.5, 90.0, 30.0));
+        for s in [Sensor::LTm, Sensor::LEtmPlus] {
+            let p = FmaskParameters::for_sensor(s);
+            assert_eq!((p.thin_weight, p.cloud_probability_threshold, p.pfpc_erosion_radius, p.output_resolution), (0.0, 10.0, 150.0, 30.0));
+        }
+        assert_eq!(FmaskParameters::for_sensor(Sensor::SMsi).output_resolution, 20.0);
+        assert!(Sensor::from_name("L_TM").unwrap().is_landsat() && !Sensor::LTm.has_cirrus() && Sensor::LOliTirs.has_cirrus());
+        assert!(Sensor::from_name("L_XX").is_none());
+    }
+
+    #[test]
+    fn snow_with_bt_needs_it_below_10_degrees() {
+        let (g, n, d) = ([1500.0f32; 3], [1500.0f32; 3], [0.3f32; 3]);
+        assert_eq!(detect_snow_bt(&g, &n, Some(&[999.0, 1000.0, -300.0]), &d), vec![1, 0, 1]);
+        assert_eq!(detect_snow_bt(&g, &n, None, &d), detect_snow(&g, &n, &d));
     }
 
     #[test]

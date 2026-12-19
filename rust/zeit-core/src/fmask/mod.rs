@@ -14,7 +14,13 @@
 //!   `DetectSnow`, `DetectWater`, `DetectPotentialPixels`, `NormalizaCirrusDEM`, `DetectAbsSnow`,
 //!   `DetectPotentialCloud` and the probabilities), one function per .m file.
 //!
-//! * [`commission`]: `CDI`, `EnhanceLine`, `DetectPotentialFalsePositivePixels` and `ErodeCommissons`.
+//! * [`commission`]: `CDI`, `EnhanceLine`, `DetectPotentialFalsePositivePixels` (with the Otsu threshold of the BT of
+//!   Landsat) and `ErodeCommissons`.
+//!
+//! * [`thermal`]: the brightness temperature of Landsat: `probwTemperature`, `problTemperature`, `NormalizeBT` and
+//!   `stratiedSampleHanlder` with a distance rule. The Landsat branch of the whole chain (the sensors L4-L9) is in
+//!   [`detect`] (`FmaskParameters`, snow, potential pixels and cloud), [`shadow`] (the view geometry of the track and the
+//!   cloud height by temperature) and [`run`].
 //!
 //! The Fmask MATLAB code works on column-major matrices; the images of this port are row-major slices
 //! (`rows`, `cols`), and where the order matters (the labels of `bwlabel`, the pixel lists of `regionprops`)
@@ -25,3 +31,4 @@ pub mod detect;
 pub mod mlab;
 pub mod run;
 pub mod shadow;
+pub mod thermal;

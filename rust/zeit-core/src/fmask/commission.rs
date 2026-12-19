@@ -6,8 +6,9 @@
 //! for each, taking and giving what the .m does. The CDI follows Frantz et al. 2018, *Remote Sensing of Environment*
 //! 215:471-481 (the one in [`crate::parallax`] is Frantz's own, FORCE's; this one is Fmask's).
 //!
-//! Only the Sentinel-2 route is ported: the brightness temperature branch (Landsat; `graythresh`, `imbinarize`) of
-//! `DetectPotentialFalsePositivePixels.m` is not. Classes as in [`super::detect`]: bands, ratios and the enhanced
+//! The brightness temperature branch (Landsat; `graythresh`, `imbinarize`) of `DetectPotentialFalsePositivePixels.m`
+//! is [`detect_potential_false_positive_pixels_bt`] (it comes before the CDI); the Sentinel-2 functions call it without
+//! a BT. `graythresh` is [`super::mlab::graythresh_otsu`] (MATLAB's, not Octave's). Classes as in [`super::detect`]: bands, ratios and the enhanced
 //! NDBI are single, the `stdfilt` of the CDI is double (so the CDI is), masks are `u8` 0/1. A NaN CDI is neither
 //! `< -0.8` nor `< -0.5`.
 
@@ -74,8 +75,27 @@ pub fn detect_potential_false_positive_pixels(
     cols: usize,
     resolution: f64,
 ) -> Vec<u8> {
+    detect_potential_false_positive_pixels_bt(mask, psnow, slope, ndbi, ndvi, None, cdi, water, rows, cols, resolution)
+}
+
+/// [`detect_potential_false_positive_pixels`] with the BT band of Landsat (`bt`; the .m's `bt`, single): see
+/// [`pfpl_from_enhanced_bt`].
+#[allow(clippy::too_many_arguments)]
+pub fn detect_potential_false_positive_pixels_bt(
+    mask: &[u8],
+    psnow: &[u8],
+    slope: Option<&[f32]>,
+    ndbi: &[f32],
+    ndvi: &[f32],
+    bt: Option<&[f32]>,
+    cdi: Option<&[f64]>,
+    water: &[u8],
+    rows: usize,
+    cols: usize,
+    resolution: f64,
+) -> Vec<u8> {
     let enh = enhance_line(ndbi, rows, cols);
-    pfpl_from_enhanced(mask, psnow, slope, &enh, ndvi, cdi, water, rows, cols, resolution)
+    pfpl_from_enhanced_bt(mask, psnow, slope, &enh, ndvi, bt, cdi, water, rows, cols, resolution)
 }
 
 /// The rest of `DetectPotentialFalsePositivePixels.m` after `ndbi = EnhanceLine(ndbi)`: urban pixels
@@ -96,10 +116,43 @@ pub fn pfpl_from_enhanced(
     cols: usize,
     resolution: f64,
 ) -> Vec<u8> {
+    pfpl_from_enhanced_bt(mask, psnow, slope, ndbi_enhanced, ndvi, None, cdi, water, rows, cols, resolution)
+}
+
+/// [`pfpl_from_enhanced`] with the BT of Landsat. With a BT band (it comes before the CDI: `elseif ~isempty(cdi)`), the
+/// cloud among the urban pixels is told by the Otsu threshold (`graythresh`, [`mlab::graythresh_otsu`]) of their BT:
+/// `bt_pfpl > t` (in double, as `imbinarize` compares) are the warm ones, the coldest of them, `cold_tmp`, is the level,
+/// and every pixel of the image with `bt < cold_tmp` is not urban (it is cloud). No warm urban pixel (an empty
+/// `cold_tmp`) leaves the urban pixels as they are.
+#[allow(clippy::too_many_arguments)]
+pub fn pfpl_from_enhanced_bt(
+    mask: &[u8],
+    psnow: &[u8],
+    slope: Option<&[f32]>,
+    ndbi_enhanced: &[f32],
+    ndvi: &[f32],
+    bt: Option<&[f32]>,
+    cdi: Option<&[f64]>,
+    water: &[u8],
+    rows: usize,
+    cols: usize,
+    resolution: f64,
+) -> Vec<u8> {
     let n = rows * cols;
     let mut pfpl: Vec<u8> = pmap(n, |i| ((ndbi_enhanced[i] > 0.0 && ndbi_enhanced[i] > ndvi[i]) && mask[i] != 0 && water[i] == 0) as u8);
     if pfpl.iter().any(|&p| p != 0) {
-        if let Some(cdi) = cdi {
+        if let Some(bt) = bt {
+            let bt_pfpl: Vec<f32> = (0..n).filter(|&i| pfpl[i] != 0).map(|i| bt[i]).collect();
+            let t = mlab::graythresh_otsu(&bt_pfpl);
+            let cold_tmp = bt_pfpl.iter().copied().filter(|&v| (v as f64) > t).fold(f32::NAN, |a, b| if a.is_nan() || b < a { b } else { a });
+            if !cold_tmp.is_nan() {
+                for i in 0..n {
+                    if bt[i] < cold_tmp {
+                        pfpl[i] = 0;
+                    }
+                }
+            }
+        } else if let Some(cdi) = cdi {
             for i in 0..n {
                 if cdi[i] < -0.8 {
                     pfpl[i] = 0;

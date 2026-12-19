@@ -87,6 +87,72 @@ pub fn prctile_f64(values: &[f64], p: f64) -> f64 {
     (1.0 - frac) * a + frac * b
 }
 
+/// MATLAB's `quantile(values, p)` of a vector of singles, `p` a probability (0..1): as [`prctile`] but the position is
+/// `p * n + 0.5` (`prctile(x, 100 * p)` divides by 100 first and can differ in the last bit of the position).
+pub fn quantile(values: &[f32], p: f64) -> f32 {
+    let mut v: Vec<f32> = values.iter().copied().filter(|x| !x.is_nan()).collect();
+    let n = v.len();
+    if n == 0 || p.is_nan() {
+        return f32::NAN;
+    }
+    let pos = p * (n as f64) + 0.5;
+    if !(pos > 1.0) {
+        return v.iter().copied().fold(f32::INFINITY, f32::min);
+    }
+    if pos >= n as f64 {
+        return v.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    }
+    let k = pos.floor();
+    let frac = pos - k;
+    let lo = k as usize - 1;
+    v.select_nth_unstable_by(lo, |a, b| a.total_cmp(b));
+    let a = v[lo];
+    if frac == 0.0 {
+        return a;
+    }
+    let b = v[lo + 1..].iter().copied().fold(f32::INFINITY, f32::min);
+    ((1.0 - frac) as f32) * a + (frac as f32) * b
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// graythresh (Otsu), as MATLAB's
+// ---------------------------------------------------------------------------------------------------------------
+
+/// MATLAB's `graythresh(values)` of a vector of singles (the Otsu level in 0..1). As MATLAB documents it: the values
+/// are taken to `uint8` by `im2uint8` (a single is an intensity in 0..1: below 0 it is 0, above 1 it is 255, `round(255 *
+/// x)` between, NaN is 0), the 256-bin histogram goes to `otsuthresh`: `omega = cumsum(p)`, `mu = cumsum(p .* (1:256))`,
+/// `sigma_b^2 = (mu_t * omega - mu)^2 / (omega * (1 - omega))`, the level `(mean(find(sigma_b^2 == max)) - 1) / 255`
+/// (0 where the maximum is not finite). The brightness temperature of Fmask (hundredths of a degree) is far above 1,
+/// so in practice every positive value is in bin 255, every negative one in bin 0, and the level is that of two bins.
+pub fn graythresh_otsu(values: &[f32]) -> f64 {
+    let mut counts = [0f64; 256];
+    for &v in values {
+        let x = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+        let b = (255.0f32 * x).round() as usize; // round half away from zero
+        counts[b.min(255)] += 1.0;
+    }
+    let total: f64 = counts.iter().sum();
+    let mut omega = [0f64; 256];
+    let mut mu = [0f64; 256];
+    let (mut co, mut cm) = (0.0f64, 0.0f64);
+    for k in 0..256 {
+        let p = counts[k] / total;
+        co += p;
+        cm += p * (k as f64 + 1.0);
+        omega[k] = co;
+        mu[k] = cm;
+    }
+    let mu_t = mu[255];
+    let sig: Vec<f64> = (0..256).map(|k| (mu_t * omega[k] - mu[k]).powi(2) / (omega[k] * (1.0 - omega[k]))).collect();
+    let maxval = sig.iter().copied().filter(|v| !v.is_nan()).fold(f64::NAN, |a, b| if a.is_nan() || b > a { b } else { a });
+    if !maxval.is_finite() {
+        return 0.0;
+    }
+    let idx: Vec<usize> = (0..256).filter(|&k| sig[k] == maxval).collect();
+    let mean_idx = idx.iter().map(|&k| (k + 1) as f64).sum::<f64>() / idx.len() as f64;
+    (mean_idx - 1.0) / 255.0
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // imresize
 // ---------------------------------------------------------------------------------------------------------------
@@ -831,6 +897,20 @@ pub fn imfilter3(img: &[f32], rows: usize, cols: usize, t: &[f32; 9]) -> Vec<f32
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quantile_and_graythresh_follow_matlab() {
+        use super::{graythresh_otsu, quantile};
+        let x = [4.0f32, 1.0, 3.0, 2.0];
+        assert_eq!(quantile(&x, 0.5), 2.5);
+        assert_eq!((quantile(&x, 0.0), quantile(&x, 1.0)), (1.0, 4.0));
+        assert!(quantile(&[], 0.5).is_nan());
+        // BT in hundredths of a degree is far above 1: only the sign decides (two bins), the level is between them
+        let v: Vec<f32> = (0..100).map(|i| if i < 50 { -300.0 } else { 2500.0 }).collect();
+        let t = graythresh_otsu(&v);
+        assert!(t > 0.0 && t < 1.0, "{t}");
+        assert_eq!(graythresh_otsu(&[2500.0, 2600.0]), graythresh_otsu(&[1.0, 5.0]));
+    }
+
     use super::*;
 
     /// A tiny xorshift generator for the tests' own data.

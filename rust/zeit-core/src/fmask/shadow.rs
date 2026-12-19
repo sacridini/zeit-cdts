@@ -1,19 +1,22 @@
 //! The cloud shadow step of Fmask 4.7 (https://github.com/GERSL/Fmask, commit e32f5bd, MIT License, Copyright (c) 2018
-//! Global Environmental Remote Sensing Lab), Sentinel-2 route, one function per .m file:
+//! Global Environmental Remote Sensing Lab), Sentinel-2 route and Landsat route, one function per .m file:
 //!
 //! * [`detect_potential_cloud_shadow`]: `DetectPotentialCloudShadow.m` (the SCS+C topographic correction of NIR and SWIR
 //!   included, `getDataTopoCorrected`, with `polyfit`),
-//! * [`stratied_sample_handler`]: `stratiedSampleHanlder.m` (with `distance = 0`, the only call of the shadow route;
-//!   the `rangesearch` branch of `distance > 0` is not ported),
+//! * [`stratied_sample_handler`]: `stratiedSampleHanlder.m` (with `distance = 0`, the only call of the shadow step; the
+//!   `distance > 0` branch, with `rangesearch`, is [`super::thermal::stratied_sample_handler_dist`], called by `NormalizeBT`),
 //! * [`project_dem_to_plane`]: `ProjectDEM2Plane.m`,
 //! * [`get_real_cloud_position_s2`]: `getRealCloudPositionS2.m` (of one pixel),
+//! * [`get_sensor_view_geo`] and [`get_real_cloud_position`]: `getSensorViewGeo.m` and `getRealCloudPosition.m`
+//!   (Landsat), with [`mask_corners`] (the corners of the observations, as `MatchCloudShadow.m` takes them),
 //! * [`match_cloud_shadow`]: `MatchCloudShadow.m`,
 //! * [`buffer_masks`]: `BufferMasks.m`.
 //!
-//! What is NOT ported, because the route is Sentinel-2: `getRealCloudPosition.m` and `getSensorViewGeo.m` (the view
-//! geometry of Landsat), the cloud height by temperature (`data_bt_c`, `t_templ`, `t_temph`: Sentinel-2 has no
-//! thermal band, so `data_bt_c` is empty in `autoFmask.m` and `MatchCloudShadow.m` never enters those branches) and
-//! the Landsat sensors.
+//! In [`match_cloud_shadow`] the Landsat route is `MatchInput::landsat = Some(..)`: the raw BT (`data_bt_c`),
+//! `t_templ` and `t_temph` give the cloud height by temperature (`Tsimilar = 0.3`, `Tbuffer = 0.95`, the heights of
+//! the cloud narrowed by `t_templ - 400` and `t_temph + 400`) and the projection is that of the track
+//! (`getSensorViewGeo` and `getRealCloudPosition`, the sensor 705 km high); without it the route is Sentinel-2's
+//! (`data_bt_c` is empty in `autoFmask.m`, so the .m never enters the thermal branches).
 //!
 //! The classes of MATLAB are followed down to the internal values. `single + double` and `single .* double` are
 //! single, the double converted to single before the operation. A comparison of a single with a double constant is
@@ -224,7 +227,7 @@ pub fn polyfit1(x: &[f64], y: &[f64]) -> (f64, f64) {
 // ---------------------------------------------------------------------------------------------------------------
 
 /// `stratiedSampleHanlder(data, dem_b, dem_t, dim, total_sample, ele_strata, 0, resolution)` (`distance = 0`: no
-/// minimum distance among the samples, the `rangesearch` branch is not ported): the 0-based positions in `data` of the
+/// minimum distance among the samples; with a distance, see `thermal::stratied_sample_handler_dist`): the 0-based positions in `data` of the
 /// samples, stratum by stratum. The strata are `dem_b:ele_strata:dem_t` (a single range, `data` being single), the
 /// stratum of `i` is `data >= i & data < i + ele_strata` (single); every stratum with a pixel gives
 /// `round(total_sample / number of strata with pixels)` pixels, drawn by [`fmask_randperm`] (`rng(1)` before each).
@@ -511,6 +514,156 @@ pub fn get_real_cloud_position_s2(x: f64, y: f64, h: f32, vzaxy: f32, vaaxy: f32
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// getSensorViewGeo.m, getRealCloudPosition.m (Landsat)
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The four corners of the observations as `MatchCloudShadow.m:106-111` finds them: `[rows, cols] = find(mask == 1)` lists
+/// the pixels by columns, `min` and `max` take the FIRST of the equal values. Returns `((x_ul, y_ul), (x_ur, y_ur), (x_ll,
+/// y_ll), (x_lr, y_lr))` with `x` the column and `y` the row, 1-based (doubles); the upper left is the first pixel of the
+/// first row, the lower right the first of the last row, the lower left the first of the first column, the upper right
+/// the first of the last column. `None` when nothing is observed.
+pub fn mask_corners(mask: &[u8], rows: usize, cols: usize) -> Option<[(f64, f64); 4]> {
+    let (mut min_r, mut ul_x) = (usize::MAX, 0usize);
+    let (mut max_r, mut lr_x) = (0usize, 0usize);
+    let mut ll: Option<(usize, usize)> = None;
+    let (mut max_c, mut ur_y) = (0usize, 0usize);
+    let mut any = false;
+    for x in 0..cols {
+        for y in 0..rows {
+            if mask[y * cols + x] == 0 {
+                continue;
+            }
+            if !any {
+                any = true;
+                max_r = y;
+                lr_x = x;
+                max_c = x;
+                ur_y = y;
+            }
+            if y < min_r {
+                min_r = y;
+                ul_x = x;
+            }
+            if y > max_r {
+                max_r = y;
+                lr_x = x;
+            }
+            if ll.is_none() {
+                ll = Some((x, y));
+            }
+            if x > max_c {
+                max_c = x;
+                ur_y = y;
+            }
+        }
+    }
+    if !any {
+        return None;
+    }
+    let (llx, lly) = ll.unwrap();
+    let p = |x: usize, y: usize| ((x + 1) as f64, (y + 1) as f64);
+    Some([p(ul_x, min_r), p(max_c, ur_y), p(llx, lly), p(lr_x, max_r)])
+}
+
+/// The view geometry of the track that `getSensorViewGeo.m` computes from the four corners of the observations:
+/// `A * x + B * y + C = 0` is the line through the middle of the upper and lower sides (`x` is the column, `y` the
+/// row), `omiga_par` the angle of the scan lines (`atan` of the mean slope of the upper and lower sides) and `omiga_per`
+/// the one perpendicular to the track, in radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SensorViewGeo {
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub omiga_par: f64,
+    pub omiga_per: f64,
+}
+
+/// `getSensorViewGeo(x_ul, y_ul, x_ur, y_ur, x_ll, y_ll, x_lr, y_lr)` (all doubles; a division by 0 gives Inf or NaN as in
+/// MATLAB).
+#[allow(clippy::too_many_arguments)]
+pub fn get_sensor_view_geo(x_ul: f64, y_ul: f64, x_ur: f64, y_ur: f64, x_ll: f64, y_ll: f64, x_lr: f64, y_lr: f64) -> SensorViewGeo {
+    let x_u = (x_ul + x_ur) / 2.0;
+    let x_l = (x_ll + x_lr) / 2.0;
+    let y_u = (y_ul + y_ur) / 2.0;
+    let y_l = (y_ll + y_lr) / 2.0;
+    let k_ulr = (y_ul - y_ur) / (x_ul - x_ur);
+    let k_llr = (y_ll - y_lr) / (x_ll - x_lr);
+    let k_aver = (k_ulr + k_llr) / 2.0;
+    let omiga_par = k_aver.atan();
+    let a = y_u - y_l;
+    let b = x_l - x_u;
+    let c = y_l * x_u - x_l * y_u;
+    let omiga_per = (b / a).atan();
+    SensorViewGeo { a, b, c, omiga_par, omiga_per }
+}
+
+impl SensorViewGeo {
+    /// `(A ^ 2 + B ^ 2) ^ 0.5`.
+    fn norm(&self) -> f64 {
+        (self.a * self.a + self.b * self.b).powf(0.5)
+    }
+    /// `dist_par` of `getRealCloudPosition.m`: the distance from the central line of the track, along the scan line.
+    #[inline]
+    fn dist_par(&self, norm: f64, cos_pp: f64, x: f64, y: f64) -> f64 {
+        let dist = (self.a * x + self.b * y + self.c) / norm;
+        dist / cos_pp
+    }
+}
+
+/// `getRealCloudPosition(x, y, h, A, B, C, omiga_par, omiga_per, sensor_heigh_bias)` for one pixel: where a cloud at the
+/// height `h` above its surface (the parallax of a point off the track) is seen: `H = 705000 - sensor_heigh_bias`
+/// (`bias_single`: the bias is a single in the .m with a DEM, and then so is `H`), `dist_move = dist_par * h / H`,
+/// the pixel moves along the scan line. All doubles. Returns `(x_new, y_new)` (column, row).
+pub fn get_real_cloud_position(x: f64, y: f64, h: f64, g: &SensorViewGeo, sensor_heigh_bias: f64, bias_single: bool) -> (f64, f64) {
+    let hh = if bias_single { (705000.0f32 - sensor_heigh_bias as f32) as f64 } else { 705000.0 - sensor_heigh_bias };
+    let dist_par = g.dist_par(g.norm(), (g.omiga_per - g.omiga_par).cos(), x, y);
+    let dist_move = dist_par * h / hh;
+    (x + dist_move * g.omiga_par.cos(), y + dist_move * g.omiga_par.sin())
+}
+
+/// What the loop of heights of one Landsat cloud needs per pixel: the position (column, row, doubles), the distance
+/// along the scan line (does not depend on the height) and the height offset of the pixel by its temperature, a single
+/// (`10 * (t_obj - temp_obj) / rate_elapse`).
+struct LandsatCloud {
+    x: Vec<f64>,
+    y: Vec<f64>,
+    dist_par: Vec<f64>,
+    th: Vec<f32>,
+}
+
+/// The constants of the Landsat projection of one cloud.
+#[derive(Clone, Copy)]
+struct LandsatGeo {
+    dem: bool,
+    /// `base_heigh_cloud` (single with a DEM).
+    bhc32: f32,
+    bhc64: f64,
+    /// `H = 705000 - sensor_heigh_bias`.
+    h_sensor: f64,
+    cos_par: f64,
+    sin_par: f64,
+    den64: f64,
+    cos_t64: f64,
+    sin_t64: f64,
+}
+
+impl LandsatGeo {
+    /// `(X, Y)` (column, row) on the plane of the pixel with `dist_par` and `th` for the base height `base_h`:
+    /// `h = double(th + base_h)` (a single sum), `h_bias = h - base_heigh_cloud` (single with a DEM), the position by
+    /// `getRealCloudPosition` and `round(. - h / (res * tan(sun elevation)) * (cos, sin)(sun azimuth - 90))`.
+    #[inline]
+    fn xy(&self, x: f64, y: f64, dist_par: f64, th: f32, base_h: f64) -> (f64, f64) {
+        let h = (th + base_h as f32) as f64;
+        let h_bias = if self.dem { ((h as f32) - self.bhc32) as f64 } else { h - self.bhc64 };
+        let dist_move = dist_par * h_bias / self.h_sensor;
+        let tx = x + dist_move * self.cos_par;
+        let ty = y + dist_move * self.sin_par;
+        let i_xy = h / self.den64;
+        ((tx - i_xy * self.cos_t64).round(), (ty - i_xy * self.sin_t64).round())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // MatchCloudShadow.m
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -538,9 +691,23 @@ pub struct MatchInput<'a> {
     pub ptm: f64,
     /// `num_near`, 14 in `autoFmask.m`.
     pub num_near: usize,
-    /// `angles_view.VZA` and `.VAA` on the 20 m grid, in hundredths of a degree (`single(VZA(...))/100`).
+    /// `angles_view.VZA` and `.VAA` on the 20 m grid, in hundredths of a degree (`single(VZA(...))/100`). Landsat (`landsat
+    /// = Some`) does not use them (its view geometry is that of the track, from the corners of the observations).
     pub vza: &'a [f32],
     pub vaa: &'a [f32],
+    /// The Landsat route (`strcmp(data_meta.Sensor, 'L_...')`): the view geometry of the track and the height of the cloud
+    /// by its temperature. `None` for Sentinel-2.
+    pub landsat: Option<LandsatMatch<'a>>,
+}
+
+/// The Landsat inputs of `MatchCloudShadow.m`: `data_bt_c` (the raw BT of `data_toabt.BandBT`, single, hundredths of a
+/// degree, not the normalized one) and the levels `t_templ` and `t_temph` that `DetectPotentialCloud.m` returned (single
+/// values without a DEM, double with one: the DEM of [`MatchInput::dem`] decides, as it does in `autoFmask.m`).
+#[derive(Clone, Copy)]
+pub struct LandsatMatch<'a> {
+    pub bt: &'a [f32],
+    pub t_templ: f64,
+    pub t_temph: f64,
 }
 
 /// One cloud that was given a shadow: the values the .m keeps inside (`record_base_h`, `record_thresh`,
@@ -647,7 +814,10 @@ pub fn match_cloud_shadow(inp: &MatchInput) -> MatchOutput {
     let (rows, cols) = (inp.rows, inp.cols);
     let n = rows * cols;
     assert!(inp.mask.len() == n && inp.plcim.len() == n && inp.plsim.len() == n && inp.water_all.len() == n);
-    assert!(inp.vza.len() == n && inp.vaa.len() == n);
+    match &inp.landsat {
+        None => assert!(inp.vza.len() == n && inp.vaa.len() == n),
+        Some(l) => assert!(l.bt.len() == n),
+    }
     let cloud_pot: Vec<u8> = (0..n).into_par_iter().map(|p| ((inp.plcim[p] > 0) && inp.mask[p] == 1) as u8).collect();
     let shadow_pot: Vec<u8> = inp.plsim.par_iter().map(|&v| (v == 1) as u8).collect();
     let n_cloud: usize = cloud_pot.iter().map(|&v| v as usize).sum();
@@ -667,8 +837,10 @@ pub fn match_cloud_shadow(inp: &MatchInput) -> MatchOutput {
     let max_similar = 0.95f64;
     let num_pix = 3.0f64;
     let max_match_num = 1_000_000usize;
-    let t_similar = 0.425f64;
-    let t_buffer = 0.90f64;
+    // Tsimilar and Tbuffer by sensor (MatchCloudShadow.m:91-102): Sentinel-2 0.425 and 0.90, Landsat 0.3 and 0.95
+    let (t_similar, t_buffer) = if inp.landsat.is_some() { (0.3f64, 0.95f64) } else { (0.425f64, 0.90f64) };
+    let rate_elapse = 6.5f64; // environmental lapse rate, degrees per km
+    let rate_dlapse = 9.8f64; // dry adiabatic lapse rate
     let l_pt = 0.175f64;
     let h_pt = 1.0 - l_pt;
     let pct_h = 100.0 * h_pt;
@@ -715,6 +887,15 @@ pub fn match_cloud_shadow(inp: &MatchInput) -> MatchOutput {
     };
     let (dimexp_r, dimexp_c) = (plane.rows, plane.cols);
     let mut obs: Vec<(u16, u16)> = Vec::new();
+    // Landsat: the view geometry of the track, from the corners of the observations (MatchCloudShadow.m:106-112)
+    let view: Option<(SensorViewGeo, f64, f64)> = inp.landsat.as_ref().map(|_| {
+        let c = mask_corners(inp.mask, rows, cols).expect("a scene with no observation is skipped before the matching");
+        let g = get_sensor_view_geo(c[0].0, c[0].1, c[1].0, c[1].1, c[2].0, c[2].1, c[3].0, c[3].1);
+        let (norm, cos_pp) = (g.norm(), (g.omiga_per - g.omiga_par).cos());
+        (g, norm, cos_pp)
+    });
+    // the heights recorded are an array of single if any was single (a concatenation of classes)
+    let mut rec_single = false;
 
     for cloud_type_cur in 1..=num_all {
         let mut cloud_type = cloud_type_cur;
@@ -730,7 +911,7 @@ pub fn match_cloud_shadow(inp: &MatchInput) -> MatchOutput {
         // MatchCloudShadow.m:193: sqrt(area/2*pi), as it is
         let r_obj = (area as f64 / 2.0 * std::f64::consts::PI).sqrt();
 
-        let (base_heigh_cloud, min_cl, max_cl);
+        let (base_heigh_cloud, mut min_cl, mut max_cl);
         match inp.dem {
             None => {
                 base_heigh_cloud = 0.0f64;
@@ -745,14 +926,75 @@ pub fn match_cloud_shadow(inp: &MatchInput) -> MatchOutput {
                 max_cl = (12000.00f32 + b) as f64;
             }
         }
+        // the heights are singles with a DEM (the base height is) and, in Landsat, when the temperature of the cloud
+        // narrows the range (the max/min of a single and a double is single); doubles otherwise
+        let mut hgt_single = has_dem;
+
+        // Landsat (MatchCloudShadow.m:212-229): the temperature of the cloud object, its edge pixels at the base
+        // temperature t_obj (the quantile of the temperatures at (r_obj - 3)^2 / r_obj^2), and the range of heights
+        // narrowed by the temperature levels of the scene
+        let mut lc: Option<LandsatCloud> = None;
+        let mut lc_geo: Option<LandsatGeo> = None;
+        if let (Some(l), Some((g, norm, cos_pp))) = (&inp.landsat, &view) {
+            let mut temp_all: Vec<f32> = cid_all.iter().map(|&p| l.bt[p]).collect();
+            let pct_obj = (((r_obj - num_pix) * (r_obj - num_pix)) / (r_obj * r_obj)).min(1.0);
+            let t_obj32 = mlab::quantile(&temp_all, pct_obj);
+            let t_obj = t_obj32 as f64;
+            for v in temp_all.iter_mut() {
+                if *v > t_obj32 {
+                    *v = t_obj32;
+                }
+            }
+            if !(l.t_templ < t_obj || l.t_temph < t_obj) {
+                // the double expressions of a DEM scene and the single ones of a scene without are taken to single
+                // where they meet the (single) range, as max and min of mixed classes do
+                let (e1, e2) = if has_dem {
+                    ((10.0 * (l.t_templ - 400.0 - t_obj) / rate_dlapse) as f32, (10.0 * (l.t_temph + 400.0 - t_obj)) as f32)
+                } else {
+                    let (tl, th) = (l.t_templ as f32, l.t_temph as f32);
+                    ((10.0f32 * ((tl - 400.0f32) - t_obj32)) / (rate_dlapse as f32), 10.0f32 * ((th + 400.0f32) - t_obj32))
+                };
+                min_cl = (min_cl as f32).max(e1) as f64;
+                max_cl = (max_cl as f32).min(e2) as f64;
+                hgt_single = true;
+            }
+            let x: Vec<f64> = reg.pixel_list.iter().map(|&(x, _)| x as f64).collect();
+            let y: Vec<f64> = reg.pixel_list.iter().map(|&(_, y)| y as f64).collect();
+            let dist_par: Vec<f64> = (0..x.len()).map(|k| g.dist_par(*norm, *cos_pp, x[k], y[k])).collect();
+            let th: Vec<f32> = temp_all.iter().map(|&t| (10.0f32 * (t_obj32 - t)) / (rate_elapse as f32)).collect();
+            lc = Some(LandsatCloud { x, y, dist_par, th });
+            // sensor_heigh_bias = base_heigh_cloud + dem_base_heigh (single with a DEM), H = 705000 - that
+            let h_sensor = if has_dem { (705000.0f32 - ((base_heigh_cloud as f32) + (dem_base_heigh as f32))) as f64 } else { 705000.0 - (base_heigh_cloud + dem_base_heigh) };
+            lc_geo = Some(LandsatGeo {
+                dem: has_dem,
+                bhc32: base_heigh_cloud as f32,
+                bhc64: base_heigh_cloud,
+                h_sensor,
+                cos_par: g.omiga_par.cos(),
+                sin_par: g.omiga_par.sin(),
+                den64: sub_size * sun_elevation_rad.tan(),
+                cos_t64: sun_tazi_rad.cos(),
+                sin_t64: sun_tazi_rad.sin(),
+            });
+        }
 
         // the pixels that are moved: all, or a sample of 1,000,000 of the big clouds (rng(1); randperm)
-        let (sox, soy): (Vec<f32>, Vec<f32>) = if area > max_match_num {
-            let sm = fmask_randperm(area, max_match_num);
-            (sm.iter().map(|&q| ox_all[q]).collect(), sm.iter().map(|&q| oy_all[q]).collect())
-        } else {
-            (ox_all.clone(), oy_all.clone())
+        let sample: Option<Vec<usize>> = if area > max_match_num { Some(fmask_randperm(area, max_match_num)) } else { None };
+        let (sox, soy): (Vec<f32>, Vec<f32>) = match &sample {
+            Some(sm) => (sm.iter().map(|&q| ox_all[q]).collect(), sm.iter().map(|&q| oy_all[q]).collect()),
+            None => (ox_all.clone(), oy_all.clone()),
         };
+        // the same sample of the Landsat arrays
+        let lsamp: Option<LandsatCloud> = match (&lc, &sample) {
+            (Some(l), Some(sm)) => Some(LandsatCloud {
+                x: sm.iter().map(|&q| l.x[q]).collect(),
+                y: sm.iter().map(|&q| l.y[q]).collect(),
+                dist_par: sm.iter().map(|&q| l.dist_par[q]).collect(),
+                th: sm.iter().map(|&q| l.th[q]).collect(),
+            }),
+            _ => None,
+        };
+        let lsearch: Option<&LandsatCloud> = lsamp.as_ref().or(lc.as_ref());
 
         let center_cur = reg.centroid;
         // MatchCloudShadow.m:277-278: pi/180*mean(single(VZA(orin_cid_all))/100)
@@ -760,10 +1002,14 @@ pub fn match_cloud_shadow(inp: &MatchInput) -> MatchOutput {
             let s: f64 = cid_all.iter().map(|&p| (a[p] / 100.0f32) as f64).sum();
             (s / area as f64) as f32
         };
-        let vzaxy = (std::f64::consts::PI / 180.0) as f32 * mean32(inp.vza);
-        let vaaxy = (std::f64::consts::PI / 180.0) as f32 * mean32(inp.vaa);
-        let a = (std::f64::consts::FRAC_PI_2 as f32) - vaaxy;
-        let geo = Geo { tan_v: tanf(vzaxy), cos_va: cosf(a), nsin_va: -sinf(a), ..geo_base };
+        let geo = if inp.landsat.is_some() {
+            geo_base
+        } else {
+            let vzaxy = (std::f64::consts::PI / 180.0) as f32 * mean32(inp.vza);
+            let vaaxy = (std::f64::consts::PI / 180.0) as f32 * mean32(inp.vaa);
+            let a = (std::f64::consts::FRAC_PI_2 as f32) - vaaxy;
+            Geo { tan_v: tanf(vzaxy), cos_va: cosf(a), nsin_va: -sinf(a), ..geo_base }
+        };
 
         // the height predicted by the neighbouring clouds (MatchCloudShadow.m:282-302)
         let mut record_base_h_near = 0.0f64;
@@ -775,7 +1021,7 @@ pub fn match_cloud_shadow(inp: &MatchInput) -> MatchOutput {
                 let m = v.iter().sum::<f64>() / v.len() as f64;
                 (v.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / (v.len() as f64 - 1.0)).sqrt()
             };
-            let (near, sd) = if has_dem {
+            let (near, sd) = if rec_single {
                 let t32: Vec<f32> = tmp.iter().map(|&v| v as f32).collect();
                 (mlab::prctile(&t32, pct_h) as f64, std_of(&tmp) as f32 as f64)
             } else {
@@ -795,19 +1041,22 @@ pub fn match_cloud_shadow(inp: &MatchInput) -> MatchOutput {
         let (cpc_i, cpc_j) = (center_cur.1, center_cur.0);
         let mut num_matched = 0usize;
 
-        let heights: Vec<f64> = if has_dem {
+        let heights: Vec<f64> = if hgt_single {
             colon_f32(min_cl as f32, step_interval as f32, max_cl as f32).into_iter().map(|v| v as f64).collect()
         } else {
             colon_f64(min_cl, step_interval, max_cl)
         };
-        let max_minus_step = if has_dem { (max_cl as f32 - step_interval as f32) as f64 } else { max_cl - step_interval };
+        let max_minus_step = if hgt_single { (max_cl as f32 - step_interval as f32) as f64 } else { max_cl - step_interval };
 
         for &base_h in &heights {
             let c = geo.coef(base_h, base_heigh_cloud);
             // the cells of the plane hit by the moved cloud, and what the plane says is there
             obs.clear();
             for k in 0..sox.len() {
-                let (x, y) = geo.xy(&c, sox[k], soy[k]);
+                let (x, y) = match (lsearch, &lc_geo) {
+                    (Some(l), Some(g)) => g.xy(l.x[k], l.y[k], l.dist_par[k], l.th[k], base_h),
+                    _ => geo.xy(&c, sox[k], soy[k]),
+                };
                 let ii = y + dim_expd as f64;
                 let jj = x + dim_expd as f64;
                 if ii > 0.0 && jj > 0.0 && ii <= dimexp_r as f64 && jj <= dimexp_c as f64 {
@@ -890,6 +1139,7 @@ pub fn match_cloud_shadow(inp: &MatchInput) -> MatchOutput {
             if r_obj > num_pix && cloud_type_cur <= num {
                 matched_cents.push(center_cur);
                 heights_rec.push(record_base_h);
+                rec_single |= hgt_single;
                 record_base_h_num += 1;
             }
             similar_num[cloud_type - 1] = record_thresh;
@@ -899,7 +1149,10 @@ pub fn match_cloud_shadow(inp: &MatchInput) -> MatchOutput {
             let c = geo.coef(record_base_h, base_heigh_cloud);
             let mut sids: Vec<u32> = Vec::with_capacity(ox_all.len());
             for k in 0..ox_all.len() {
-                let (x, y) = geo.xy(&c, ox_all[k], oy_all[k]);
+                let (x, y) = match (&lc, &lc_geo) {
+                    (Some(l), Some(g)) => g.xy(l.x[k], l.y[k], l.dist_par[k], l.th[k], record_base_h),
+                    _ => geo.xy(&c, ox_all[k], oy_all[k]),
+                };
                 let ii = y + dim_expd as f64;
                 let jj = x + dim_expd as f64;
                 // MatchCloudShadow.m:548-549: strictly below the size of the plane (the search above used <=)
@@ -958,6 +1211,16 @@ pub fn buffer_masks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn landsat_geometry_basics() {
+        assert!(mask_corners(&[0u8; 12], 3, 4).is_none());
+        let g = get_sensor_view_geo(0.0, 0.0, 100.0, 0.0, 0.0, 100.0, 100.0, 100.0);
+        // a cloud at height 0 does not move; a higher one does, along omiga_par
+        assert_eq!(get_real_cloud_position(30.0, 40.0, 0.0, &g, 0.0, false), (30.0, 40.0));
+        let (x, y) = get_real_cloud_position(30.0, 40.0, 5000.0, &g, 0.0, false);
+        assert!(x.is_finite() && y.is_finite());
+    }
 
     #[test]
     fn colon_matches_octave() {
@@ -1111,6 +1374,7 @@ mod tests {
             num_near: 14,
             vza: &vza,
             vaa: &vaa,
+            landsat: None,
         });
         assert!(!out.skipped);
         assert_eq!(out.num_clouds, 1);
@@ -1120,7 +1384,7 @@ mod tests {
         assert!(tp as f64 > 0.6 * area as f64, "{tp} of {area}");
         assert!(out.similar_num[0] > 0.425);
         // a scene with almost all clouds skips the matching and marks the non-shadow as shadow (MatchCloudShadow.m:51)
-        let out2 = match_cloud_shadow(&MatchInput { ptm: 100.0, rows, cols, mask: &mask, plcim: &cloud, plsim: &shadow, is_shadow_water: false, water_all: &water, dem: None, sun_zenith_deg: zen, sun_azimuth_deg: azi, resolution: 20.0, num_near: 14, vza: &vza, vaa: &vaa });
+        let out2 = match_cloud_shadow(&MatchInput { ptm: 100.0, rows, cols, mask: &mask, plcim: &cloud, plsim: &shadow, is_shadow_water: false, water_all: &water, dem: None, sun_zenith_deg: zen, sun_azimuth_deg: azi, resolution: 20.0, num_near: 14, vza: &vza, vaa: &vaa, landsat: None });
         assert!(out2.skipped && out2.similar_num == vec![-1.0]);
         assert_eq!(out2.shadow_matched[0], 1);
     }

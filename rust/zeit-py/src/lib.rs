@@ -31,6 +31,7 @@ mod eof;
 mod ewmacd;
 mod fields;
 mod fmask;
+mod fmask_landsat;
 mod fmask_run;
 mod fmask_shadow;
 mod fusion;
@@ -136,6 +137,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_submodule(m, &atmo::module(m.py())?)?;
     add_submodule(m, &fmask::module(m.py())?)?;
     add_submodule(m, &pansharpen::module(m.py())?)?;
+    add_submodule(m, &fmask_landsat::module(m.py())?)?;
     add_submodule(m, &fmask_run::module(m.py())?)?;
     add_submodule(m, &fmask_shadow::module(m.py())?)?;
     add_submodule(m, &l2scene::module(m.py())?)?;

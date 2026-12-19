@@ -144,7 +144,7 @@ fn real_position<'py>(
 /// `MatchCloudShadow`; returns `(skipped, num_clouds, similar_num, cloud, shadow, events)`, `events` flat with five values
 /// per match: `cloud_type_cur, cloud_type, record_base_h, record_thresh, record_base_h_near`.
 #[pyfunction]
-#[pyo3(signature = (rows, cols, mask, plcim, plsim, water_all, vza, vaa, zen, azi, ptm, is_shadow_water = false, dem = None, resolution = 20.0, num_near = 14))]
+#[pyo3(signature = (rows, cols, mask, plcim, plsim, water_all, vza, vaa, zen, azi, ptm, is_shadow_water = false, dem = None, resolution = 20.0, num_near = 14, bt = None, t_templ = 0.0, t_temph = 0.0))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn match_cloud_shadow<'py>(
     py: Python<'py>,
@@ -163,11 +163,24 @@ fn match_cloud_shadow<'py>(
     dem: Option<PyReadonlyArray1<'py, f32>>,
     resolution: f64,
     num_near: usize,
+    bt: Option<PyReadonlyArray1<'py, f32>>,
+    t_templ: f64,
+    t_temph: f64,
 ) -> PyResult<(bool, usize, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<u8>>, Bound<'py, PyArray1<u8>>, Bound<'py, PyArray1<f64>>)> {
     let (m, c, s, w, va, vz) = (sl(&mask)?, sl(&plcim)?, sl(&plsim)?, sl(&water_all)?, sl(&vaa)?, sl(&vza)?);
-    for a in [m.len(), c.len(), s.len(), w.len(), va.len(), vz.len()] {
+    // the Landsat route (`bt` given) does not read the view angles of the pixels
+    let angles = if bt.is_some() { vec![] } else { vec![va.len(), vz.len()] };
+    for a in [m.len(), c.len(), s.len(), w.len()].into_iter().chain(angles) {
         check(a, rows, cols)?;
     }
+    let landsat = match &bt {
+        Some(b) => {
+            let b = sl(b)?;
+            check(b.len(), rows, cols)?;
+            Some(shadow::LandsatMatch { bt: b, t_templ, t_temph })
+        }
+        None => None,
+    };
     let d = match &dem {
         Some(a) => {
             let s = sl(a)?;
@@ -193,6 +206,7 @@ fn match_cloud_shadow<'py>(
             num_near,
             vza: vz,
             vaa: va,
+            landsat,
         })
     });
     let ev: Vec<f64> = o
@@ -237,8 +251,58 @@ fn knn_cityblock<'py>(py: Python<'py>, cents: PyReadonlyArray1<'py, f64>, qx: f6
     Ok((PyArray1::from_vec(py, r.iter().map(|v| v.0 as u64).collect()), PyArray1::from_vec(py, r.iter().map(|v| v.1).collect())))
 }
 
+/// `[rows, cols] = find(mask == 1)` and the four corners of `MatchCloudShadow.m:106-111`: `[x_ul, y_ul, x_ur, y_ur, x_ll,
+/// y_ll, x_lr, y_lr]` (1-based, column and row), empty when nothing is observed.
+#[pyfunction]
+fn mask_corners(mask: PyReadonlyArray1<'_, u8>, rows: usize, cols: usize) -> PyResult<Vec<f64>> {
+    let m = sl(&mask)?;
+    check(m.len(), rows, cols)?;
+    Ok(match shadow::mask_corners(m, rows, cols) {
+        Some(c) => c.iter().flat_map(|p| [p.0, p.1]).collect(),
+        None => vec![],
+    })
+}
+
+/// `getSensorViewGeo(x_ul, y_ul, x_ur, y_ur, x_ll, y_ll, x_lr, y_lr)`: `[A, B, C, omiga_par, omiga_per]`.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn sensor_view_geo(x_ul: f64, y_ul: f64, x_ur: f64, y_ur: f64, x_ll: f64, y_ll: f64, x_lr: f64, y_lr: f64) -> Vec<f64> {
+    let g = shadow::get_sensor_view_geo(x_ul, y_ul, x_ur, y_ur, x_ll, y_ll, x_lr, y_lr);
+    vec![g.a, g.b, g.c, g.omiga_par, g.omiga_per]
+}
+
+/// `getRealCloudPosition(x, y, h, A, B, C, omiga_par, omiga_per, sensor_heigh_bias)` of arrays (`h` per pixel, doubles);
+/// `bias_single` says that the bias is a single in the .m (a DEM scene), and then so is `H = 705000 - bias`.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn real_position_landsat<'py>(
+    py: Python<'py>,
+    x: PyReadonlyArray1<'py, f64>,
+    y: PyReadonlyArray1<'py, f64>,
+    h: PyReadonlyArray1<'py, f64>,
+    geo: PyReadonlyArray1<'py, f64>,
+    sensor_heigh_bias: f64,
+    bias_single: bool,
+) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+    let (x, y, h, g) = (sl(&x)?, sl(&y)?, sl(&h)?, sl(&geo)?);
+    if x.len() != y.len() || x.len() != h.len() || g.len() != 5 {
+        return Err(PyValueError::new_err("x, y and h must have the same length and geo 5 values"));
+    }
+    let g = shadow::SensorViewGeo { a: g[0], b: g[1], c: g[2], omiga_par: g[3], omiga_per: g[4] };
+    let (mut xn, mut yn) = (Vec::with_capacity(x.len()), Vec::with_capacity(x.len()));
+    for k in 0..x.len() {
+        let (a, b) = shadow::get_real_cloud_position(x[k], y[k], h[k], &g, sensor_heigh_bias, bias_single);
+        xn.push(a);
+        yn.push(b);
+    }
+    Ok((PyArray1::from_vec(py, xn), PyArray1::from_vec(py, yn)))
+}
+
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let m = PyModule::new(py, "fmask_shadow")?;
+    m.add_function(wrap_pyfunction!(mask_corners, &m)?)?;
+    m.add_function(wrap_pyfunction!(sensor_view_geo, &m)?)?;
+    m.add_function(wrap_pyfunction!(real_position_landsat, &m)?)?;
     m.add("__doc__", "The cloud shadow step of the Fmask 4.7 port (for the comparison with GNU Octave)")?;
     m.add_function(wrap_pyfunction!(colon_f64, &m)?)?;
     m.add_function(wrap_pyfunction!(colon_f32, &m)?)?;

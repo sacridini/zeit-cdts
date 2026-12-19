@@ -874,6 +874,32 @@ The cloud, shadow and snow buffers of [`zeit.level2`](../api/preprocessing.md#le
 
 The no-data bit is also equal. The scene has only a few snow pixels (6 before the buffer), so the snow check is weak on the number of seeds, but the 60 m disc is exact. Radii of 4.5 pixels (45 m) show the truncation of `int(buffer / res)`. In this scene FORCE also flags 5.98 million pixels as cirrus (state 3), which Zeit's Fmask does not: that is a difference of the detection, not of the buffer. FORCE through `benchmarks/vs_originals/force_cube/run_force.sh` (its arguments 9 to 11 are the three buffers), the comparison `python benchmarks/vs_originals/level2_buffers.py CORE_RUN RUN:300/90/30 RUN:150/45/60`.
 
+### Fmask 4.7, Landsat branch, vs the original MATLAB
+
+The Landsat branch of Zeit's Fmask 4.7 (TM, ETM+ and OLI/TIRS, in `zeit_core::fmask`) was run against the original `.m` files of [Fmask 4.7](https://github.com/GERSL/Fmask) (GERSL, commit e32f5bd, MIT) in GNU Octave 11.3, on synthetic Landsat 30 m scenes with fixed seeds (`python benchmarks/vs_originals/fmask4_landsat.py`). The Octave side calls the real `.m` files in the order of `autoFmask.m`, with no change to them. The only copy is `NormalizeBT_rec.m`, made by the script, which adds two lines that record the samples and the fit.
+
+The seven scenes cover Landsat 8 (with the cirrus band) and Landsat 5 and 7 (without it), with and without a DEM, with a brightness temperature that follows the DEM and one that does not, warm and cold clouds at three heights, their shadows, snow, water, urban surface, saturation and no data. Two of them have few clear pixels, or much snow, so that the matching path changes. Each function was also fed with the Octave output of the stages before it.
+
+| Part of the Landsat branch | Result |
+|---|---|
+| `FmaskParameters` of the three sensors | equal |
+| `DetectSnow` (`bt < 1000`), `DetectPotentialPixels` (`bt < 2700`, no cirrus test without the band) | equal in every pixel, whiteness and HOT bit for bit |
+| `probwTemperature` | equal (single) |
+| `NormalizeBT` (stratified samples with the 450 m rule, `regress`, the lapse rate) | same samples (574, 730 and 567 in the three scenes with a lapse), same slope to 1e-14 relative, same p-value; the normalized BT differs by at most 4e-12 hundredths of a degree |
+| `problTemperature`, `t_templ`, `t_temph`, the land and water probabilities, the thresholds | equal, bit for bit in single; `t_templ` and `t_temph` agree to 1e-12 relative where the BT is normalized |
+| `DetectPotentialCloud` (cloud mask with the cold cloud test) | equal in every pixel |
+| `DetectPotentialFalsePositivePixels` with the BT (`graythresh`, `imbinarize`) | equal in every pixel |
+| `ErodeCommissons`, the potential shadow, `MatchCloudShadow` with the Landsat geometry (`getSensorViewGeo`, `getRealCloudPosition`, `Tsimilar = 0.3`, `Tbuffer = 0.95`), the buffers and `cs_final` | equal in every pixel |
+
+In all, 278 comparisons and 25,969,797 values, with no difference beyond the float noise of the fit. Octave took 81 minutes for the ten cases (its `rangesearch` in `NormalizeBT` takes about 15 minutes for each scene with a DEM); the Rust run takes 0.01 to 0.4 s for each scene.
+
+Four things in this comparison are not an exact copy of MATLAB, and the first two matter:
+
+- **`graythresh`.** Octave's `graythresh` takes a non-negative vector for a histogram, which MATLAB's does not, so it cannot be the oracle here. The Octave side uses a small `graythresh.m` written from the documentation of MATLAB (`im2uint8`, the 256-bin histogram and the Otsu level of `otsuthresh`), and Rust has its own version of the same description. So this part is checked against that description, not against MATLAB itself. The original `.m` gives `graythresh` a brightness temperature in hundredths of a degree, far above 1, so in practice only its sign counts: the level is 0.498 in every scene and the cold level is the lowest positive BT of the urban pixels. Zeit does the same.
+- **The random draw.** `rng(1); randperm` of MATLAB cannot be reproduced in Octave. Both sides use the same seeded generator (as in the shadow step), so the comparison is exact, but the samples are not MATLAB's.
+- **The fit.** `regress` solves by QR, Zeit by the closed form of the line, so the coefficients differ in the 14th digit. The p-value of Octave is `1 - fcdf`, which is 0 below about 1e-16; Zeit takes the upper tail of the incomplete beta.
+- **The input.** `nd2toarbt.m` of Landsat gives the TOA reflectance (times 10000) and the BT (degrees Celsius times 100) as float32 and does not round them. `read_landsat_l1` of Zeit gives them on FORCE's scale, rounded to integers (`int16`), and the Rust core takes `float32` of those. Both sides of this comparison got the same rounded values, so the difference between `nd2toarbt.m` and FORCE's input is not measured here. It is the rounding to a whole number (0.0001 of reflectance, 0.01 degrees) and it can move a pixel that sits exactly on a threshold.
+
 ### The coregistration vs AROSICS
 
 [`coregister`](../api/preprocessing.md#coregister) is a port of the global `COREG` of **AROSICS 1.14.0** (Scheffler et al. 2017; Apache-2.0), run here as it is in its own conda environment (`arosics-ref`, Python 3.14, GDAL 3.12, from conda-forge) by `benchmarks/vs_originals/arosics_driver.py`, on GeoTIFFs written by `benchmarks/vs_originals/arosics.py`, which then runs Zeit on the same files. AROSICS: `COREG(ref, tgt, ws=(256, 256), max_shift=5, max_iter=5, nodata=(nd, nd), align_grids=True, resamp_alg_deshift="cubic", ignore_errors=True)` and `calculate_spatial_shifts()`, then `correct_shifts()` for the aligned image. There is no satellite scene in the repository (the largest GeoTIFFs of `examples/data` are 25 x 25 pixels), so the pairs are synthetic, plus one of real image content: scikit-image's `camera` (512 x 512, 8 bit) with its copy moved by (2.3, -1.4) pixels (a cubic spline). The synthetic scenes are value noise (five octaves, 2-32 pixel features, 30 m cells) moved by known shifts.
