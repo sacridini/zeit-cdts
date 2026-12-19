@@ -823,6 +823,17 @@ Times, 8 threads: the plain Level 2 of FORCE 94 s, with GLANCE-7 reprojection an
 
 **What was not compared.** The merge of two scenes of the same sensor and day: no second scene was available, so the rule is a unit test written from FORCE's source (`tests/test_force_cube.py`). `OUTPUT_OVV` and the other products (`DST`, `VZN`, `HOT`, `AOD`, `WVP`) are not written; OVV is a JPEG with its own subsampling, lossy. Landsat scenes. A real scene: no real L1C granule was on disk, so the acceptance on a real one is still to do.
 
+### The mask buffers of `zeit.level2` vs FORCE
+
+The cloud, shadow and snow buffers of [`zeit.level2`](../api/preprocessing.md#level2) were compared with `force-l2ps` of **FORCE 3.11.00** (`DO_REPROJ = FALSE`, `DO_TILE = FALSE`, 8 threads) on the same synthetic Sentinel-2 L1C granule as the datacube comparison above (10980 x 10980 pixels at 10 m). This tests the shape and the radius of the dilation apart from the detection (which differs: Zeit's Fmask is not FORCE's cloud detection). FORCE was run once with `CLOUD_BUFFER = 300`, `SHADOW_BUFFER = 0`, `SNOW_BUFFER = 0`: its QAI gives the masks before the buffers (confident cloud: state 2; shadow bit; snow bit). Zeit's buffer was applied to those masks (`to_qai` with the three buffers) and compared with two other FORCE runs of the same scene:
+
+| FORCE run (cloud / shadow / snow, m) | Cloud ring (state 1) | Shadow bit | Snow bit |
+|:---|---:|---:|---:|
+| 300 / 90 / 30 | 5,508,698 pixels, 0 differ | 189,919 pixels, 0 differ | 151 pixels, 0 differ |
+| 150 / 45 / 60 | 2,600,396 pixels, 0 differ | 90,938 pixels, 0 differ | 563 pixels, 0 differ |
+
+The no-data bit is also equal. The scene has only a few snow pixels (6 before the buffer), so the snow check is weak on the number of seeds, but the 60 m disc is exact. Radii of 4.5 pixels (45 m) show the truncation of `int(buffer / res)`. In this scene FORCE also flags 5.98 million pixels as cirrus (state 3), which Zeit's Fmask does not: that is a difference of the detection, not of the buffer. FORCE through `benchmarks/vs_originals/force_cube/run_force.sh` (its arguments 9 to 11 are the three buffers), the comparison `python benchmarks/vs_originals/level2_buffers.py CORE_RUN RUN:300/90/30 RUN:150/45/60`.
+
 ### The coregistration vs AROSICS
 
 [`coregister`](../api/preprocessing.md#coregister) is a port of the global `COREG` of **AROSICS 1.14.0** (Scheffler et al. 2017; Apache-2.0), run here as it is in its own conda environment (`arosics-ref`, Python 3.14, GDAL 3.12, from conda-forge) by `benchmarks/vs_originals/arosics_driver.py`, on GeoTIFFs written by `benchmarks/vs_originals/arosics.py`, which then runs Zeit on the same files. AROSICS: `COREG(ref, tgt, ws=(256, 256), max_shift=5, max_iter=5, nodata=(nd, nd), align_grids=True, resamp_alg_deshift="cubic", ignore_errors=True)` and `calculate_spatial_shifts()`, then `correct_shifts()` for the aligned image. There is no satellite scene in the repository (the largest GeoTIFFs of `examples/data` are 25 x 25 pixels), so the pairs are synthetic, plus one of real image content: scikit-image's `camera` (512 x 512, 8 bit) with its copy moved by (2.3, -1.4) pixels (a cubic spline). The synthetic scenes are value noise (five octaves, 2-32 pixel features, 30 m cells) moved by known shifts.

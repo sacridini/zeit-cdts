@@ -218,9 +218,9 @@ fn run_fmask<'py>(
     Ok(out)
 }
 
-/// `to_qai` of the pieces of a result; returns the `i16` flags of the `(rows * factor) x (cols * factor)` grid.
+/// `to_qai` (with the shadow and snow buffers, 0 = off) of the pieces of a result; returns the `i16` flags of the `(rows * factor) x (cols * factor)` grid.
 #[pyfunction]
-#[pyo3(signature = (rows, cols, factor, resolution, mask, pcloud, water, psnow, pshadow, cloud_buffer_m = 300.0, n_jobs = 8))]
+#[pyo3(signature = (rows, cols, factor, resolution, mask, pcloud, water, psnow, pshadow, cloud_buffer_m = 300.0, n_jobs = 8, shadow_buffer_m = 0.0, snow_buffer_m = 0.0))]
 #[allow(clippy::too_many_arguments)]
 fn to_qai<'py>(
     py: Python<'py>,
@@ -235,13 +235,15 @@ fn to_qai<'py>(
     pshadow: PyReadonlyArray1<'py, u8>,
     cloud_buffer_m: f64,
     n_jobs: i32,
+    shadow_buffer_m: f64,
+    snow_buffer_m: f64,
 ) -> PyResult<Bound<'py, PyArray1<i16>>> {
     let n = rows * cols;
     let (m, c, w, s, h) = (sl(&mask)?, sl(&pcloud)?, sl(&water)?, sl(&psnow)?, sl(&pshadow)?);
     if factor < 1 || [m.len(), c.len(), w.len(), s.len(), h.len()].iter().any(|&l| l != n) {
         return Err(PyValueError::new_err("factor must be at least 1 and the arrays must have rows * cols values"));
     }
-    Ok(PyArray1::from_vec(py, py.detach(|| run::to_qai(rows, cols, factor, resolution, m, c, w, s, h, cloud_buffer_m, n_jobs))))
+    Ok(PyArray1::from_vec(py, py.detach(|| run::to_qai_buffers(rows, cols, factor, resolution, m, c, w, s, h, cloud_buffer_m, shadow_buffer_m, snow_buffer_m, n_jobs))))
 }
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {

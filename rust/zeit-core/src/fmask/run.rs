@@ -543,14 +543,60 @@ pub fn to_qai(
     cloud_buffer_m: f64,
     n_jobs: i32,
 ) -> Vec<i16> {
+    to_qai_buffers(rows, cols, factor, resolution, mask, pcloud, water, psnow, pshadow, cloud_buffer_m, 0.0, 0.0, n_jobs)
+}
+
+/// The radius in pixels of a buffer of `buffer_m` metres on a grid of `res` metres, as FORCE's `finalize_cloud` and
+/// `potential_cloud` compute it: `int r = buffer / res` (the parameter is a C `float`; the quotient is truncated).
+pub fn buffer_radius_px(buffer_m: f64, res: f64) -> usize {
+    if !(buffer_m > 0.0) || !(res > 0.0) {
+        return 0;
+    }
+    ((buffer_m as f32) as f64 / res) as usize
+}
+
+/// [`to_qai`] with FORCE's `SHADOW_BUFFER` and `SNOW_BUFFER` too (`cloud-ll.c`, `finalize_cloud` and
+/// `potential_cloud`). A buffer of 0 (or a radius that truncates to 0 pixels) is off: `to_qai_buffers` with both
+/// at 0 is exactly [`to_qai`].
+///
+/// * the radius of each buffer is [`buffer_radius_px`] on the QAI grid (`resolution / factor`), and the dilation is the
+///   midpoint circle of [`parallax::buffer`] with `force = true` (FORCE's `buffer_`).
+/// * shadow (`shadow_buffer_m > 0`): the shadow bit is the dilated `pshadow` (the observed pixels only), on every observed
+///   pixel, also under the confident cloud, as FORCE sets it independently of the cloud state. As in FORCE (the dilated
+///   layer replaces the original) a shadow pixel closer than the radius to the edge of the image is lost.
+/// * snow (`snow_buffer_m > 0`): the same with `psnow` and the snow bit.
+/// * the classes that are not buffered keep the rule of [`to_qai`] (shadow over snow over water, none under the
+///   confident cloud); water is not buffered.
+#[allow(clippy::too_many_arguments)]
+pub fn to_qai_buffers(
+    rows: usize,
+    cols: usize,
+    factor: usize,
+    resolution: f64,
+    mask: &[u8],
+    pcloud: &[u8],
+    water: &[u8],
+    psnow: &[u8],
+    pshadow: &[u8],
+    cloud_buffer_m: f64,
+    shadow_buffer_m: f64,
+    snow_buffer_m: f64,
+    n_jobs: i32,
+) -> Vec<i16> {
     let n = rows * cols;
     assert!(factor >= 1 && mask.len() == n && pcloud.len() == n && water.len() == n && psnow.len() == n && pshadow.len() == n);
     let (fr, fc) = (rows * factor, cols * factor);
     let fine = |i: usize, j: usize| (i / factor) * cols + j / factor;
-    // the confident cloud on the QAI grid, then its buffer
-    let cloud_fine: Vec<bool> = (0..fr * fc).into_par_iter().map(|p| pcloud[fine(p / fc, p % fc)] == 1 && mask[fine(p / fc, p % fc)] != 0).collect();
-    let r = (cloud_buffer_m / (resolution / factor as f64)).round().max(0.0) as usize;
+    let res = resolution / factor as f64;
+    // a class on the QAI grid, observed pixels only
+    let core = |layer: &[u8]| -> Vec<bool> { (0..fr * fc).into_par_iter().map(|p| layer[fine(p / fc, p % fc)] == 1 && mask[fine(p / fc, p % fc)] != 0).collect() };
+    let cloud_fine = core(pcloud);
+    let r = buffer_radius_px(cloud_buffer_m, res);
     let ring = if r > 0 { Some(parallax::buffer(&cloud_fine, fc, fr, r, true, n_jobs)) } else { None };
+    let r_shd = buffer_radius_px(shadow_buffer_m, res);
+    let shd_ring = if r_shd > 0 { Some(parallax::buffer(&core(pshadow), fc, fr, r_shd, true, n_jobs)) } else { None };
+    let r_snw = buffer_radius_px(snow_buffer_m, res);
+    let snw_ring = if r_snw > 0 { Some(parallax::buffer(&core(psnow), fc, fr, r_snw, true, n_jobs)) } else { None };
     let mut out = vec![0i16; fr * fc];
     out.par_chunks_mut(fc).enumerate().for_each(|(i, row)| {
         for (j, v) in row.iter_mut().enumerate() {
@@ -559,6 +605,17 @@ pub fn to_qai(
             if mask[c] == 0 {
                 qai::set_off(v, true);
                 continue;
+            }
+            // the buffered classes are independent of the cloud state, as in FORCE
+            if let Some(s) = &shd_ring {
+                if s[p] {
+                    set_field(v, qai::BIT_SHD, 1, 1);
+                }
+            }
+            if let Some(s) = &snw_ring {
+                if s[p] {
+                    set_field(v, qai::BIT_SNW, 1, 1);
+                }
             }
             if cloud_fine[p] {
                 set_field(v, qai::BIT_CLD, 2, 2);
@@ -570,9 +627,13 @@ pub fn to_qai(
                 }
             }
             if pshadow[c] == 1 {
-                set_field(v, qai::BIT_SHD, 1, 1);
+                if shd_ring.is_none() {
+                    set_field(v, qai::BIT_SHD, 1, 1);
+                }
             } else if psnow[c] == 1 {
-                set_field(v, qai::BIT_SNW, 1, 1);
+                if snw_ring.is_none() {
+                    set_field(v, qai::BIT_SNW, 1, 1);
+                }
             } else if water[c] == 1 {
                 set_field(v, qai::BIT_WTR, 1, 1);
             }

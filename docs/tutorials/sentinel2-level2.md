@@ -97,7 +97,7 @@ red = red.where(red != -9999) / 10000
 | 13 | Slope | the slope is above 2 degrees |
 | 14 | Water vapour fill | the water vapour of the pixel is the scene's average |
 
-The cloud buffer of the QAI is 300 m, as in FORCE, and Zeit's Fmask never marks cirrus. A clear-sky mask, then, is a few bit operations:
+The cloud buffer of the QAI is 300 m by default, as in FORCE (`cloud_buffer=`; `shadow_buffer=` and `snow_buffer=` are off by default), and Zeit's Fmask never marks cirrus. A clear-sky mask, then, is a few bit operations:
 
 ```python
 q = l2.qai
@@ -135,6 +135,7 @@ fmask = zeit.qa_to_fmask(l2.qai, "force")     # 0 clear, 1 water, 2 shadow, 3 sn
 | `fmask` | `True` | Runs Zeit's Fmask when `flags` is `None`. `False` runs no cloud detection: there is no cloud flag, and `dst` is 32767 in the whole image |
 | `gswo` | `None` | Global Surface Water Occurrence (percent) for the Fmask, put on the 20 m grid by nearest neighbour |
 | `fmask_compat` | `False` | `True` reproduces three oddities of the original Fmask 4.7 code; the default corrects them |
+| `cloud_buffer`, `shadow_buffer`, `snow_buffer` | `300.0`, `0.0`, `0.0` | FORCE's `CLOUD_BUFFER`, `SHADOW_BUFFER` and `SNOW_BUFFER`, in metres (`0` is off) |
 | `dem_resampling` | `"bilinear"` | The resampling of the DEM onto the grid of the scene (FORCE's default) |
 | `n_jobs` | `8` | Threads of the correction, the Fmask and the JPEG 2000 decoder |
 | `merge` | `None` | `"regression"` or `"improphe"`: FORCE's resolution merge (`RES_MERGE`), the red edge 1-3, B8A, SWIR1 and SWIR2 predicted at 10 m from green, red and the broad NIR, on the TOA reflectance before the correction (see [below](#merge-the-20-m-bands-and-coregister)) |

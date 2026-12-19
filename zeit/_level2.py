@@ -206,6 +206,16 @@ def _view_angles_20m(safe: Safe, desc: Dict[str, Any], rows: int, cols: int, n_j
     return out[0], out[1], missing
 
 
+def _buffer_m(name: str, value: Any) -> float:
+    """A buffer distance in metres: a finite number that is not negative (0 switches the buffer off)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+        raise TypeError(f"{name} must be a number of metres, got {value!r}")
+    v = float(value)
+    if not np.isfinite(v) or v < 0:
+        raise ValueError(f"{name} must be a finite number of metres, 0 or more, got {value!r}")
+    return v
+
+
 def fmask_flags(
     safe: Safe,
     desc: Dict[str, Any],
@@ -215,6 +225,9 @@ def fmask_flags(
     gswo: Any = None,
     compat: bool = False,
     n_jobs: int = 8,
+    cloud_buffer: float = 300.0,
+    shadow_buffer: float = 0.0,
+    snow_buffer: float = 0.0,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
     """The cloud, shadow, snow and water bits of the QAI (``int16`` ``(nrows, ncols)``, 10 m) from Zeit's own Fmask 4.7
     (``zeit._core.fmask_run``), and a dict of what it did.
@@ -226,9 +239,13 @@ def fmask_flags(
     negative as the XML gives them) and the old one (the DN itself) before. The sun is the ``Mean_Sun_Angle`` of the
     ``MTD_TL.xml`` (one pair for the scene, as the Fmask uses) and the view angles those of B8A per pixel, in hundredths of a
     degree. ``dem`` (a raster, or an array on the 20 m grid or the 10 m one, in metres) gives the DEM, its slope and aspect;
-    ``DEM_NODATA`` is NaN to the Fmask. ``gswo`` (a raster or a ``uint8`` array of the 20 m grid, percent) is optional. The
-    cloud buffer of the output is 300 m and cirrus is never flagged (as in FORCE).
+    ``DEM_NODATA`` is NaN to the Fmask. ``gswo`` (a raster or a ``uint8`` array of the 20 m grid, percent) is optional.
+    ``cloud_buffer``, ``shadow_buffer`` and ``snow_buffer`` are FORCE's ``CLOUD_BUFFER``, ``SHADOW_BUFFER`` and ``SNOW_BUFFER`` in
+    metres (see ``level2``); cirrus is never flagged.
     """
+    cloud_buffer = _buffer_m("cloud_buffer", cloud_buffer)
+    shadow_buffer = _buffer_m("shadow_buffer", shadow_buffer)
+    snow_buffer = _buffer_m("snow_buffer", snow_buffer)
     fr = _core.fmask_run
     nr, nc = desc["nrows"], desc["ncols"]
     if dn.shape != (len(BAND_NAMES), nr, nc):
@@ -275,7 +292,8 @@ def fmask_flags(
     r = fr.run_fmask(rows, cols, toa["blue"], toa["green"], toa["red"], toa["nir"], toa["swir1"], toa["swir2"], toa["cirrus"],
                      toa["satu_blue"], toa["satu_green"], toa["satu_red"], vza.ravel(), vaa.ravel(), zen, azi, compat, False,
                      b7=toa["b7"], b8=toa["b8"], **kw)
-    q = fr.to_qai(rows, cols, 2, 20.0, r["mask"], r["pcloud"], r["water"], r["psnow"], r["pshadow"], 300.0, int(n_jobs))
+    q = fr.to_qai(rows, cols, 2, 20.0, r["mask"], r["pcloud"], r["water"], r["psnow"], r["pshadow"], cloud_buffer, int(n_jobs),
+                  shadow_buffer, snow_buffer)
     flags = np.ascontiguousarray(q, dtype=np.int16).reshape(nr, nc)
 
     obs = np.asarray(r["mask"]).astype(bool)
@@ -286,7 +304,7 @@ def fmask_flags(
         observed=float(obs.mean()), cloud=frac(r["pcloud"]), shadow=frac(r["pshadow"]), snow=frac(r["psnow"]), water=frac(r["water"]),
         baseline=baseline, route="baseline04" if new else "legacy", sun_zenith=zen, sun_azimuth=azi,
         view_band="B8A", view_missing=vmiss, dem=dem is not None, gswo=gswo is not None, compat=bool(compat),
-        grid=(rows, cols), cloud_buffer_m=300.0,
+        grid=(rows, cols), cloud_buffer_m=cloud_buffer, shadow_buffer_m=shadow_buffer, snow_buffer_m=snow_buffer,
     )
     return flags, info
 
@@ -435,6 +453,9 @@ def _level2_arrays(
     reference: Any = None,
     coreg_band: str = "BROADNIR",
     coreg_ref_band: Any = None,
+    cloud_buffer: float = 300.0,
+    shadow_buffer: float = 0.0,
+    snow_buffer: float = 0.0,
 ) -> Dict[str, Any]:
     """The Level 2 products of the scene: ``boa`` ``(10, nrows, ncols)`` ``int16`` (reflectance x 10000, ``-9999`` no data),
     ``qai``, ``dst``, ``vzn``, ``hot``, ``aod``, ``wvp`` ``(nrows, ncols)`` ``int16``, the scene's water vapour and AOD, the
@@ -452,6 +473,8 @@ def _level2_arrays(
     found and ``out["merge"]`` the method.
     """
     _check_merge_coreg(merge, reference, coreg_band)
+    for name, v in ("cloud_buffer", cloud_buffer), ("shadow_buffer", shadow_buffer), ("snow_buffer", snow_buffer):
+        _buffer_m(name, v)
     s = safe if isinstance(safe, Safe) else Safe(safe)
     desc = s.describe()
     nr, nc = desc["nrows"], desc["ncols"]
@@ -462,7 +485,8 @@ def _level2_arrays(
     if flags is None and fmask:
         # the raster is warped straight to the 20 m grid; an array given instead is decimated
         flags, info = fmask_flags(s, desc, dn, dem=dem if dem is not None and not isinstance(dem, np.ndarray) else dem_array,
-                                  gswo=gswo, compat=fmask_compat, n_jobs=n_jobs)
+                                  gswo=gswo, compat=fmask_compat, n_jobs=n_jobs,
+                                  cloud_buffer=cloud_buffer, shadow_buffer=shadow_buffer, snow_buffer=snow_buffer)
     lon, lat = geography if geography is not None else geo_tables(s, desc)
     f = np.zeros(0, dtype=np.int16) if flags is None else np.ascontiguousarray(flags, dtype=np.int16).ravel()
     d = np.zeros(0, dtype=np.float32) if dem_array is None else np.ascontiguousarray(dem_array, dtype=np.float32).ravel()
@@ -551,6 +575,9 @@ def level2(
     reference: Any = None,
     coreg_band: str = "BROADNIR",
     coreg_ref_band: Any = None,
+    cloud_buffer: float = 300.0,
+    shadow_buffer: float = 0.0,
+    snow_buffer: float = 0.0,
 ):
     """The atmospheric correction of a Sentinel-2 Level 1C scene to surface reflectance: FORCE's ``force-l2ps``.
 
@@ -598,6 +625,20 @@ def level2(
         Optional Global Surface Water Occurrence raster (percent) for the Fmask, put on the 20 m grid by nearest neighbour.
     fmask_compat
         ``True`` reproduces three oddities of the original Fmask 4.7 code; the default corrects them.
+    cloud_buffer
+        FORCE's ``CLOUD_BUFFER``, in metres (default 300, FORCE's example value): the width of the "less confident cloud" ring
+        (cloud state 1 of the ``qai``) around the confident cloud (state 2). The radius in pixels is ``int(cloud_buffer / 10)``
+        on the 10 m grid and the shape is FORCE's midpoint circle (``zeit.buffer_mask(..., force=True)``). ``0`` has no ring.
+    shadow_buffer
+        FORCE's ``SHADOW_BUFFER``, in metres (default 0: no buffer; FORCE's example value is 90): the shadow of the Fmask is
+        dilated and the dilated shadow sets the shadow bit of the ``qai``, also on cloud pixels, as FORCE does. The Fmask
+        has its own 3 pixel (60 m) shadow buffer, which stays; this one comes on top of it. Shadow pixels closer to the edge of the image than the
+        radius are lost, as in FORCE.
+    snow_buffer
+        FORCE's ``SNOW_BUFFER``, in metres (default 0: no buffer; FORCE's example value is 30): the same for the snow bit.
+        All three are used only when the Fmask runs (not with ``flags=`` or ``fmask=False``). They must be numbers of 0 or more;
+        FORCE's ``CIRRUS_BUFFER`` is not offered because Zeit does not flag cirrus. ``attrs`` has them as ``fmask_cloud_buffer_m``,
+        ``fmask_shadow_buffer_m`` and ``fmask_snow_buffer_m``.
     dem_resampling
         The resampling of the DEM onto the grid of the scene: ``"bilinear"`` (FORCE's default), ``"nearest"``, ``"cubic"``...
     n_jobs
@@ -641,7 +682,7 @@ def level2(
     Raises
     ------
     ValueError
-        ``topography=True`` without ``dem``; a ``merge`` that is not ``"regression"``, ``"improphe"`` or ``"starfm"``; a ``coreg_band`` that is not a band.
+        ``topography=True`` without ``dem``; a ``merge`` that is not ``"regression"``, ``"improphe"`` or ``"starfm"``; a ``coreg_band`` that is not a band; a buffer that is negative, not finite or not a number.
 
     Notes
     -----
@@ -683,7 +724,8 @@ def level2(
     out = _level2_arrays(safe, dem=dem, flags=flags, dobrdf=brdf, dotopo=topography, doaod=aod, doenv=adjacency,
                          domulti=multiple_scattering, erase_cloud=erase_cloud, dem_resampling=dem_resampling,
                          n_jobs=n_jobs, fmask=fmask, gswo=gswo, fmask_compat=fmask_compat, merge=merge, reference=reference,
-                         coreg_band=coreg_band, coreg_ref_band=coreg_ref_band)
+                         coreg_band=coreg_band, coreg_ref_band=coreg_ref_band,
+                         cloud_buffer=cloud_buffer, shadow_buffer=shadow_buffer, snow_buffer=snow_buffer)
     desc = out["desc"]
     nr, nc = desc["nrows"], desc["ncols"]
     res = float(desc["res"])

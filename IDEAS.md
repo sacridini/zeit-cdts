@@ -4803,6 +4803,30 @@ definição (WKT, origem geográfica, tamanho do tile; o que o `force-cube-init`
 - A lista de tiles permitidos do GLANCE7 **não** é usada pelo `tile_level2`, conforme o fonte.
   Só os módulos de nível superior a usam. O Zeit segue o fonte.
 
+**29i: o que foi feito (2026-12-19, sem release)**
+
+- `zeit.level2(..., cloud_buffer=300.0, shadow_buffer=0.0, snow_buffer=0.0)` em metros, como o
+  `CLOUD_BUFFER`, `SHADOW_BUFFER` e `SNOW_BUFFER` do FORCE (`finalize_cloud` e `potential_cloud`
+  do `cloud-ll.c`).
+  - Raio `int(buffer/10)` truncado, círculo do ponto médio do `buffer_`.
+  - A sombra e a neve dilatadas marcam o bit em todo pixel observado, também sob nuvem, como o
+    FORCE faz.
+  - `0` desliga. Os padrões reproduzem a saída de antes bit a bit.
+  - O FORCE do exemplo usa 90 e 30. Trocar os padrões é decisão a tomar.
+  - `level2_series(level2_kw=)` repassa os buffers, e o digest do marker inclui os novos.
+- **Contra o FORCE** (`benchmarks/vs_originals/level2_buffers.py`, mesma granule sintética da
+  29h): a dilatação do Zeit sobre as máscaras do próprio FORCE (rodada 300/0/0) reproduz as
+  rodadas 300/90/30 e 150/45/60 com 0 pixels diferentes no anel de nuvem, na sombra, na neve e no
+  bit off.
+- **`CLOUD_THRESHOLD`** só age no teste de probabilidade do Landsat (`cloud-ll.c:1778`). No S2 o
+  FORCE usa o teste de paralaxe. **`SHADOW_THRESHOLD`** é do `shadow_matching` do FORCE. O Fmask
+  4.7 do Zeit não tem equivalente para nenhum dos dois, então nenhum foi exposto, e isso está na
+  doc.
+- **Cirrus:** o FORCE marca cirrus (estado 3) pela B10 e tem `CIRRUS_BUFFER`; o Fmask do Zeit
+  nunca marca cirrus. O comentário antigo "as in FORCE" estava errado e foi corrigido.
+  `cirrus_buffer` não foi criado, porque sem detecção não teria efeito. Portar a detecção de
+  cirrus do FORCE muda o QAI padrão: fica como ideia, só se pedida.
+
 **29i, os parâmetros de máscara do `level2`.** Hoje o buffer de nuvem fica fixo em 300 m (o valor
 destes `.prm`) e o Fmask do Zeit usa os parâmetros do S2.
 

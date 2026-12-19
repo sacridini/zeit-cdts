@@ -179,7 +179,7 @@ def test_the_flags_have_the_scene_shape_and_the_fmask_gets_the_angles_dem_and_bu
     assert (args[12], args[13]) == (43.5, 38.5)                                                      # the mean sun angle
     assert np.isnan(kw["dem"][0]) and kw["dem"][1] == 800.0 and kw["gswo"].dtype == np.uint8
     assert calls["slope"][3] == 20.0 and set(kw) >= {"dem", "slope", "aspect", "gswo", "b7", "b8"}
-    assert calls["qai"][2:4] == (2, 20.0) and calls["qai"][4][-2:] == (300.0, 8)
+    assert calls["qai"][2:4] == (2, 20.0) and calls["qai"][4][-4:] == (300.0, 8, 0.0, 0.0)
     assert info["sum_clr"] == 1234 and info["cloud"] == 0.25 and info["shadow"] == 0 and info["route"] == "baseline04"
     assert info["dem"] and info["gswo"] and info["view_missing"] == 0.25
     # without DEM and GSWO the Fmask gets none
@@ -262,7 +262,8 @@ def test_level2_maps_the_public_parameters_to_the_engine(monkeypatch):
     assert safe == "scene.SAFE"
     assert kw == dict(dem="dem.tif", flags=flags, dobrdf=False, dotopo=False, doaod=False, doenv=False, domulti=False,
                       erase_cloud=True, dem_resampling="nearest", n_jobs=3, fmask=False, gswo="g.tif", fmask_compat=True,
-                      merge=None, reference=None, coreg_band="BROADNIR", coreg_ref_band=None)
+                      merge=None, reference=None, coreg_band="BROADNIR", coreg_ref_band=None,
+                      cloud_buffer=300.0, shadow_buffer=0.0, snow_buffer=0.0)
     calls.clear()
     _level2.level2("scene.SAFE", "dem.tif")
     kw = calls[0][1]
