@@ -5036,6 +5036,37 @@ LUT no `l2.rs`. A entrada da cena é que só aceita o Sentinel-2:
 - Depois a parte 4, o aceite em cena real contra o `force-l2ps`, que precisa das credenciais da
   AWS do usuário.
 
+**29j parte 3a: o que foi feito (2026-12-20, sem release).** O ramo Landsat do Level 1 do FORCE
+no core, em `rust/zeit-core/src/landsat_l1.rs`:
+
+- `parse_metadata` lê o `MTL.txt` como o `parse_metadata_landsat` (`meta-ll.c`):
+  - `fgets` de 1024 bytes e `strtok_r` em ` =":`, com cada par vizinho de palavras lido como
+    (tag, valor);
+  - a regra "só grava se ainda é fill", então vale o primeiro valor de uma tag repetida;
+  - no Collection 2, os `FILE_NAME_BAND_*` que vêm antes do `SPACECRAFT_ID` não contam;
+  - o sufixo `_VCID_1` do ETM+, os K1/K2 padrão do L4, L5 e L7, o tier e o `check_metadata`. O
+    quirk do C é mantido: ele testa o `lmax` duas vezes e nunca o `lmin`.
+- O `meta::Cal` ganhou `lmax`, `lmin`, `qmax`, `qmin`, `rmul`, `k1`, `k2` e `fill`. O S2 não muda.
+- O `bounds_level1` e o `impulse_noise_level1` reproduzem os quirks do C:
+  - a ordem dos `break` e o `tvalid` (o erro de térmica zerada);
+  - o QAI muda durante a varredura;
+  - o segundo maior desvio padrão só é atualizado por um novo máximo.
+- O `convert_level1` faz a TOA e a BT com os tipos do C. O zênite é o `cZEN` da célula grossa do
+  `xy_sun`, ou seja, o sol por célula, não o da cena. Uma reflectância menor que `FLT_MIN` vira
+  sem-dado e marca o pixel como off; na banda cirrus vira 0. O ramo antigo pelo E0 está portado,
+  mas o `check_metadata` do C o torna inalcançável.
+- O binding é `zeit._core.landsat_l1.run`. A API pública vem na 3c.
+- Comparação com as funções C do FORCE (`benchmarks/vs_originals/force_l1_landsat.py`):
+  - o harness `force_l1/main_landsat.c`, ligado aos objetos do `force-l2ps`, roda o
+    `parse_metadata` real, o `bounds_level1`, o `sun_target_view` e o `convert_level1`, este
+    com o `cZEN` do próprio C;
+  - 15 cenas sintéticas: C2 L4, L5, L7, L8 e L9; C1 L5 e L7; tiers; sol baixo; térmica zerada;
+    12 aceitas × 4 rodadas (buffer e impulse ligados e desligados);
+  - 106.168.726 valores, 0 diferenças: metadados, QAI depois do bounds, QAI final sem o bit de
+    sol baixo, TOA e BT, e as 6 recusas.
+- Testes: `cargo test landsat_l1` (14) e `tests/test_landsat_l1_core.py` (8).
+- Próximo: a 3b, o `level2_scene` genérico pelo sensor.
+
 **29k, a detecção de cirrus do FORCE no `level2`** (pedida pelo usuário em 2026-12-19 para
 registro; ainda não começada). Hoje o Fmask do Zeit nunca marca cirrus (estado 3 do QAI). O
 FORCE marca, e na granule sintética da 29h foram 5,98 milhões de pixels.

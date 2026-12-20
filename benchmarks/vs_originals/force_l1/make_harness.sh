@@ -31,4 +31,10 @@ g++ -fopenmp -o "$OUT/l1_harness" "$OUT/main.o" $OBJS \
   -Wl,--allow-multiple-definition \
   -L"$CONDA_PREFIX/lib" -l:libgsl.a "$GSLCBLAS_A" $(gdal-config --libs) -Wl,-rpath="$CONDA_PREFIX/lib" -lm
 echo "built $OUT/l1_harness (GSL $(gsl-config --version))"
+# the Landsat harness: the same objects, main_landsat.c (it also runs sun_target_view, from sunview-ll.o)
+gcc -O3 -Wall -fopenmp -I"$CONDA_PREFIX/include" -I"$MODS/lower-level" -c -o "$OUT/main_landsat.o" "$HERE/main_landsat.c"
+g++ -fopenmp -o "$OUT/l1_landsat_harness" "$OUT/main_landsat.o" $OBJS \
+  -Wl,--allow-multiple-definition \
+  -L"$CONDA_PREFIX/lib" -l:libgsl.a "$GSLCBLAS_A" $(gdal-config --libs) -Wl,-rpath="$CONDA_PREFIX/lib" -lm
+echo "built $OUT/l1_landsat_harness"
 ldd "$OUT/l1_harness" | grep -i 'gsl\|blas' || echo "no shared GSL or BLAS in the executable (static)"

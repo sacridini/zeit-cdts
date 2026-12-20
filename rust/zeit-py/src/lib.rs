@@ -41,6 +41,7 @@ mod imad;
 mod improphe;
 mod knndm;
 mod l2scene;
+mod landsat_l1;
 mod landtrendr;
 mod mannkendall;
 mod mnf;
@@ -142,6 +143,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_submodule(m, &fmask_shadow::module(m.py())?)?;
     add_submodule(m, &l2scene::module(m.py())?)?;
     add_submodule(m, &s2l1c::module(m.py())?)?;
+    add_submodule(m, &landsat_l1::module(m.py())?)?;
     add_submodule(m, &gas::module(m.py())?)?;
     add_submodule(m, &topo::module(m.py())?)?;
     add_submodule(m, &topocorr::module(m.py())?)?;

@@ -342,7 +342,7 @@ mod tests {
             tile_id: None,
         };
         let meta = Meta {
-            cal: (0..NB).map(|b| Cal { rsr_band: rsr_start + b, radd: -1000.0 }).collect(),
+            cal: (0..NB).map(|b| Cal { rsr_band: rsr_start + b, radd: -1000.0, ..Cal::default() }).collect(),
             s2: tile.s2.clone(),
         };
         L1c { product, tile, meta, refsys_id: "T23LKC".into() }

@@ -49,6 +49,7 @@ pub mod improphe;
 pub mod knndm;
 pub mod l2;
 pub mod l2scene;
+pub mod landsat_l1;
 pub mod landtrendr;
 pub mod lasso;
 pub mod mann_kendall;

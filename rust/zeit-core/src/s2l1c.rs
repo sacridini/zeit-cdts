@@ -95,13 +95,17 @@ fn bad<T>(m: &str) -> Result<T, S2L1cError> {
 
 /// The lines as `fgets(buffer, NPOW_13, fp)` reads them: at most 8191 bytes, ending after a newline.
 fn c_lines(xml: &[u8]) -> impl Iterator<Item = &[u8]> {
-    const NPOW_13: usize = 8192;
+    c_lines_n(xml, 8192)
+}
+
+/// The lines as `fgets(buffer, size, fp)` reads them: at most `size - 1` bytes, ending after a newline.
+pub(crate) fn c_lines_n(xml: &[u8], size: usize) -> impl Iterator<Item = &[u8]> {
     let mut pos = 0usize;
     std::iter::from_fn(move || {
         if pos >= xml.len() {
             return None;
         }
-        let end = (pos + NPOW_13 - 1).min(xml.len());
+        let end = (pos + size - 1).min(xml.len());
         let stop = xml[pos..end]
             .iter()
             .position(|&c| c == b'\n')
@@ -120,7 +124,7 @@ fn words(line: &[u8]) -> Vec<&[u8]> {
 }
 
 /// `atoi`.
-fn atoi(s: &[u8]) -> i32 {
+pub(crate) fn atoi(s: &[u8]) -> i32 {
     let mut i = 0;
     while i < s.len() && matches!(s[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
         i += 1;
@@ -139,7 +143,7 @@ fn atoi(s: &[u8]) -> i32 {
 }
 
 /// `atof`: the longest prefix that is a number (`strtod`), 0 if there is none.
-fn atof(s: &[u8]) -> f64 {
+pub(crate) fn atof(s: &[u8]) -> f64 {
     let mut i = 0;
     while i < s.len() && matches!(s[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
         i += 1;
@@ -763,6 +767,7 @@ pub fn parse_metadata(
         .map(|b| Cal {
             rsr_band: product.rsr_start + b,
             radd: product.radd[b],
+            ..Cal::default()
         })
         .collect();
     let meta = Meta {
