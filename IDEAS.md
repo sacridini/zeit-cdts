@@ -5065,6 +5065,30 @@ no core, em `rust/zeit-core/src/landsat_l1.rs`:
   - 106.168.726 valores, 0 diferenças: metadados, QAI depois do bounds, QAI final sem o bit de
     sol baixo, TOA e BT, e as 6 recusas.
 - Testes: `cargo test landsat_l1` (14) e `tests/test_landsat_l1_core.py` (8).
+- **Bugs do C corrigidos, não reproduzidos** (decisão do usuário em 2026-12-20: "se for um bug
+  podemos arrumar sim e não reproduzir o erro"). Não há chave de compatibilidade.
+  1. O `check_metadata` testa o `lmax` duas vezes e nunca o `lmin`: o Zeit testa o `lmin`.
+  2. Uma cena C2 T1 ficava com o tier -32768, porque o C2 não tem `DATA_TYPE`. Agora a
+     `COLLECTION_CATEGORY` dá T1 = 1, T2 = 2, RT = 3, e vence o `DATA_TYPE`.
+  3. No `impulse_noise_level1`, o "segundo maior" desvio padrão só mudava com um novo máximo.
+     Agora é o segundo maior de verdade.
+  4. Uma reflectância ×10000 acima do `short` dava a volta pela conversão do gcc. Agora fica em
+     32767, como o FORCE já faz na temperatura.
+- Ficam como no C, por não serem bugs:
+  - vale o primeiro valor de uma tag repetida;
+  - a primeira lista de nomes do C2 é ignorada;
+  - o QAI muda durante a varredura do ruído de impulso;
+  - reflectância negativa vira off, e na cirrus vira 0;
+  - o ramo pela E0 é inalcançável.
+- O `force_l1_landsat.py` explica cada diferença pela sua classe e falha em qualquer outra.
+  Ganhou uma cena sem `RADIANCE_MINIMUM`. Total de 106.168.727 valores:
+  - 119.989 diferenças esperadas, das quais 11.460 são pixels do ruído de impulso, refeitos em
+    Python com as duas regras e 0 erros, e 45.342 são valores presos em 32767;
+  - 0 diferenças sem explicação.
+- **Pendente, só se o usuário pedir:** o mesmo estouro do `short` existe na conversão do S2
+  (`s2l1c.rs`) e em 12 pontos de `l2.rs` (o `c_short`). Essa cadeia já foi validada bit a bit
+  contra o `force-l2ps`, e corrigir lá exige refazer o `force_l1.py`, o `force_l2.py` e o
+  `force_l2ps_real.py` com as diferenças explicadas.
 - Próximo: a 3b, o `level2_scene` genérico pelo sensor.
 
 **29k, a detecção de cirrus do FORCE no `level2`** (pedida pelo usuário em 2026-12-19 para

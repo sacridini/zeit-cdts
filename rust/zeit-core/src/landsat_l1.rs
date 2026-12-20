@@ -31,6 +31,22 @@
 //! corner and date of the image, which the C does not check (it would read the uninitialised `date_t` and the defaults of
 //! the new brick), are required here. A tag that sets the size of the brick before `SPACECRAFT_ID` crashes the C (the brick
 //! does not exist yet); here the value is kept.
+//!
+//! Where FORCE's C has a bug, Zeit fixes it instead of reproducing it (four places, no compatibility switch):
+//!
+//! * `check_metadata` tests `lmax` twice and never `lmin`: here a missing `lmin` is an error ("error in Lmin").
+//! * The tier of a Collection 2 file: the C sets it only from `DATA_TYPE`/`PRODUCT_TYPE` (absent in Collection 2) and lowers
+//!   it from `COLLECTION_CATEGORY` (`T2` is 2, `RT` 3), so a `T1` scene keeps the fill value; here `T1` is tier 1, and the
+//!   category wins over the product type.
+//! * `impulse_noise_level1` updates the second largest standard deviation only when a new maximum is found (sd = [10, 40,
+//!   30] gives 10 instead of 30); here it is the true second largest of the three.
+//! * `convert_level1`: the C's `(short)(tmp * scale)` of a reflectance wraps when it exceeds the range of a `short` (very
+//!   low sun); here it is clamped to `SHRT_MAX` (32767), the rule FORCE itself uses for the temperature.
+//!
+//! Still reproduced as the C does: the first value of a repeated tag wins, the first list of file names of Collection 2 is
+//! ignored, the rest of the `DATE_ACQUIRED` line is not read, the QAI changes during the impulse noise scan (a pixel set
+//! off leaves the neighbourhood of the later ones), a reflectance of zero or less sets the pixel off (the cirrus band gets
+//! 0), and the old style branch with `E0` is unreachable from a file.
 
 use crate::atc::{Atc, Dn, C_ZEN, FORCE_NO_DATA};
 use crate::gas::ji2p;
@@ -132,8 +148,8 @@ pub struct LandsatL1 {
     pub lid: i32,
     pub sensor: String,
     /// `meta->dtype` (bits of the digital numbers, 8 or 16), `meta->sat` (the saturation value) and `meta->tier`
-    /// (1 for `L1T`/`L1TP` of `DATA_TYPE`/`PRODUCT_TYPE`, 2 for `L1G`..., and `COLLECTION_CATEGORY` `T2` is 2, `RT` 3; -32768
-    /// if neither tag says: a Collection 2 `T1` file).
+    /// (1 for `L1T`/`L1TP` of `DATA_TYPE`/`PRODUCT_TYPE`, 2 for `L1G`...; `COLLECTION_CATEGORY` `T1` is 1, `T2` 2, `RT` 3
+    /// and wins over the product type; -32768 if neither tag says. FORCE's C leaves a Collection 2 `T1` file at -32768).
     pub dtype: i32,
     pub sat: i32,
     pub tier: i32,
@@ -321,6 +337,7 @@ pub fn parse_metadata(mtl: &[u8], d_level1: &str, max_tier: i32) -> Result<Lands
     let mut lid = 0i32;
     let (mut path, mut row) = (0i32, 0i32);
     let (mut dtype, mut sat, mut tier) = (FILL_I, FILL_I, FILL_I);
+    let mut cat_tier: Option<i32> = None;
     let mut nb = 0usize;
     let mut b_temp = 0usize;
     let mut cal: Vec<Cal> = Vec::new();
@@ -393,13 +410,21 @@ pub fn parse_metadata(mtl: &[u8], d_level1: &str, max_tier: i32) -> Result<Lands
                     2
                 };
             } else if tag == b"COLLECTION_CATEGORY" {
-                // tier level
+                // tier level (Zeit fixes the C: `T1` is tier 1, the C leaves a Collection 2 T1 file at the fill value);
+                // the category wins over the product type wherever the two tags are, and the highest of a repeated tag
+                // stays (the C only lowers the tier, never raises it)
                 let v = need(cur)?;
-                if contains(v, b"T2") {
-                    tier = 2;
-                }
-                if contains(v, b"RT") {
-                    tier = 3;
+                let t = if contains(v, b"RT") {
+                    Some(3)
+                } else if contains(v, b"T2") {
+                    Some(2)
+                } else if contains(v, b"T1") {
+                    Some(1)
+                } else {
+                    None
+                };
+                if let Some(t) = t {
+                    cat_tier = Some(cat_tier.map_or(t, |c: i32| c.max(t)));
                 }
             } else if tag == b"PRODUCT_SAMPLES_REF" || tag == b"REFLECTIVE_SAMPLES" {
                 // dimension variables
@@ -512,6 +537,10 @@ pub fn parse_metadata(mtl: &[u8], d_level1: &str, max_tier: i32) -> Result<Lands
         }
     }
 
+    if let Some(t) = cat_tier {
+        tier = t;
+    }
+
     // check_metadata
     if dtype == FILL_I {
         return bad("error in dtype");
@@ -529,7 +558,10 @@ pub fn parse_metadata(mtl: &[u8], d_level1: &str, max_tier: i32) -> Result<Lands
         if c.lmax == c.fill {
             return bad("error in Lmax");
         }
-        // the C tests `lmax` again where its message says Lmin: a missing Lmin is not an error
+        // the C tests `lmax` twice and never `lmin` (a typo); Zeit tests `lmin`
+        if c.lmin == c.fill {
+            return bad("error in Lmin");
+        }
         if c.qmax == c.fill {
             return bad("error in Qcalmax");
         }
@@ -675,19 +707,17 @@ fn standdev(var: f64, n: f64) -> f64 {
     (var / (n - 1.0)).sqrt()
 }
 
-/// The decision of `impulse_noise_level1` on the standard deviations of the three bands: the largest minus the "second"
+/// The decision of `impulse_noise_level1` on the standard deviations of the three bands: the largest minus the second
 /// largest above 15. The C updates the second largest only when a new largest is found (`if (sd[b] > maxsd){ max2sd =
-/// maxsd; maxsd = sd[b];}`), so a value between the two is ignored: this is kept.
+/// maxsd; maxsd = sd[b];}`), so a value between the two is ignored (sd = [10, 40, 30] gives a second largest of 10); Zeit
+/// fixes this and takes the true largest and second largest. NaN (a neighbourhood of one pixel) never flags.
 fn impulse_noise(sd: [f64; 3]) -> bool {
-    let mut maxsd = sd[0];
-    let mut max2sd = sd[0];
-    for &s in &sd[1..] {
-        if s > maxsd {
-            max2sd = maxsd;
-            maxsd = s;
-        }
+    if sd.iter().any(|s| s.is_nan()) {
+        return false;
     }
-    (maxsd - max2sd) > 15.0
+    let mut v = sd;
+    v.sort_by(|a, b| b.total_cmp(a));
+    (v[0] - v[1]) > 15.0
 }
 
 /// `impulse_noise_level1`: the impulse noise of the 8 bit Landsat data. For each pixel inside the border that is not off,
@@ -779,8 +809,8 @@ pub fn doy2dsun(doy: i32) -> f32 {
 /// The types of the C: `A = (lmax - lmin) / (qmax - qmin)` and `rad = A * (dn - qmin) + lmin` are floats; the temperature is
 /// `k2 / log(k1 / rad + 1) * scale` with the division inside the `log` in float and the rest in double (`log` is the
 /// double function), stored in a float, then `tmp < SHRT_MAX ? (short)tmp : SHRT_MAX`; the reflectance is a float
-/// (`(radd + rmul * dn) / sun`) and `(short)(tmp * scale)`; the conversion of an out of range float to `short` is that of
-/// gcc on x86-64 ([`c_short`]).
+/// (`(radd + rmul * dn) / sun`) and `(short)(tmp * scale)`, which Zeit clamps to `SHRT_MAX` where `tmp * scale` is
+/// 32767 or more (the C wraps there, with gcc's conversion of an out of range float, [`c_short`]); in range it truncates.
 pub fn convert_level1(
     l1: &LandsatL1,
     dn: &[&[u16]],
@@ -862,7 +892,14 @@ pub fn convert_level1(
                                 qai::set_off(&mut o[1], true);
                             }
                         } else {
-                            o[0] = c_short((tmp * toa_scale) as f64);
+                            // the C's `(short)(tmp * scale)` wraps when the value is out of range (very low sun);
+                            // Zeit clamps to SHRT_MAX, the rule FORCE uses for the temperature
+                            let v = tmp * toa_scale;
+                            o[0] = if v >= i16::MAX as f32 {
+                                i16::MAX
+                            } else {
+                                c_short(v as f64)
+                            };
                         }
                     }
                 }
@@ -986,8 +1023,8 @@ mod tests {
             (l.lid, l.sensor.as_str(), l.dtype, l.sat, l.nb, l.b_temp),
             (8, "LND08", 16, 65535, 9, 8)
         );
-        // a Collection 2 T1 file says neither L1T nor T2/RT: the tier is not set
-        assert_eq!(l.tier, -32768);
+        // a Collection 2 T1 file is tier 1 (the C leaves it at the fill value)
+        assert_eq!(l.tier, 1);
         assert_eq!(
             l.domains,
             [
@@ -1190,9 +1227,8 @@ mod tests {
         assert!(fails(&ok.replace("REFLECTANCE_MULT_BAND_2 =", "X ="), 3).contains("(x)"));
         assert!(fails(&ok.replace("REFLECTANCE_ADD_BAND_7 =", "X ="), 3).contains("(+)"));
         assert!(fails(&ok.replace("K2_CONSTANT_BAND_10 =", "X ="), 3).contains("k2"));
-        // the C checks lmax twice and never lmin: a missing Lmin is not refused (it stays the fill value)
-        let no_lmin = parse(&ok.replace("RADIANCE_MINIMUM_BAND_3 =", "X ="));
-        assert_eq!(no_lmin.meta.cal[2].lmin, FILL);
+        // the C checks lmax twice and never lmin; Zeit refuses a missing Lmin
+        assert!(fails(&ok.replace("RADIANCE_MINIMUM_BAND_3 =", "X ="), 3).contains("Lmin"));
         // no file name after SPACECRAFT_ID (only the list before it, which does nothing)
         let first_list_only = {
             let i = ok.find("  GROUP = LEVEL1_PROCESSING_RECORD").unwrap();
@@ -1343,16 +1379,61 @@ mod tests {
     }
 
     #[test]
-    fn the_second_largest_sd_is_updated_only_by_a_new_maximum() {
-        // [10, 40, 30]: the 40 is the new maximum (the second is 10); the 30 is below it and is ignored: 40 - 10 > 15, though
-        // the true difference of the two largest is 10
-        assert!(impulse_noise([10.0, 40.0, 30.0]));
+    fn the_second_largest_sd_is_the_true_second_largest() {
+        // [10, 40, 30]: the C gives a second largest of 10 (40 - 10 > 15, flagged); the true one is 30 (difference 10)
+        assert!(!impulse_noise([10.0, 40.0, 30.0]));
         assert!(!impulse_noise([30.0, 40.0, 10.0]));
+        assert!(!impulse_noise([40.0, 30.0, 10.0]));
+        assert!(impulse_noise([10.0, 40.0, 20.0]));
+        assert!(impulse_noise([40.0, 10.0, 20.0]));
+        assert!(impulse_noise([40.0, 20.0, 10.0]));
+        assert!(!impulse_noise([40.0, 40.0, 0.0]));
         assert!(!impulse_noise([5.0, 5.0, 5.0]));
         assert!(impulse_noise([0.0, 0.0, 16.0]));
         assert!(!impulse_noise([0.0, 0.0, 15.0]));
         // NaN (a neighbourhood of one pixel): never
         assert!(!impulse_noise([f64::NAN, f64::NAN, f64::NAN]));
+    }
+
+    #[test]
+    fn the_tier_of_collection_2_t1_is_1_and_the_category_wins() {
+        for (cat, tier) in [("T1", 1), ("T2", 2), ("RT", 3)] {
+            assert_eq!(parse(&c2(8, 100, 80, true, cat)).tier, tier, "{cat}");
+        }
+        // Collection 1: PRODUCT_TYPE says L1T (tier 1), the category T2 wins wherever it is
+        let c1 =
+            c2(8, 100, 80, true, "T2").replace("    PROCESSING_LEVEL = \"L1TP\"\n", "    PRODUCT_TYPE = \"L1T\"\n");
+        assert!(c1.contains("PRODUCT_TYPE"));
+        assert_eq!(parse(&c1).tier, 2);
+        let after = c1.replace("    PRODUCT_TYPE = \"L1T\"\n", "");
+        let after = after.replace(
+            "  END_GROUP = LEVEL1_PROCESSING_RECORD\n",
+            "    PRODUCT_TYPE = \"L1T\"\n  END_GROUP = LEVEL1_PROCESSING_RECORD\n",
+        );
+        assert_eq!(parse(&after).tier, 2);
+        // no category at all: the product type alone
+        let none = c1
+            .replace("COLLECTION_CATEGORY", "X")
+            .replace("    PRODUCT_TYPE = \"L1T\"\n", "    PRODUCT_TYPE = \"L1G\"\n");
+        assert_eq!(parse(&none).tier, 2);
+    }
+
+    #[test]
+    fn a_reflectance_that_does_not_fit_a_short_is_the_largest_short() {
+        // OLI, DN 8192: (-0.25 + 1) / cz; cz = 0.2 -> 3.75 -> 37500 (the C wraps it); cz = 0.5 -> 15000 (in range, kept)
+        let (l, bands) = scene(8, 4, 3, 8192);
+        for (cz, want) in [(0.2f32, i16::MAX), (0.1, i16::MAX), (0.5, 15000)] {
+            let mut qai = bounds_level1(&l, &views(&bands), false, true).unwrap();
+            let toa = convert_level1(&l, &views(&bands), &mut qai, &atc_for(&l, cz), 1).unwrap();
+            assert_eq!(toa[3][0], want, "cz {cz}");
+        }
+        // just below the limit: truncation as before
+        let cz = 0.23f32;
+        let t: f32 = (-0.25f32 + (1.0f32 / 8192.0) * 8192.0) / cz;
+        assert!(t * 10000.0 < 32767.0 && t * 10000.0 > 32000.0);
+        let mut qai = bounds_level1(&l, &views(&bands), false, true).unwrap();
+        let toa = convert_level1(&l, &views(&bands), &mut qai, &atc_for(&l, cz), 1).unwrap();
+        assert_eq!(toa[3][0], (t * 10000.0) as i16);
     }
 
     #[test]

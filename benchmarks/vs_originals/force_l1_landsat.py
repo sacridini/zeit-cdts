@@ -26,15 +26,28 @@ sensors do). The digital numbers are synthetic: a Landsat swath (a tilted parall
 0s), smooth in space with noise, with holes, blocks that are 0 in one band, in the thermal band or in the cirrus band only
 (which is not no-data), saturated blobs (also in the thermal band), impulse noise spikes in the blue, green and red
 bands, a region of random values, and low values that make the reflectance negative.
+Zeit fixes four bugs of FORCE's C instead of reproducing them, so the two are not equal everywhere; every difference is
+turned into an EXPECTED, explained one, and anything else fails:
+
+* metadata: ``tier`` differs only where the MTL is Collection 2 with ``COLLECTION_CATEGORY`` T1 (FORCE leaves -32768, Zeit
+  says 1). A scene without ``RADIANCE_MINIMUM`` of one band is accepted by FORCE (``check_metadata`` tests ``lmax`` twice
+  and never ``lmin``) and refused by Zeit ("Lmin"): expected.
+* QAI after the bounds: differences only in the 8 bit runs with the impulse noise detection (FORCE updates the second
+  largest standard deviation only when a new maximum is found, Zeit takes the true second largest). Both rules are
+  replicated here in Python on the same input (the QAI before the scan, the blue, green and red DN; the scan is sequential
+  because the QAI changes during it): the rule of the C must reproduce FORCE's QAI exactly and the fixed rule Zeit's, and
+  the number of pixels each flags and how many differ are printed.
+* final QAI and TOA: the remaining differences must follow from (a) the pixels whose off flag differs after the bounds
+  (nodata in every band on the side that is off) and (b) the clamp: FORCE's ``(short)(tmp * 10000)`` wraps where the
+  reflectance times 10000 exceeds the ``short`` (recomputed here in float32 from the DN, the MTL constants and FORCE's
+  ``cZEN``: the value of FORCE must be the wrapped one), Zeit says 32767 as FORCE does for the temperature.
 
     python benchmarks/vs_originals/force_l1_landsat.py [--skip-build]
 
-Prints, per scene and field, the number of values compared and how many are equal bit for bit; exits with 1 if anything
-differs.
+Prints, per scene and field, the number of values compared, how many are equal bit for bit, the expected differences by
+class and the unexplained ones (must be 0); exits with 1 if any is not 0.
 """
 import argparse
-import contextlib
-import io
 import struct
 import subprocess
 import sys
@@ -48,10 +61,11 @@ sys.path.insert(0, str(REPO))  # the clone's zeit, not an installed one
 
 from common import no_power_throttling, workdir  # noqa: E402
 from force_atmo import _wsl  # noqa: E402
-from force_l1 import Table, tiny_geotiff  # noqa: E402
+from force_l1 import tiny_geotiff  # noqa: E402
 
 DATA = workdir("force_l1_landsat")
 EXE = "$HOME/force-ref-work/l1/l1_landsat_harness"
+TOA_SCALE = 10000.0
 LOWSUN = 1 << 10  # the low sun flag of the QAI (qai.rs, BIT_SUN): sun_target_view sets it, Zeit's run does not call it
 
 # the original band names of the files, in the order of the MTL file, and which are the thermal ones
@@ -124,7 +138,9 @@ def mtl_c2(sc):
     s += "    EPHEMERIS_TYPE = \"SPACECRAFT\"\n  END_GROUP = LEVEL1_PROCESSING_RECORD\n  GROUP = LEVEL1_MIN_MAX_RADIANCE\n"
     for b in bs:
         lmax, lmin = RADIANCE[g][b]
-        s += f"    RADIANCE_MAXIMUM_BAND_{b} = {lmax:.5f}\n    RADIANCE_MINIMUM_BAND_{b} = {lmin:.5f}\n"
+        s += f"    RADIANCE_MAXIMUM_BAND_{b} = {lmax:.5f}\n"
+        if b != sc["drop_lmin"]:
+            s += f"    RADIANCE_MINIMUM_BAND_{b} = {lmin:.5f}\n"
     s += "  END_GROUP = LEVEL1_MIN_MAX_RADIANCE\n  GROUP = LEVEL1_MIN_MAX_REFLECTANCE\n"
     for b in bs:
         if not is_thermal(lid, b):
@@ -188,7 +204,7 @@ def mtl_c1(sc):
 
 
 def scene(name, lid, style="c2", category="T1", k=True, tiers=(3,), ulx=500085.0, uly=1500015.0, date="2026-08-09",
-          time="13:30:15.1234567Z", typetag="PRODUCT_TYPE", type_="L1T", zero_thermal=False, nx=520, ny=440):
+          time="13:30:15.1234567Z", typetag="PRODUCT_TYPE", type_="L1T", zero_thermal=False, nx=520, ny=440, drop_lmin=None):
     cc = {8: "LC08", 9: "LC09", 7: "LE07", 5: "LT05", 4: "LT04"}[lid]
     ymd = date.replace("-", "")
     if style == "c2":
@@ -197,7 +213,7 @@ def scene(name, lid, style="c2", category="T1", k=True, tiers=(3,), ulx=500085.0
         prefix = f"{cc[:1]}{'O' if lid >= 8 else ('E' if lid == 7 else 'T')}{lid}1900232010124CUB00"
     return dict(name=name, lid=lid, style=style, category=category, k=k, tiers=tiers, ulx=ulx, uly=uly, date=date,
                 time=time, typetag=typetag, type=type_, zero_thermal=zero_thermal, nx=nx, ny=ny, path=190, row=23,
-                prefix=prefix)
+                prefix=prefix, drop_lmin=drop_lmin)
 
 
 SCENES = [
@@ -216,6 +232,7 @@ SCENES = [
     scene("L8 C2 north, December (low sun)", 8, uly=5800015.0, date="2026-12-15"),
     scene("L5 C2 north, December (low sun)", 5, uly=5800015.0, date="2010-12-15"),
     scene("L8 C2 thermal band all 0", 8, zero_thermal=True),
+    scene("L8 C2 no RADIANCE_MINIMUM_BAND_3", 8, drop_lmin="3"),
 ]
 
 
@@ -384,52 +401,259 @@ def run_zeit(mtl, d, max_tier, impulse, buf, dn, c):
     return z
 
 
-def compare(table, title, c, z, quiet=False):
-    """Compares everything; `quiet` prints only the rows that differ (the metadata does not depend on the flags: its rows are
-    printed with the first run of a scene)."""
+class Report:
+    """The counts of the comparison: per row the values compared, the equal ones, the expected differences by class (the
+    differences that follow from the bugs of FORCE's C that Zeit fixes) and the unexplained ones (must be 0)."""
+
+    def __init__(self):
+        self.n = self.equal = self.unexplained = 0
+        self.classes = {}
+        self.groups = {}  # per kind of field: [compared, equal, expected, unexplained]
+
+    def row(self, title, field, n, equal, expected=None, unexplained=0, note="", quiet=False):
+        expected = {k: v for k, v in (expected or {}).items() if v}
+        self.n += n
+        self.equal += equal
+        self.unexplained += unexplained
+        for k, v in expected.items():
+            self.classes[k] = self.classes.get(k, 0) + v
+        key = field if field in ("tier", "QAI (bounds)", "QAI (final)", "TOA", "both refuse", "metadata (lmin)", "status") else "metadata"
+        g = self.groups.setdefault(key, [0, 0, 0, 0])
+        g[0] += n
+        g[1] += equal
+        g[2] += sum(expected.values())
+        g[3] += unexplained
+        if quiet and not expected and not unexplained:
+            return
+        exp = ", ".join(f"{k} {v}" for k, v in expected.items())
+        print(f"{title:50s} {field:14s} {n:10d} {equal:10d}  expected [{exp or '-'}]  unexplained {unexplained}"
+              f"{'  <-- UNEXPLAINED' if unexplained else ''}{note}")
+
+    @property
+    def bad(self):
+        return self.unexplained > 0
+
+
+def same(a, b):
+    """Bit for bit equality of two arrays (floats by their bits): (values compared, equal)."""
+    if isinstance(a, np.ndarray) and a.dtype == np.float32:
+        a, b = np.asarray(a).view(np.uint32), np.asarray(b).view(np.uint32)
+    a, b = np.atleast_1d(np.asarray(a)), np.atleast_1d(np.asarray(b))
+    if a.shape != b.shape:
+        return max(a.size, b.size), 0
+    return a.size, int((a == b).sum())
+
+
+def _recurrence_sd(dn3, off, idx, nx):
+    """The standard deviations of blue, green and red in the 3 x 3 neighbourhood of the pixels `idx` (interior pixels),
+    the pixels that are off left out, by FORCE's one-pass recurrence in double precision and in the order of the C
+    (ii, jj); NaN where only one pixel is left. Returns an array (3, len(idx))."""
+    k = np.zeros(len(idx), np.int64)
+    mx = np.zeros((3, len(idx)))
+    vx = np.zeros((3, len(idx)))
+    for ii in (-1, 0, 1):
+        for jj in (-1, 0, 1):
+            q = idx + ii * nx + jj
+            ok = ~off[q]
+            k = np.where(ok, k + 1, k)
+            for b in range(3):
+                x = dn3[b][q].astype(np.float64)
+                first = ok & (k == 1)
+                rest = ok & (k > 1)
+                nk = np.maximum(k, 1).astype(np.float64)
+                newm = mx[b] + (x - mx[b]) / nk
+                newv = vx[b] + (x - mx[b]) * (x - newm)
+                mx[b] = np.where(first, x, np.where(rest, newm, mx[b]))
+                vx[b] = np.where(rest, newv, vx[b])
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.sqrt(vx / (k - 1.0))
+
+
+def rule_c(sd):
+    """The rule of FORCE's C: the second largest is updated only when a new largest is found."""
+    maxsd, max2sd = sd[0].copy(), sd[0].copy()
+    for b in (1, 2):
+        new = sd[b] > maxsd
+        max2sd = np.where(new, maxsd, max2sd)
+        maxsd = np.where(new, sd[b], maxsd)
+    with np.errstate(invalid="ignore"):
+        return (maxsd - max2sd) > 15.0
+
+
+def rule_fixed(sd):
+    """Zeit's rule: the true largest and second largest of the three."""
+    s = np.sort(sd, axis=0)
+    with np.errstate(invalid="ignore"):
+        return (s[2] - s[1]) > 15.0
+
+
+def impulse_scan(pre, dn3, nx, ny, rule):
+    """The scan of impulse_noise_level1 on the QAI before it (`pre`), with `rule` deciding from the three standard
+    deviations. The scan is sequential, because the QAI changes during it (a pixel set off leaves the neighbourhood of the
+    later ones); it is done with numpy where the neighbourhood is as at the start, and pixel by pixel where an earlier
+    pixel of the neighbourhood was flagged. Returns the off flags after the scan and the number of pixels flagged."""
+    import heapq
+
+    off = (pre & 1).astype(bool)
+    interior = np.zeros((ny, nx), bool)
+    interior[1:-1, 1:-1] = True
+    interior = interior.reshape(-1)
+    cand = np.flatnonzero(interior & ~off)
+    sd0 = _recurrence_sd(dn3, off, cand, nx)
+    flag0 = np.zeros(len(off), bool)
+    flag0[cand] = rule(sd0)
+    heap = [int(p) for p in np.flatnonzero(flag0)]
+    heapq.heapify(heap)
+    done = set()
+    dirty = set()
+    flagged = 0
+    while heap:
+        p = heapq.heappop(heap)
+        if p in done:
+            continue
+        done.add(p)
+        if off[p]:
+            continue
+        if p in dirty:
+            f = bool(rule(_recurrence_sd(dn3, off, np.array([p]), nx))[0])
+        else:
+            f = bool(flag0[p])
+        if f:
+            off[p] = True
+            flagged += 1
+            i, j = divmod(p, nx)
+            for q in (p + 1, p + nx - 1, p + nx, p + nx + 1):  # the later pixels that see p
+                qi, qj = divmod(q, nx)
+                if 1 <= qi < ny - 1 and 1 <= qj < nx - 1 and q not in done and abs(qi - i) <= 1 and abs(qj - j) <= 1:
+                    dirty.add(q)
+                    heapq.heappush(heap, q)
+    return off, flagged
+
+
+def wrap_short(v):
+    """gcc's `(short)v` of a float out of the range of a short on x86-64: cvttss2si (32 bit) and the low 16 bits."""
+    v = np.asarray(v, np.float32)
+    big = ~(np.abs(v) < np.float32(2.0 ** 31))  # includes NaN: cvttss2si gives INT_MIN
+    i = np.where(big, -2 ** 31, np.trunc(np.where(big, 0, v))).astype(np.int64)
+    return (((i + 32768) & 0xFFFF) - 32768).astype(np.int16)
+
+
+def compare(rep, title, sc, c, z, dn, pre, impulse, quiet=False):
+    """Compares everything. `pre` is the QAI after the bounds of the same scene, buffer flag and no impulse noise (FORCE's,
+    which is compared equal to Zeit's on its own run) or None. The metadata rows are printed only with the first run of a
+    scene (`quiet`) unless they differ."""
+    if sc["drop_lmin"]:
+        # FORCE's check_metadata tests Lmax twice and never Lmin: it accepts a file without RADIANCE_MINIMUM of a band; Zeit
+        # refuses it. The pixels of FORCE's run use the fill value of Lmin and mean nothing.
+        ok = c["status"] == 0 and z["status"] == 1 and "Lmin" in z.get("error", "")
+        rep.row(title, "metadata (lmin)", 1, 0, {"lmin missing: FORCE accepts, Zeit refuses": int(ok)}, int(not ok),
+                f" (FORCE status {c['status']}, Zeit {z['status']}: {z.get('error', '')})")
+        return
     if c["status"] != 0 or z["status"] != 0:
         if c["status"] == 0 and c.get("pixel_status", 0) != 0:
             c["status"] = 2  # the parse worked, bounds_level1 did not
         if c["status"] != z["status"]:
-            table.bad = True
-            print(f"{title:50s} STATUS FORCE {c['status']} Zeit {z['status']} {z.get('error', '')}")
+            rep.row(title, "status", 1, 0, None, 1, f" FORCE {c['status']} Zeit {z['status']} {z.get('error', '')}")
         else:
             why = {1: "metadata refused", 2: "zero-filled temperature", 3: "Unacceptable tier"}[c["status"]]
-            table.tv += 1
-            table.te += 1
-            print(f"{title:50s} both refuse: {why} ({z.get('error', '')})")
+            rep.row(title, "both refuse", 1, 1, None, 0, f" {why} ({z.get('error', '')})")
         return
     if c.get("pixel_status", 0) != 0:
         c["status"] = 2
-        table.bad = True
-        print(f"{title:50s} STATUS FORCE {c['pixel_status']} (bounds) Zeit {z['status']}")
+        rep.row(title, "status", 1, 0, None, 1, f" FORCE {c['pixel_status']} (bounds) Zeit {z['status']}")
         return
+
     def T(f, a, b, note=""):
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            table.row(title, f, a, b, note)
-        if not quiet or "DIFFERENT" in out.getvalue():
-            print(out.getvalue(), end="")
+        n, e = same(a, b)
+        rep.row(title, f, n, e, None, n - e, note, quiet)
 
     T("rsr_band", c["rsr_band"], z["rsr_band"], f" ({c['sensor']})")
     for k in ("lmax", "lmin", "qmax", "qmin", "rmul", "radd", "k1", "k2", "wavelength"):
         T(k, c[k], z[k])
-    T("fname, domain", np.array(c["fname"] + c["domain"]), np.array(list(z["fname"]) + list(z["domain"])), f" ({c['domain'][c['b_temp']]} is band {c['b_temp']})")
-    T("sensor, dtype, sat, tier", np.array([c["sensor"], c["dtype"], c["sat"], c["tier"], c["b_temp"], c["b_cirrus"], c["refsys_id"]]),
-      np.array([z["sensor"], z["dtype"], z["sat"], z["tier"], z["b_temp"], z["b_cirrus"], z["refsys_id"]]), f" (tier {c['tier']}, {c['refsys_id']})")
+    T("fname, domain", np.array(c["fname"] + c["domain"]), np.array(list(z["fname"]) + list(z["domain"])),
+      f" ({c['domain'][c['b_temp']]} is band {c['b_temp']})")
+    T("sensor, dtype, sat", np.array([c["sensor"], c["dtype"], c["sat"], c["b_temp"], c["b_cirrus"], c["refsys_id"]]),
+      np.array([z["sensor"], z["dtype"], z["sat"], z["b_temp"], z["b_cirrus"], z["refsys_id"]]), f" ({c['refsys_id']})")
+    # the tier: FORCE leaves a Collection 2 T1 file at the fill value, Zeit says 1
+    if c["tier"] == z["tier"]:
+        rep.row(title, "tier", 1, 1, None, 0, f" (tier {c['tier']})", quiet)
+    elif sc["style"] == "c2" and sc["category"] == "T1" and (c["tier"], z["tier"]) == (-32768, 1):
+        rep.row(title, "tier", 1, 0, {"tier of C2 T1: FORCE -32768, Zeit 1": 1}, 0, "", quiet)
+    else:
+        rep.row(title, "tier", 1, 0, None, 1, f" FORCE {c['tier']} Zeit {z['tier']}", quiet)
     zd = np.array([z[k] for k in ("year", "month", "day", "doy", "hh", "mm", "ss", "tz")], np.int32)
     T("date", c["date"], zd, f" ({c['date'][:3].tolist()} {c['date'][4:7].tolist()})")
-    T("res, ulx, uly", np.array([c["res"], c["ulx"], c["uly"]]).view(np.uint64), np.array([z["res"], z["ulx"], z["uly"]]).view(np.uint64))
+    T("res, ulx, uly", np.array([c["res"], c["ulx"], c["uly"]]).view(np.uint64),
+      np.array([z["res"], z["ulx"], z["uly"]]).view(np.uint64))
     T("size", np.array([c["nx"], c["ny"], c["atc_nx"], c["atc_ny"]]), np.array([z["nx"], z["ny"], z["atc_nx"], z["atc_ny"]]),
       f" (image {c['nx']}x{c['ny']}, grid {c['atc_nx']}x{c['atc_ny']})")
     T("atc res", np.array([c["atc_res"]]).view(np.uint64), np.array([z["atc_res"]]).view(np.uint64))
-    quiet = False
-    q = c["qai_bounds"]
-    T("QAI (bounds)", q, z["qai_bounds"], f" (off {int((q & 1).sum())}, saturated {int(((q >> 9) & 1).sum())})")
-    qf = c["qai"]
-    T("QAI (final, no low sun)", qf & ~np.int16(LOWSUN), z["qai"],
-      f" (off {int((qf & 1).sum())}, +{int(((qf & 1) - (q & 1)).sum())} by convert, low sun {int(((qf >> 10) & 1).sum())})")
-    t = c["toa"]
-    T("TOA", t, z["toa"], f" ({int((t == -9999).sum())} no-data, {int((t == 32767).sum())} SHRT_MAX, {int(((t < 0) & (t != -9999)).sum())} wrapped negative)")
+
+    nx, ny, nb = c["nx"], c["ny"], len(c["fname"])
+    qc, qz = c["qai_bounds"], z["qai_bounds"]
+    n = qc.size
+    diff = qc != qz
+    bits_other = int(((qc ^ qz) & ~np.int16(1))[diff].astype(bool).sum())  # differences in a bit other than off
+    if not (c["dtype"] == 8 and impulse):
+        rep.row(title, "QAI (bounds)", n, n - int(diff.sum()), None, int(diff.sum()),
+                f" (off {int((qc & 1).sum())}, saturated {int(((qc >> 9) & 1).sum())})")
+    else:
+        domains = c["domain"]
+        dn3 = [dn[domains.index(d)].reshape(-1) for d in ("BLUE", "GREEN", "RED")]
+        pre = pre.astype(np.int16)
+        off_c, n_c = impulse_scan(pre, dn3, nx, ny, rule_c)
+        off_z, n_z = impulse_scan(pre, dn3, nx, ny, rule_fixed)
+        pred_c = (pre & ~np.int16(1)) | off_c.astype(np.int16)
+        pred_z = (pre & ~np.int16(1)) | off_z.astype(np.int16)
+        bad_c = int((pred_c != qc).sum())  # the C rule must reproduce FORCE's QAI exactly
+        bad_z = int((pred_z != qz).sum())  # the fixed rule must reproduce Zeit's QAI exactly
+        nd = int(diff.sum())
+        explained = nd if (bad_c == 0 and bad_z == 0 and bits_other == 0) else 0
+        rep.row(title, "QAI (bounds)", n, n - nd, {"impulse noise: second largest sd": explained}, nd - explained + bad_c + bad_z,
+                f" (C rule flags {n_c}, fixed rule flags {n_z}, differ {nd}; replication misses: C rule {bad_c}, fixed {bad_z})")
+
+    # the final QAI and the TOA
+    d_off = (qc & 1) != (qz & 1)  # (a) the pixels whose off flag differs after the bounds
+    qf, zf = c["qai"] & ~np.int16(LOWSUN), z["qai"]
+    dq = qf != zf
+    xor = (qf ^ zf)
+    explained_q = dq & d_off & ((xor & ~np.int16(1)) == 0)
+    # the side that is off after the bounds is off in the end
+    off_side = np.where((qc & 1) == 1, qf, zf) & 1
+    explained_q &= off_side == 1
+    rep.row(title, "QAI (final)", n, n - int(dq.sum()), {"off differs after bounds": int(explained_q.sum())},
+            int((dq & ~explained_q).sum()),
+            f" (off {int((qf & 1).sum())} FORCE, {int((zf & 1).sum())} Zeit, low sun {int(((c['qai'] >> 10) & 1).sum())} not compared)")
+
+    tc, tz = c["toa"], z["toa"]
+    nodata = -9999
+    cz = np.asarray(c["cos_zen"], np.float32)
+    ii, jj = np.divmod(np.arange(n), nx)
+    g = (np.floor(ii * c["res"] / c["atc_res"]).astype(np.int64) * c["atc_nx"]
+         + np.floor(jj * c["res"] / c["atc_res"]).astype(np.int64))  # ji2p
+    n_a = n_b = un = tot_diff = 0
+    for b in range(nb):
+        dt = tc[b] != tz[b]
+        tot_diff += int(dt.sum())
+        # (a) the pixel is off after the bounds in one of the runs: that one says nodata in every band
+        side_ok = np.where((qc & 1) == 1, (tc == nodata).all(axis=0), (tz == nodata).all(axis=0))
+        a = dt & d_off & side_ok
+        # (b) FORCE's value wrapped, Zeit's is SHRT_MAX: tmp * 10000 in float32 from the DN, the constants and cZEN
+        wrapped = np.zeros(n, bool)
+        if b != c["b_temp"]:
+            tmp = ((np.float32(c["radd"][b]) + np.float32(c["rmul"][b]) * dn[b].reshape(-1).astype(np.float32)) / cz[g]).astype(np.float32)
+            with np.errstate(invalid="ignore", over="ignore"):
+                v = (tmp * np.float32(TOA_SCALE)).astype(np.float32)
+                big = (tmp >= np.float32(np.finfo(np.float32).tiny)) & (v >= np.float32(32767.0))
+            wrapped = big & (tz[b] == 32767) & (tc[b] == wrap_short(v))
+        bcls = dt & ~d_off & wrapped
+        n_a += int(a.sum())
+        n_b += int(bcls.sum())
+        un += int((dt & ~a & ~bcls).sum())
+    tot = n * nb
+    rep.row(title, "TOA", tot, tot - tot_diff,
+            {"off differs after bounds": n_a, "reflectance over SHRT_MAX: C wraps, Zeit clamps": n_b}, un,
+            f" ({int((tc == nodata).sum())} no-data, {int((tc == 32767).sum())} SHRT_MAX FORCE, {int((tz == 32767).sum())} Zeit)")
 
 
 def main():
@@ -443,28 +667,38 @@ def main():
     assert REPO in Path(zeit.__file__).resolve().parents, "not the clone's zeit"
     if not args.skip_build:
         build_harness()
-    table = Table()
-    print(f"{'scene':50s} {'field':14s} {'values':>10s} {'equal':>10s}")
+    rep = Report()
+    print(f"{'scene':50s} {'field':14s} {'compared':>10s} {'equal':>10s}  expected differences by class, unexplained")
     for n_, sc in enumerate(SCENES):
         d, mtl = lay_out(sc)
         dn = synthetic_dn(np.random.default_rng(3110 + n_), sc)
         first = True
         for max_tier in sc["tiers"]:
             for buf in (False, True):
+                pre = None
                 for impulse in (False, True):
                     label = f"{sc['name']}, buf={int(buf)}, imp={int(impulse)}"
                     if max_tier < 3:
                         label += f", tier<={max_tier}"
                     c = run_force(f"s{n_}_{int(buf)}{int(impulse)}", d, max_tier, impulse, buf, dn)
                     z = run_zeit(mtl, d, max_tier, impulse, buf, dn, c)
-                    compare(table, label, c, z, quiet=not first)
+                    compare(rep, label, sc, c, z, dn, pre, impulse, quiet=not first)
+                    if c["status"] == 0 and not impulse:
+                        pre = c["qai_bounds"]  # the QAI before the impulse noise scan (equal to Zeit's, compared above)
                     first = False
-                    if c["status"] == 3:
+                    if c["status"] == 3 or sc["drop_lmin"]:
                         break  # a refused scene is the same for every flag
-                if c["status"] == 3:
+                if c["status"] == 3 or sc["drop_lmin"]:
                     break
-    print(f"{'total':50s} {'':14s} {table.tv:10d} {table.te:10d}")
-    sys.exit(1 if table.bad else 0)
+    print(f"{'total':50s} {'':14s} {rep.n:10d} {rep.equal:10d}")
+    print(f"{'by kind of field':20s} {'compared':>12s} {'equal':>12s} {'expected':>10s} {'unexplained':>12s}")
+    for k, (a, b, c_, d_) in rep.groups.items():
+        print(f"{k:20s} {a:12d} {b:12d} {c_:10d} {d_:12d}")
+    print("expected differences by class (the bugs of FORCE's C that Zeit fixes):")
+    for k, v in rep.classes.items():
+        print(f"  {k}: {v}")
+    print(f"unexplained differences: {rep.unexplained}")
+    sys.exit(1 if rep.bad else 0)
 
 
 if __name__ == "__main__":
