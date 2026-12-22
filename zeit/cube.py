@@ -146,7 +146,19 @@ def _hls_kind(collection_name: str) -> Optional[str]:
     return "l30" if "l30" in name else "s30" if "s30" in name else None
 
 
+#: "sentinel-1-rtc", "sentinel1-grd", "S1_GRD", "COPERNICUS/S1_GRD"... (not "sentinel-2", "hls2-s30" or Landsat).
+_S1_NAME = re.compile(r"sentinel[-_ ]?1(?![0-9])|(?<![a-z0-9])s1(?![a-z0-9])")
+
+
+def _is_sentinel1(collection) -> bool:
+    """Whether every collection (a name or a list) is a Sentinel-1 one."""
+    names = [collection] if isinstance(collection, str) else list(collection)
+    return bool(names) and all(_S1_NAME.search(str(c).lower()) for c in names)
+
+
 def _qa_band_for(collection_name: str, source: str = "") -> Optional[str]:
+    if _is_sentinel1(collection_name):   # radar: no QA band (and not Sentinel-2's SCL)
+        return None
     if _hls_kind(collection_name):   # before the Sentinel-2 test: "hls2-s30" contains "s2"
         return "Fmask"
     if "sentinel" in collection_name or "s2" in collection_name:
@@ -532,6 +544,83 @@ def _s2_datatake(item) -> Optional[str]:
     return datatake.rsplit("_N", 1)[0] or None
 
 
+def _datatake(item) -> Optional[str]:
+    """The overpass of a Sentinel-1 or Sentinel-2 item; None if it does not say. Sentinel-1's slices of a pass share
+    ``s1:datatake_id``, which is kept apart per platform."""
+    s2 = _s2_datatake(item)
+    if s2 is not None:
+        return s2
+    props = _item_props(item)
+    take = str(props.get("s1:datatake_id") or "")
+    return f"{_norm_platform(props.get('platform', ''))}_{take}" if take else None
+
+
+def _check_radar(collection, relative_orbit, orbit_state, tiles, dtype):
+    """Validate the Sentinel-1 options (before anything is read); return ``relative_orbit`` and ``orbit_state``."""
+    s1 = _is_sentinel1(collection)
+    if not s1:
+        if relative_orbit is not None or orbit_state is not None:
+            raise ValueError(f"relative_orbit= and orbit_state= are for Sentinel-1, not {collection!r}")
+        return None, None
+    if relative_orbit is not None:
+        if isinstance(relative_orbit, str) and relative_orbit.lower() == "auto":
+            relative_orbit = "auto"
+        elif (isinstance(relative_orbit, (bool, np.bool_)) or not isinstance(relative_orbit, (int, np.integer))
+                or not 1 <= relative_orbit <= 175):
+            raise ValueError(f"relative_orbit must be an integer from 1 to 175 or 'auto', not {relative_orbit!r}")
+        else:
+            relative_orbit = int(relative_orbit)
+    if orbit_state is not None:
+        if not isinstance(orbit_state, str) or orbit_state.lower() not in ("ascending", "descending"):
+            raise ValueError(f"orbit_state must be 'ascending' or 'descending', not {orbit_state!r}")
+        orbit_state = orbit_state.lower()
+    if np.issubdtype(np.dtype(dtype), np.integer):
+        raise ValueError(f"dtype={dtype!r} with Sentinel-1: the RTC backscatter is linear power in float and would be "
+                         "truncated to 0; use a float dtype")
+    if tiles:
+        raise ValueError("tiles= is not available for Sentinel-1 (it has no tiling grid): use bbox or vector_path")
+    names = [collection] if isinstance(collection, str) else collection
+    if any("grd" in str(c).lower() and "rtc" not in str(c).lower() for c in names):
+        warnings.warn(f"{collection!r} is raw GRD: digital numbers in ground range, without radiometric calibration or "
+                      "terrain correction. Use 'sentinel-1-rtc' from source='planetary_computer'.", stacklevel=3)
+    return relative_orbit, orbit_state
+
+
+def _orbit_of(item) -> Tuple[Optional[int], Optional[str]]:
+    """``(relative orbit, "ascending" or "descending")`` of a Sentinel-1 item."""
+    props = _item_props(item)
+    orbit, state = props.get("sat:relative_orbit"), props.get("sat:orbit_state")
+    return (None if orbit is None else int(orbit), None if state is None else str(state).lower())
+
+
+def _orbit_label(key) -> str:
+    orbit, state = key
+    return f"{'unknown' if orbit is None else orbit} {state or 'unknown'}"
+
+
+def _by_orbit(items) -> dict:
+    groups = {}
+    for item in items:
+        groups.setdefault(_orbit_of(item), []).append(item)
+    return groups
+
+
+def _passes(items) -> int:
+    return len({_datatake(i) or i.id for i in items})
+
+
+def _pick_orbit(items) -> list:
+    """The items of the orbit and pass with the most passes (then the most items, then the lowest orbit number)."""
+    groups = _by_orbit(items)
+    known = sorted(k for k in groups if None not in k)
+    if not known:
+        raise ValueError("relative_orbit='auto': the items have no sat:relative_orbit and sat:orbit_state")
+    best = max(known, key=lambda k: (_passes(groups[k]), len(groups[k]), -k[0]))
+    print(f"relative_orbit='auto': orbit {_orbit_label(best)} ({_passes(groups[best])} passes, "
+          f"{len(groups[best])} of {len(items)} scenes kept)")
+    return groups[best]
+
+
 def _latest_processing(items):
     """The items without the older processings of the same Sentinel-2 scene, which the catalogs keep beside the new one:
     the highest baseline stays, then the last generated. The order is kept, and other items are left as they are."""
@@ -552,8 +641,9 @@ def _latest_processing(items):
 
 
 def _merge_granules(cube: xr.DataArray, items) -> xr.DataArray:
-    """One date per Sentinel-2 overpass: the granules of the same datatake become one image, the latest on top (as
-    `zeit.gee` does), filled with the others where it has no data. Lazy, chunk by chunk and band by band.
+    """One date per Sentinel-1 or Sentinel-2 overpass: the granules (slices) of the same datatake become one image, the
+    latest on top (as `zeit.gee` does), filled with the others where it has no data. Lazy, chunk by chunk and band by
+    band.
 
     The coordinates are those of the first granule; ``granules`` lists the ids of all, separated by commas. In a cube
     of digital numbers, only granules of the same scale and offset are joined.
@@ -568,7 +658,7 @@ def _merge_granules(cube: xr.DataArray, items) -> xr.DataArray:
     scaled = integer and "scale" in cube.coords
     groups = {}
     for k, name in enumerate(ids):
-        datatake = _s2_datatake(by_id[name]) if name in by_id else None
+        datatake = _datatake(by_id[name]) if name in by_id else None
         key = (k,) if datatake is None else (datatake, tuple(cube.scale.values[k]) + tuple(cube.offset.values[k]) if scaled else ())
         groups.setdefault(key, []).append(k)
     if len(groups) == len(ids):
@@ -671,6 +761,8 @@ def build_time_series(
     fit: str = "rma",
     noise: Optional[Tuple[float, float]] = None,
     merge_granules: bool = True,
+    relative_orbit: Optional[Union[int, str]] = None,
+    orbit_state: Optional[str] = None,
 ) -> xr.DataArray:
     """
     Builds a lazy Dask-backed xarray DataCube from a STAC catalog.
@@ -681,9 +773,11 @@ def build_time_series(
         a list of both builds each and joins them into one series sorted by time.
     bbox: [minx, miny, maxx, maxy] in WGS84 (EPSG:4326).
     vector_path: Path to a shapefile or geojson to derive the bounding box.
-    tiles: List of specific MGRS/WRS tiles to fetch (e.g., ["20LKP"]).
+    tiles: List of specific MGRS/WRS tiles to fetch (e.g., ["20LKP"]). Not for Sentinel-1, which has no tiling
+        grid (an error): use ``bbox`` or ``vector_path``.
     start_date, end_date: YYYY-MM-DD strings.
-    cloud_cover_max: Maximum cloud cover percentage for image filtering.
+    cloud_cover_max: Maximum cloud cover percentage for image filtering. Not applied to Sentinel-1 (radar). A
+        collection whose items have no ``eo:cloud_cover`` at all (MODIS) is searched again without the filter.
     bands: List of band names to load (e.g., ["red", "green", "blue", "nir"]). For HLS, band
         roles (coastal, blue, green, red, nir, swir1, swir2) are read from each product's
         own asset (nir: L30's B05, S30's B8A) and keep the role's name.
@@ -743,9 +837,15 @@ def build_time_series(
         was done, and `bandpass_adjust` refuses such a cube.
     fit: ``"rma"`` (default, reduced major axis, as LT-GEE 0.1) or ``"ols"``: the fit of the lines of
         ``harmonize`` in Roy et al. (2016).
-    merge_granules: Sentinel-2 only (default True): count each overpass once. Of the processings of a scene that the
-        catalog keeps, the latest is read, and the granules of an overpass that overlap (MGRS tiles) become one date.
-        False keeps every item of the catalog as a date of its own, as before.
+    merge_granules: Sentinel-1 and Sentinel-2 (default True): count each overpass once. Of the processings of a
+        Sentinel-2 scene that the catalog keeps, the latest is read, and the granules of an overpass that overlap (MGRS
+        tiles) become one date, as do the slices of a Sentinel-1 pass. False keeps every item of the catalog as a date
+        of its own.
+    relative_orbit: Sentinel-1 only. A relative orbit number (1 to 175), filtered by the catalog, or ``"auto"``: of
+        the items found, the orbit and pass direction with the most passes. Without it, a warning lists the
+        combinations when there is more than one, since the backscatter depends on the viewing geometry.
+        ``attrs["orbit"]`` (e.g. ``"83 descending"``) is set when the cube holds only one.
+    orbit_state: Sentinel-1 only: ``"ascending"`` or ``"descending"``, filtered by the catalog.
     noise: Optional ``(above, below)`` thresholds for FORCE's noise filter (`zeit.screen_noise`), e.g. ``(3, 1)``.
         Runs after QA masking (and ``buffer=``) on raw unmasked blue reflectance × 10000 with ``arithmetic="force"``,
         so coherent observations masked by QA can be restored while unmasked outliers are dropped. Nodata (0 in
@@ -776,6 +876,8 @@ def build_time_series(
             raise ValueError(
                 f"noise= needs a blue band (e.g. 'blue', 'B02', 'SR_B2'): {collection!r} has none"
             )
+    relative_orbit, orbit_state = _check_radar(collection, relative_orbit, orbit_state, tiles, dtype)
+    radar = _is_sentinel1(collection)
     hls = [_hls_kind(c) for c in ([collection] if isinstance(collection, str) else collection)]
     if all(hls) and len(hls) > 1:
         if bands is None or any(b not in HLS_ROLES["l30"] for b in bands if b != "Fmask"):
@@ -843,8 +945,12 @@ def build_time_series(
     
     # 3. Search for items
     query_params = {}
-    if cloud_cover_max < 100:
+    if cloud_cover_max < 100 and not radar:   # radar scenes have no cloud cover: the filter would drop them all
         query_params["eo:cloud_cover"] = {"lt": cloud_cover_max}
+    if relative_orbit is not None and relative_orbit != "auto":
+        query_params["sat:relative_orbit"] = {"eq": relative_orbit}
+    if orbit_state is not None:
+        query_params["sat:orbit_state"] = {"eq": orbit_state}
         
     if tiles:
         # Determine the correct STAC property based on collection name heuristically
@@ -869,6 +975,16 @@ def build_time_series(
         
     search = catalog.search(**search_kwargs)
     items = search.item_collection()
+    if len(items) == 0 and "eo:cloud_cover" in query_params:
+        # A collection without the property (MODIS) matches no filter on it: search again without.
+        rest = {k: v for k, v in query_params.items() if k != "eo:cloud_cover"}
+        retry = {k: v for k, v in search_kwargs.items() if k != "query"}
+        if rest:
+            retry["query"] = rest
+        unfiltered = catalog.search(**retry).item_collection()
+        if len(unfiltered) and not any("eo:cloud_cover" in _item_props(i) for i in unfiltered):
+            items = unfiltered
+            print(f"{collection} items have no eo:cloud_cover: cloud_cover_max={cloud_cover_max} is not applied")
     
     # 3.5 Microsoft Planetary Computer SAS Token Signing
     if "planetarycomputer" in stac_url:
@@ -918,6 +1034,18 @@ def build_time_series(
             items_list = filtered_items
             print(f"Filtered to {len(items_list)} items matching Landsat tiles: {tiles}")
     
+    # 3.6 One Sentinel-1 orbit and pass
+    if radar:
+        if relative_orbit == "auto":
+            items_list = _pick_orbit(items_list)
+        else:
+            groups = _by_orbit(items_list)
+            if len(groups) > 1:
+                counts = ", ".join(f"{_orbit_label(k)}: {_passes(v)} passes"
+                                   for k, v in sorted(groups.items(), key=lambda kv: _orbit_label(kv[0])))
+                warnings.warn(f"The series mixes Sentinel-1 orbits ({counts}). The backscatter depends on the viewing "
+                              "geometry: use relative_orbit='auto' or a relative orbit number.", stacklevel=2)
+
     # 3.7 BDC Token injection
     if access_token:
         print("Injecting access token into asset URLs...")
@@ -1024,6 +1152,10 @@ def build_time_series(
 
     if renames:
         cube = cube.assign_coords(band=[renames.get(str(b), str(b)) for b in cube.band.values])
+    if radar:
+        orbits = list(_by_orbit(items_list))
+        if len(orbits) == 1 and None not in orbits[0]:
+            cube.attrs["orbit"] = _orbit_label(orbits[0])
     return cube
 
 
@@ -1618,6 +1750,13 @@ def _extra_attrs(qa_band, mask, harmonize, fit, buffer_map=None, noise_pair=None
     return out
 
 
+def _refuse_radar(collection, who: str) -> None:
+    """The annual builders read raw integers, which would truncate Sentinel-1's linear power."""
+    if _is_sentinel1(collection):
+        raise ValueError(f"{who} reads raw integer digital numbers and Sentinel-1 backscatter is linear power in float: "
+                         "use build_time_series")
+
+
 def _annual_stack(reduce, out_bands, name, *, source, collection, bbox, vector_path,
                   start_year, end_year, season, load, cloud_cover_max, resolution, epsg,
                   access_token, chunksize, platforms=None, slc_off=False, align="native", counted=False, extra_attrs=None,
@@ -1840,6 +1979,7 @@ def build_annual_composites(
             raise ValueError(
                 f"noise= needs a blue band (e.g. 'blue', 'B02', 'SR_B2'): {collection!r} has none"
             )
+    _refuse_radar(collection, "build_annual_composites")
     load = list(bands) + ([qa_band] if qa_band and qa_band not in bands else [])
     if blue_band and blue_band not in load:
         load.append(blue_band)
@@ -1988,6 +2128,7 @@ def build_spectral_temporal_metrics(
             raise ValueError(
                 f"noise= needs a blue band (e.g. 'blue', 'B02', 'SR_B2'): {collection!r} has none"
             )
+    _refuse_radar(collection, "build_spectral_temporal_metrics")
     load = assets + ([qa_band] if qa_band and qa_band not in assets else [])
     if blue_band and blue_band not in load:
         load.append(blue_band)

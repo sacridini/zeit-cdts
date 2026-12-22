@@ -16,7 +16,7 @@ zeit.cube.build_time_series(
     validate_items=False, access_token=None, chunksize=2048,
     dtype="float32", platforms=None, slc_off=False, align="native",
     mask=None, buffer=None, harmonize=None, fit="rma", noise=None,
-    merge_granules=True,
+    merge_granules=True, relative_orbit=None, orbit_state=None,
 )
 ```
 
@@ -30,9 +30,9 @@ Builds a lazy, Dask-backed `xarray.DataArray` from a STAC catalog. It searches t
 | `collection` | `str` or `list` | `"sentinel-2-l2a"` | Collection ID, e.g. `"sentinel-2-l2a"`, `"landsat-c2-l2"`, `"modis-13Q1-061"`. Available collections depend on `source`. HLS (`"hls2-l30"`, `"hls2-s30"` on Planetary Computer) is read as reflectance, and `["hls2-l30", "hls2-s30"]` builds both and joins them into one series sorted by time (see [Landsat and Sentinel-2 in one series](preprocessing.md#landsat-and-sentinel-2-in-one-series)). |
 | `bbox` | `list` | `None` | `[min_lon, min_lat, max_lon, max_lat]` in EPSG:4326. |
 | `vector_path` | `str` | `None` | Vector file (Shapefile, GeoJSON) whose bounds define the area. |
-| `tiles` | `list[str]` | `None` | Sentinel-2 MGRS tiles (`"22JFQ"`) or Landsat WRS-2 path/rows (`"215065"`). |
+| `tiles` | `list[str]` | `None` | Sentinel-2 MGRS tiles (`"22JFQ"`) or Landsat WRS-2 path/rows (`"215065"`). Not for Sentinel-1, which has no tiling grid (an error). |
 | `start_date`, `end_date` | `str` | `"2020-01-01"`, `"2020-12-31"` | Date range, `YYYY-MM-DD`, both days included. |
-| `cloud_cover_max` | `int` | `30` | Maximum scene cloud cover, in percent (metadata filter). |
+| `cloud_cover_max` | `int` | `30` | Maximum scene cloud cover, in percent (metadata filter). Not applied to Sentinel-1. A collection whose items have no `eo:cloud_cover` at all (MODIS) is searched again without it. |
 | `bands` | `list[str]` | `None` | Assets to load, e.g. `["red", "nir"]`. For HLS, band roles (`coastal`, `blue`, `green`, `red`, `nir`, `swir1`, `swir2`) are read from each product's own asset (the NIR is L30's `B05` and S30's `B8A`) and keep the role's name; with both products, roles are required. |
 | `apply_cloud_mask` | `bool` | `None` | Load the QA band (`scl` for Sentinel-2, `qa_pixel` for Landsat, `Fmask` for HLS) and mask what `mask` says. `None` (default): masks when the collection has a known QA band; collections without one (MODIS, Sentinel-1...) are left as they are, without a warning. `False` does not load the QA band at all. `False` together with `mask` is an error. |
 | `resolution` | `float` | `None` | Output pixel size, in units of `epsg`. |
@@ -48,12 +48,16 @@ Builds a lazy, Dask-backed `xarray.DataArray` from a STAC catalog. It searches t
 | `harmonize` | `str` | `None` | `"oli_to_etm"` takes the Landsat 8 and 9 dates to ETM+'s radiometry, and `"etm_to_oli"` takes the Landsat 4, 5 and 7 dates to OLI's, with the lines of Roy et al. (2016, Table 2). The lines are applied per scene in reflectance, on `blue`, `green`, `red`, `nir08`, `swir16` and `swir22`. Each scene's sensor comes from the `platform` coordinate, else from the scene id. Only for the Landsat Collection 2 and a float `dtype`. `attrs["harmonized"]` says what was done, and `bandpass_adjust` refuses such a cube. |
 | `fit` | `str` | `"rma"` | The fit of the `harmonize` lines: `"rma"` (reduced major axis, as LT-GEE 0.1 used) or `"ols"` (ordinary least squares). |
 | `noise` | `tuple[float, float]` | `None` | Optional `(above, below)` thresholds for FORCE's noise filter (`zeit.screen_noise`), e.g. `(3, 1)`. Runs after QA masking (and `buffer=`) on raw unmasked blue reflectance × 10000 with `arithmetic="force"`, so coherent observations masked by QA can be restored while unmasked outliers are dropped. Nodata (`0` in uint16 / `NaN` in float) is never restored. If no blue band is in `bands`, the collection's blue asset is read over the network and dropped after screening. `(3, 1)` are FORCE's starting-point thresholds, not separately validated for Sen2Cor or LaSRC. `attrs["noise"]` records the thresholds. |
-| `merge_granules` | `bool` | `True` | Sentinel-2 only: count each overpass once. Catalogs keep several processings of the same scene (the latest is read), and MGRS tiles overlap (the granules of an overpass become one date, and the `granules` coordinate lists their ids). `False` keeps every item as a date of its own, as up to 3.14. |
+| `merge_granules` | `bool` | `True` | Sentinel-1 and Sentinel-2: count each overpass once. Catalogs keep several processings of a Sentinel-2 scene (the latest is read), MGRS tiles overlap and a Sentinel-1 pass is cut into slices: the granules of an overpass become one date, and the `granules` coordinate lists their ids. `False` keeps every item as a date of its own. |
 | `align` | `str` | `"native"` | `"native"` puts the grid on the pixel edges of the scenes' own grid when they are in the requested `epsg` at the requested `resolution` (Landsat on UTM: edges at 15 mod 30 m, so no pixel is resampled); `"resolution"` snaps the bounds to multiples of `resolution`, as before. Anything else (another CRS or resolution, no `bbox`) uses `"resolution"` too. |
+| `relative_orbit` | `int` or `str` | `None` | Sentinel-1 only: a relative orbit (1 to 175), filtered by the catalog, or `"auto"`, the orbit and pass direction with the most passes among the items found. Without it, a warning counts each combination when there is more than one: the backscatter depends on the viewing geometry. `attrs["orbit"]` (e.g. `"83 descending"`) is set when the cube holds only one. |
+| `orbit_state` | `str` | `None` | Sentinel-1 only: `"ascending"` or `"descending"`, filtered by the catalog. |
 
 </div>
 
 **Returns** a lazy `xarray.DataArray` `(time, band, y, x)`.
+
+**Sentinel-1.** Planetary Computer's `sentinel-1-rtc` is terrain-corrected gamma0 in linear power ([`to_db`](change-detection.md#to_db) converts it to dB). An integer `dtype`, which would truncate it, is an error, and the raw `sentinel-1-grd` (uncalibrated digital numbers, not terrain corrected) warns. `build_annual_composites` and `build_spectral_temporal_metrics` do not take Sentinel-1.
 
 **One QA mask for every function.** By default the QA band masks cloud, shadow, cirrus and snow, and the pixels without data. Water is not masked: it hides burned areas that Fmask and Sen2Cor call water, reservoirs, floods, irrigated rice, rivers that move and the water indices. Opting out is always explicit: `mask="none"` masks only the pixels without data, and `apply_cloud_mask=False` does not load the QA band. The same classes and bits apply in [`qa_mask`](#qa_mask), [`load_raster`](#load_raster), the composites, the metrics, the tiled builders and the Earth Engine downloads. `mask=("cloud", "shadow", "snow")` is LT-GEE's default (it does not mask cirrus).
 

@@ -2,6 +2,15 @@
 
 <p class="lead">Notes on the releases that change what a call returns. Each section lists the old and the new behaviour and how to get the old one back.</p>
 
+## Zeit 3.16
+
+- **Sentinel-1 and MODIS from STAC are no longer empty:** `build_time_series` applied `cloud_cover_max` (default 30) to collections without `eo:cloud_cover`, so every scene was dropped ("No images found"). Sentinel-1 now skips the filter, and a collection whose items lack the property (MODIS) is searched again without it.
+- **Sentinel-1 slices of a pass are one date:** items with the same platform and `s1:datatake_id` are joined, as Sentinel-2 granules are. **Old result:** `merge_granules=False`.
+- **Sentinel-1 orbits:** new `relative_orbit=` (a number or `"auto"`) and `orbit_state=`. Without them, a series that mixes orbits warns.
+- **Sentinel-1 has no SCL band:** the default mask asked for Sentinel-2's `scl` / `SCL`; it no longer does.
+- **Clear errors:** an integer `dtype` or `tiles=` with Sentinel-1, and Sentinel-1 in `build_annual_composites` or `build_spectral_temporal_metrics`, are errors; the raw `sentinel-1-grd` warns.
+- **`zeit.to_db` and `zeit.from_db`:** linear power to decibels and back.
+
 ## Zeit 3.15
 
 - **Landsat in `level2`:** `zeit.level2` now takes a Landsat Collection 2 Level-1 folder as well as Sentinel-2. It equals FORCE's `force-l2ps` on synthetic scenes; it has not been tested on a real scene yet.

@@ -67,7 +67,12 @@ With another description of the direction: `zeit.cva(norm, dates=dates, directio
 ## A Sentinel-1 series
 
 ```python
-s1 = zeit.load_raster("s1_rtc_orbit83/*.tif")             # (time, band: vv, vh, y, x): linear gamma0
+s1 = zeit.build_time_series(
+    source="planetary_computer", collection="sentinel-1-rtc", bands=["vv", "vh"],
+    bbox=[-52.10, -12.55, -51.95, -12.40], start_date="2021-01-01", end_date="2021-12-31",
+    resolution=10, epsg=32722, relative_orbit="auto",     # one orbit and pass: linear gamma0
+)
+# or from files: s1 = zeit.load_raster("s1_rtc_orbit83/*.tif")    (time, band: vv, vh, y, x)
 
 enl = zeit.estimate_enl(s1, region=(120, 135, 40, 55))    # a block of intact forest
 change, direction = zeit.omnibus(s1, enl=enl["enl"]["vv"], alpha=0.01, per_date=True)
@@ -79,8 +84,8 @@ direction.sel(time="2021-12-01", method="nearest").plot() # 1 brightening, 2 dar
 
 What to keep in mind:
 
-- **Linear power.** Planetary Computer's `sentinel-1-rtc` gives linear gamma0; a series in dB is refused. Convert with `10 ** (dB / 10)`.
-- **One orbit.** The viewing geometry changes the backscatter, and the test cannot tell that from change: use the dates of one relative orbit and pass.
+- **Linear power.** Planetary Computer's `sentinel-1-rtc` gives linear gamma0; a series in dB is refused. Convert with [`zeit.from_db`](../api/change-detection.md#from_db).
+- **One orbit.** The viewing geometry changes the backscatter, and the test cannot tell that from change: use the dates of one relative orbit and pass (`relative_orbit=` in `build_time_series`).
 - **The looks.** 4.4 is for Sentinel-1 IW GRDH; RTC products are resampled and differ. Estimate it on a homogeneous area and give the same value to everything that you compare.
 - **Dates.** A change is found at its own date in a part of the pixels and a date or two later in the others: one new image against the mean of those before it has limited power. A pixel masked on a date uses its other dates; the change is dated at the next valid one.
 

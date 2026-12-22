@@ -5521,7 +5521,7 @@ sempre. O radar vê através das nuvens, e a série regular dele completa a ópt
 - Cada etapa termina com testes, a comparação com a referência (onde há uma), a documentação do site, a nota do
   que foi feito aqui e um commit. Push, tag e versão, só a pedido.
 
-### 33a: a leitura (`build_time_series`) e o dB
+### 33a: a leitura (`build_time_series`) e o dB — **Feito** (2026-12-23)
 
 - `relative_orbit=` (número, ou `"auto"` para a órbita e passagem com mais datas) e `orbit_state=`
   (`"ascending"` ou `"descending"`), filtrados no servidor quando dá. Sem eles, se vierem várias
@@ -5532,6 +5532,18 @@ sempre. O radar vê através das nuvens, e a série regular dele completa a ópt
 - `zeit.to_db` e `zeit.from_db`: potência linear para dB e de volta; o que não é positivo vira NaN.
 - **Aceite:** a série de Rondônia do benchmark do omnibus, feita à mão com `odc.stac`, sai do
   `build_time_series` com as mesmas datas e a mesma órbita; duas fatias viram uma data numa área de emenda.
+
+**O que foi feito:**
+- Além do filtro de nuvem, a máscara padrão pedia a banda `SCL` do Sentinel-2 ao Sentinel-1 (qualquer nome com
+  "sentinel"). Corrigido.
+- O MODIS tinha o mesmo problema (0 de 14 cenas na `modis-13Q1-061`, 0 de 26 na `modis-09A1-061`). Uma busca
+  vazia é refeita sem o filtro, e vale se nenhuma cena tiver `eo:cloud_cover`.
+- `build_annual_composites`, `build_spectral_temporal_metrics` e `stac_tiles` leem inteiros crus e recusam o
+  Sentinel-1 com um erro claro. Os compostos dele são da 33c. A GRD crua avisa.
+- **Em cenas reais** (Planetary Computer, órbita 83 descendente, Rondônia): 9 datas de 9, e VV e VH de três datas
+  iguais, pixel a pixel, à leitura direta dos COGs com o rasterio (sem `odc.stac`, que não está instalado). Numa
+  emenda de fatias (24/06/2021), as duas metades, com 47% e 53% de vazio, viram uma data sem vazio. A mistura de
+  órbitas só foi conferida no catálogo simulado dos testes.
 
 ### 33b: o filtro de speckle (`zeit.speckle_filter`)
 

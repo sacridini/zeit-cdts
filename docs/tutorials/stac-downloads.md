@@ -127,15 +127,16 @@ cube_modis = zeit.build_time_series(
     start_date="2010-01-01",
     end_date="2023-12-31",
     bands=["250m_16_days_NDVI", "250m_16_days_pixel_reliability"],
-    apply_cloud_mask=False,  # not recognized for MODIS - masked manually below
-)
+)  # no known QA band for MODIS: nothing is masked here, the weights below do it
 
-ndvi = cube_modis.sel(band="250m_16_days_NDVI") * 0.0001  # apply the collection's scale factor
+ndvi = cube_modis.sel(band="250m_16_days_NDVI")  # -0.2 to 1: the scale factor is already applied
 qa = cube_modis.sel(band="250m_16_days_pixel_reliability")
 
 # 0=good, 1=marginal, 2=snow/ice, 3=cloudy -> [1.0, 0.5, 0.2, 0.2]
 weights = qc_modis_summary(qa)
 ```
+
+MODIS items have no cloud cover property, so `cloud_cover_max` does not apply to them.
 
 For 500m 8-day surface reflectance (`modis-09A1-061`), decode the `sur_refl_state_500m` QA band with `zeit.qc.qc_modis_state` instead.
 
@@ -150,13 +151,18 @@ cube_s1 = zeit.build_time_series(
     end_date="2023-12-31",
     bands=["vv", "vh"],
     resolution=10,
-    apply_cloud_mask=False,  # SAR is unaffected by clouds - never pass apply_cloud_mask=True here
+    epsg=32722,              # metres: the scenes' own UTM zone
+    relative_orbit="auto",   # one orbit and pass direction, the one with the most passes
 )
+cube_s1.attrs["orbit"]       # e.g. "83 descending"
+cube_s1_db = zeit.to_db(cube_s1)   # decibels, for display
 ```
 
-Radar backscatter is dense (Sentinel-1 revisits every 6-12 days regardless of cloud cover), which makes it a strong complement to optical CCDC/LandTrendr/Mann-Kendall runs in persistently cloudy regions. Check the actual pixel value range before feeding it downstream — RTC gamma-naught can come back as either dB or linear power depending on the processing pipeline, and that changes how you interpret slope/magnitude.
+Radar backscatter is dense (Sentinel-1 revisits every 6-12 days regardless of cloud cover), which makes it a strong complement to optical CCDC/LandTrendr/Mann-Kendall runs in persistently cloudy regions.
 
-Neither `earth_search` nor `brazil_data_cube` currently expose MODIS or Sentinel-1 collections, so `planetary_computer` is the practical default for both. `source` also accepts any custom STAC API URL (e.g. a national or provider-specific SAR catalog) if you need one outside the three built-in aliases.
+Planetary Computer's `sentinel-1-rtc` is terrain-corrected gamma0 in **linear power**: filter, average and compare in linear power, and convert with [`zeit.to_db`](../api/change-detection.md#to_db) where decibels are wanted. Keep one relative orbit and pass in a series (`relative_orbit=`, `orbit_state=`), since the viewing geometry changes the backscatter. The slices of a pass become one date.
+
+Earth Search has Sentinel-1 only as `sentinel-1-grd`, the raw GRD (digital numbers, not calibrated and not terrain corrected), and no MODIS; `brazil_data_cube` is not a source for either here. So `planetary_computer` is the practical default for both. `source` also accepts any custom STAC API URL (e.g. a national or provider-specific SAR catalog) if you need one outside the three built-in aliases.
 
 **Landsat and Sentinel-2 in one series**
 

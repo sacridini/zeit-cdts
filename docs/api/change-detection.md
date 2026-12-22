@@ -1083,4 +1083,22 @@ zeit.estimate_enl(data, *, bands=("vv", "vh"), region=None)
 
 The equivalent number of looks of the speckle over a homogeneous area. On a uniform target the intensity of an `L`-look image has mean `m` and variance `m**2 / L`, so `L = mean**2 / variance`, made over the area for each date and band; the median over the dates is the estimate. Texture, a trend or an edge in the area lowers it: choose intact forest or calm water. The estimators of Anfinsen, Doulgeris and Eltoft (2009) are not implemented. `region` is `None` (the whole image), a pixel window `(row0, row1, col0, col1)` (end exclusive) or a boolean mask `(y, x)`. **Returns** `{"enl": {band: estimate}, "per_date": {band: [...]}, "n_pixels": count}`.
 
+### `to_db` { .api #to_db }
+
+<!-- sig: zeit.to_db -->
+```python
+zeit.to_db(data)
+```
+
+Linear backscatter power (Sentinel-1 RTC gamma0, sigma0) in decibels, `10 log10(x)`. `data` is an `xarray.DataArray` (a lazy one stays lazy; coordinates, attributes and CRS are kept) or a numpy array. **Returns** the same kind, float32 (float64 for float64 input). What is not positive or not finite, and a DataArray's nodata (0 for an integer one that declares none), is NaN. A DataArray gets `attrs["units"] = "dB"`, and one that already has it is refused. Filter, average and take ratios in linear power, not in dB.
+
+### `from_db` { .api #from_db }
+
+<!-- sig: zeit.from_db -->
+```python
+zeit.from_db(data)
+```
+
+The inverse, `10 ** (x / 10)`: decibels to linear power, which [`omnibus`](#omnibus) needs. Inputs, types and NaN as in [`to_db`](#to_db); the output has `attrs["units"] = "linear"`, and data with that unit is refused.
+
 References: Malila (1980), *Proc. 6th Machine Processing of Remotely Sensed Data Symposium*, 326-335. Bovolo, Marchesi and Bruzzone (2012), *IEEE TGRS* 50(6), 2196-2212. Bovolo and Bruzzone (2007), *IEEE TGRS* 45(1), 218-236. Bruzzone and Prieto (2000), *IEEE TGRS* 38(3), 1171-1182. Otsu (1979), *IEEE SMC* 9(1), 62-66. Nielsen, Conradsen and Simpson (1998), *Remote Sensing of Environment* 64(1), 1-19. Nielsen (2007), *IEEE TIP* 16(2), 463-478. Canty and Nielsen (2008), *Remote Sensing of Environment* 112(3), 1025-1036. Canty, Nielsen and Schmidt (2004), *Remote Sensing of Environment* 91(3-4), 441-451. Conradsen, Nielsen and Skriver (2016), *IEEE TGRS* 54(5), 3007-3024. Canty, Nielsen, Conradsen and Skriver (2020), *Remote Sensing* 12(1), 46. Conradsen, Skriver and Nielsen (2024), *IEEE JSTARS* 17, 16359-16376. Nielsen, Skriver and Conradsen (2019), *IEEE GRSL* (the Loewner order).

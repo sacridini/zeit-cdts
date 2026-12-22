@@ -162,6 +162,7 @@
 | [`imad`](change-detection.md#imad) | Iteratively re-weighted MAD (iMAD) between two dates: change images and the probability of no change, no radiometric normalization needed |
 | [`radcal`](change-detection.md#radcal) | Relative radiometric normalization to a reference date by the invariant pixels of iMAD, with the tests of the fit |
 | [`omnibus`](change-detection.md#omnibus) / [`estimate_enl`](change-detection.md#estimate_enl) | The omnibus change test for Sentinel-1 series: dates, directions and p-values of the changes; the equivalent number of looks |
+| [`to_db`](change-detection.md#to_db) / [`from_db`](change-detection.md#from_db) | Radar backscatter from linear power to decibels and back |
 | **Time-series analysis** | |
 | [`mann_kendall`](time-series.md#mann_kendall) | Trend test and Theil-Sen slope |
 | [`ar_trend`](time-series.md#ar_trend) | Trend with AR(1) errors and its t-test (remotePARTS) |
