@@ -5162,7 +5162,11 @@ Sentinel-2 e Landsat 8/9:
 - **O padrão mudou:** ligado, como no FORCE. Mudam o QAI, o `dst`, os alvos escuros do AOD e as máscaras do `level2_series`.
   `cirrus=False` (CLI: `--no-cirrus`) dá o resultado de antes e reaproveita uma pasta antiga da série. Está na página de migração.
 - Só roda com o Fmask do Zeit. Sem DEM o limiar é 1 % em toda parte e marca terreno alto e seco.
-- Falta: uma cena real, e o efeito no acordo da máscara com o FORCE (98,1 % na 23LKC, cujos dados não estão mais no disco).
+- **Cena real (2026-12-22), `benchmarks/vs_originals/level2_cirrus_real.py`:** 23LKC de 2023-07-28, 120.560.400 pixels, 553 a 1253 m:
+  - com as flags do FORCE, 0 diferenças: os mesmos 21.231 pixels de cirrus nos dois;
+  - com o Fmask do Zeit, o acordo em nuvem ou sombra fica em 98,12 % sem cirrus e 98,13 % com ele (IoU 0,911 nos dois);
+  - só o estado 3, com o Fmask do Zeit: IoU 0,360. A regra é a mesma, então a diferença vem das máscaras de nuvem e neve;
+  - limite: o cirrus visível é só 0,018 % da cena. Uma cena com muito cirrus, ou terreno alto, não foi testada.
 
 ### Ordem e tamanho
 
