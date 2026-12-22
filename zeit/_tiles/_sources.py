@@ -26,7 +26,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 KINDS = ("raster", "stac_annual", "gee_annual")
 URL = re.compile(r"^(https?|s3|gs|az|abfs|oss)://", re.I)
 STAC_OPTIONS = {"source", "collection", "start_year", "end_year", "season", "bands", "cloud_cover_max", "method",
-                "apply_cloud_mask", "resolution", "epsg", "chunksize", "mask", "buffer", "harmonize", "fit", "noise"}
+                "apply_cloud_mask", "resolution", "epsg", "chunksize", "mask", "buffer", "harmonize", "fit", "noise",
+                "merge_granules"}
 DTYPES = ("int16", "int32", "float32")
 
 

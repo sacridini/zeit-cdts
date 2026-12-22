@@ -16,6 +16,7 @@ zeit.cube.build_time_series(
     validate_items=False, access_token=None, chunksize=2048,
     dtype="float32", platforms=None, slc_off=False, align="native",
     mask=None, buffer=None, harmonize=None, fit="rma", noise=None,
+    merge_granules=True,
 )
 ```
 
@@ -47,6 +48,7 @@ Builds a lazy, Dask-backed `xarray.DataArray` from a STAC catalog. It searches t
 | `harmonize` | `str` | `None` | `"oli_to_etm"` takes the Landsat 8 and 9 dates to ETM+'s radiometry, and `"etm_to_oli"` takes the Landsat 4, 5 and 7 dates to OLI's, with the lines of Roy et al. (2016, Table 2). The lines are applied per scene in reflectance, on `blue`, `green`, `red`, `nir08`, `swir16` and `swir22`. Each scene's sensor comes from the `platform` coordinate, else from the scene id. Only for the Landsat Collection 2 and a float `dtype`. `attrs["harmonized"]` says what was done, and `bandpass_adjust` refuses such a cube. |
 | `fit` | `str` | `"rma"` | The fit of the `harmonize` lines: `"rma"` (reduced major axis, as LT-GEE 0.1 used) or `"ols"` (ordinary least squares). |
 | `noise` | `tuple[float, float]` | `None` | Optional `(above, below)` thresholds for FORCE's noise filter (`zeit.screen_noise`), e.g. `(3, 1)`. Runs after QA masking (and `buffer=`) on raw unmasked blue reflectance × 10000 with `arithmetic="force"`, so coherent observations masked by QA can be restored while unmasked outliers are dropped. Nodata (`0` in uint16 / `NaN` in float) is never restored. If no blue band is in `bands`, the collection's blue asset is read over the network and dropped after screening. `(3, 1)` are FORCE's starting-point thresholds, not separately validated for Sen2Cor or LaSRC. `attrs["noise"]` records the thresholds. |
+| `merge_granules` | `bool` | `True` | Sentinel-2 only: count each overpass once. Catalogs keep several processings of the same scene (the latest is read), and MGRS tiles overlap (the granules of an overpass become one date, and the `granules` coordinate lists their ids). `False` keeps every item as a date of its own, as up to 3.14. |
 | `align` | `str` | `"native"` | `"native"` puts the grid on the pixel edges of the scenes' own grid when they are in the requested `epsg` at the requested `resolution` (Landsat on UTM: edges at 15 mod 30 m, so no pixel is resampled); `"resolution"` snaps the bounds to multiples of `resolution`, as before. Anything else (another CRS or resolution, no `bbox`) uses `"resolution"` too. |
 
 </div>
@@ -104,6 +106,7 @@ zeit.cube.build_annual_composites(
     bap_info=False, platforms=None, slc_off=None, align="native",
     clear_count=False, mask=None, buffer=None, harmonize=None,
     fit="rma", noise=None,
+    merge_granules=True,
 )
 ```
 
@@ -127,6 +130,7 @@ Builds one cloud-masked composite per year from a STAC catalog: the annual stack
 | `buffer` | `float` or `dict` | `None` | Optional buffer distance in metres around masked classes, as in `build_time_series`. Halos are read across chunk boundaries so buffers match regardless of chunking; `n_clear` reflects the buffered mask and `method="bap"` treats buffered sky classes as clouds for `cloud_distance`. `attrs["buffer"]` records the active buffers. |
 | `harmonize`, `fit` | `str` | `None`, `"rma"` | Roy et al. (2016) between Landsat sensors, per scene and before the composite, as in `build_time_series`. |
 | `noise` | `tuple[float, float]` | `None` | Optional `(above, below)` thresholds for FORCE's noise filter (`zeit.screen_noise`), e.g. `(3, 1)`, as in `build_time_series`. Runs after QA masking (and `buffer=`) on raw unmasked blue reflectance × 10000; coherent masked observations can be restored while unmasked outliers are dropped, and `n_clear` reflects the post-noise mask. If no blue band is in `bands`, the collection's blue asset is read over the network and excluded from the output. `(3, 1)` are FORCE's starting-point thresholds, not separately validated for Sen2Cor or LaSRC. `attrs["noise"]` records the thresholds. |
+| `merge_granules` | `bool` | `True` | Sentinel-2 only: count each overpass once. Catalogs keep several processings of the same scene (the latest is read), and MGRS tiles overlap (the granules of an overpass become one date, and the `granules` coordinate lists their ids). `False` keeps every item as a date of its own, as up to 3.14. |
 | `target_doy` | `float` | `None` | `"bap"`: the day of the year the composite aims at (default: the middle of `season`). |
 | `doy_sigma` | `float` | `30.0` | `"bap"`: days from the target at which the day's score falls to 0.61 (`exp(-0.5 (days / doy_sigma)²)`). |
 | `cloud_distance` | `tuple` | `(30.0, 1500.0)` | `"bap"`: metres to the nearest cloud or shadow of the scene at which the cloud's score is 0 and 1 (linear between; a scene without clouds scores 1). |
@@ -189,6 +193,7 @@ zeit.cube.build_spectral_temporal_metrics(
     resolution=30, epsg=4326, access_token=None, chunksize=1024,
     platforms=None, slc_off=False, align="native", mask=None,
     buffer=None, harmonize=None, fit="rma", noise=None,
+    merge_granules=True,
 )
 ```
 
@@ -213,6 +218,7 @@ Builds per-year spectral temporal metrics (STMs) from a STAC catalog: the median
 | `buffer` | `float` or `dict` | `None` | Optional buffer distance in metres around masked classes, as in `build_time_series`. Halos are read across chunk boundaries so buffers match regardless of chunking. `attrs["buffer"]` records the active buffers. |
 | `harmonize`, `fit` | `str` | `None`, `"rma"` | Roy et al. (2016) between Landsat sensors, per scene and before the indices, as in `build_time_series`. |
 | `noise` | `tuple[float, float]` | `None` | Optional `(above, below)` thresholds for FORCE's noise filter (`zeit.screen_noise`), e.g. `(3, 1)`, as in `build_time_series`. Runs after QA masking (and `buffer=`) on raw unmasked blue reflectance × 10000 before computing indices and metrics. If no blue band is needed by `indices`, the collection's blue asset is read over the network and excluded from the output. `(3, 1)` are FORCE's starting-point thresholds, not separately validated for Sen2Cor or LaSRC. `attrs["noise"]` records the thresholds. |
+| `merge_granules` | `bool` | `True` | Sentinel-2 only: count each overpass once. Catalogs keep several processings of the same scene (the latest is read), and MGRS tiles overlap (the granules of an overpass become one date, and the `granules` coordinate lists their ids). `False` keeps every item as a date of its own, as up to 3.14. |
 | `resolution` | `float` | `30` | Output pixel size, in units of `epsg`. |
 | `epsg` | `int` | `4326` | Output coordinate reference system. |
 | `access_token` | `str` | `None` | Token for catalogs that require one. |

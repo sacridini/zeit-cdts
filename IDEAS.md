@@ -5342,7 +5342,16 @@ Implementado em `zeit.gee.harmonization`: `apply_sentinel2_cs_plus_mask`, `apply
   produtos reprocessados (40 itens para 24 pares de data e tile), e nem eles nem os tiles sobrepostos são juntados (37,7 contra 11,5
   observações por pixel). Numa cena só, as médias das bandas diferem até 0,7 %: não há erro de escala. O resto é compatível com a
   reamostragem de 10 para 20 m, não isolada.
-- **Em aberto:** juntar os reprocessados e os tiles sobrepostos nos construtores do STAC, que contam a mesma tomada até 4 vezes.
+- **Construtores do STAC, uma data por passagem — Feito** (`merge_granules=True` por padrão; `False` volta ao antigo). Fica o último
+  processamento de cada cena (chave: plataforma, tile e início da faixa do `s2:datastrip_id`, que separa as passagens partidas em dois
+  produtos) e os granules do mesmo `s2:datatake_id` viram uma data. Em 2023: 240 cenas viram 72 passagens no Cerrado e 695 viram 145
+  na Alemanha. No Earth Search de 2020 toda cena também vinha repetida.
+  - Contra o GEE com a SCL, a diferença de observações por pixel caiu de 117 para 0,7 (Cerrado) e de 142 para 3,6 (Alemanha). O NDVI
+    mediano foi de 0,045 a 0,038 no Cerrado (0,025 com a B8A nos dois) e de 0,020 a 0,023 na Alemanha.
+  - Na Alemanha o p10 (0,047 a 0,060) e o std (0,016 a 0,039) ficaram mais longe. Parte é a ordem: o GEE mascara antes de juntar, e um
+    pixel limpo em um só dos granules entra (juntar antes: 0,049 e 0,035). O resto pode ser a SCL do produto reprocessado, não isolado.
+- **Em aberto:** a ordem no GEE (mascarar antes ou depois de juntar); os rows sobrepostos do Landsat e os tiles do HLS, que contam a
+  mesma passagem mais de uma vez.
 
 ### O que não entra
 

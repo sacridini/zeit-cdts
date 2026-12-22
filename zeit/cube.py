@@ -517,6 +517,75 @@ def _filter_platforms(items, platforms: Optional[Sequence[str]], slc_off: bool):
     return out
 
 
+def _s2_datastrip(item) -> Optional[Tuple[str, str, str]]:
+    """``(platform, tile, start of the datastrip)`` of a Sentinel-2 item, the same in every processing of a scene; None if
+    the item does not say. An overpass cut into two products of a tile has two starts: each has part of the tile."""
+    props = _item_props(item)
+    start = re.search(r"_S(\d{8}T\d{6})", str(props.get("s2:datastrip_id") or ""))
+    tile = props.get("s2:mgrs_tile") or props.get("grid:code")
+    return (_norm_platform(props.get("platform", "")), str(tile), start.group(1)) if start and tile else None
+
+
+def _s2_datatake(item) -> Optional[str]:
+    """The overpass of a Sentinel-2 item (``GS2B_20230728T132239_033387``, without the baseline); None if it does not say."""
+    datatake = str(_item_props(item).get("s2:datatake_id") or "")
+    return datatake.rsplit("_N", 1)[0] or None
+
+
+def _latest_processing(items):
+    """The items without the older processings of the same Sentinel-2 scene, which the catalogs keep beside the new one:
+    the highest baseline stays, then the last generated. The order is kept, and other items are left as they are."""
+    def rank(item):
+        props = _item_props(item)
+        try:
+            baseline = float(props.get("s2:processing_baseline") or 0)
+        except ValueError:
+            baseline = 0.0
+        return baseline, str(props.get("s2:generation_time") or ""), str(getattr(item, "id", ""))
+
+    best = {}
+    for item in items:
+        key = _s2_datastrip(item)
+        if key is not None and (key not in best or rank(item) > rank(best[key])):
+            best[key] = item
+    return [i for i in items if _s2_datastrip(i) is None or best[_s2_datastrip(i)] is i]
+
+
+def _merge_granules(cube: xr.DataArray, items) -> xr.DataArray:
+    """One date per Sentinel-2 overpass: the granules of the same datatake become one image, the latest on top (as
+    `zeit.gee` does), filled with the others where it has no data. Lazy, chunk by chunk and band by band.
+
+    The coordinates are those of the first granule; ``granules`` lists the ids of all, separated by commas. In a cube
+    of digital numbers, only granules of the same scale and offset are joined.
+    """
+    import dask.array as da
+
+    if "id" not in cube.coords or cube.coords["id"].dims != ("time",):
+        return cube
+    by_id = {item.id: item for item in items}
+    ids = [str(v) for v in cube.coords["id"].values]
+    integer = np.issubdtype(cube.dtype, np.integer)
+    scaled = integer and "scale" in cube.coords
+    groups = {}
+    for k, name in enumerate(ids):
+        datatake = _s2_datatake(by_id[name]) if name in by_id else None
+        key = (k,) if datatake is None else (datatake, tuple(cube.scale.values[k]) + tuple(cube.offset.values[k]) if scaled else ())
+        groups.setdefault(key, []).append(k)
+    if len(groups) == len(ids):
+        return cube
+    times = cube.time.values
+    layers = []
+    for members in groups.values():
+        first, *rest = sorted(members, key=lambda k: (times[k], ids[k]), reverse=True)
+        layer = cube.data[first]
+        for k in rest:
+            layer = da.where(layer == 0 if integer else da.isnan(layer), cube.data[k], layer)
+        layers.append(layer)
+    out = cube.isel(time=[members[0] for members in groups.values()]).copy(data=da.stack(layers))
+    print(f"Joined the overlapping granules: {len(ids)} scenes, {len(groups)} overpasses")
+    return out.assign_coords(granules=("time", [",".join(ids[k] for k in members) for members in groups.values()]))
+
+
 def _item_native(item) -> Optional[Tuple[int, Tuple[float, ...]]]:
     """``(epsg, proj:transform)`` of a STAC item, from its properties (or its first asset that has them)."""
     props = _item_props(item)
@@ -601,6 +670,7 @@ def build_time_series(
     harmonize: Optional[str] = None,
     fit: str = "rma",
     noise: Optional[Tuple[float, float]] = None,
+    merge_granules: bool = True,
 ) -> xr.DataArray:
     """
     Builds a lazy Dask-backed xarray DataCube from a STAC catalog.
@@ -673,6 +743,9 @@ def build_time_series(
         was done, and `bandpass_adjust` refuses such a cube.
     fit: ``"rma"`` (default, reduced major axis, as LT-GEE 0.1) or ``"ols"``: the fit of the lines of
         ``harmonize`` in Roy et al. (2016).
+    merge_granules: Sentinel-2 only (default True): count each overpass once. Of the processings of a scene that the
+        catalog keeps, the latest is read, and the granules of an overpass that overlap (MGRS tiles) become one date.
+        False keeps every item of the catalog as a date of its own, as before.
     noise: Optional ``(above, below)`` thresholds for FORCE's noise filter (`zeit.screen_noise`), e.g. ``(3, 1)``.
         Runs after QA masking (and ``buffer=``) on raw unmasked blue reflectance × 10000 with ``arithmetic="force"``,
         so coherent observations masked by QA can be restored while unmasked outliers are dropped. Nodata (0 in
@@ -822,6 +895,13 @@ def build_time_series(
         if not items_list:
             raise ValueError("No images found for the given criteria (every scene was dropped by platforms / slc_off).")
 
+    # 3.5 The older processings of the same Sentinel-2 scene
+    if merge_granules:
+        found = len(items_list)
+        items_list = _latest_processing(items_list)
+        if len(items_list) != found:
+            print(f"Kept {len(items_list)} of {found} scenes: the latest processing of each")
+
     # Manual post-filtering for Landsat tiles if multiple were provided
     # since STAC query doesn't easily support OR conditions across multiple path/row pairs
     if tiles and "landsat" in col_name:
@@ -930,6 +1010,9 @@ def build_time_series(
             slope, intercept = _harmonization_lines(cube, [str(b) for b in cube.band.values], harmonize, fit)
             cube = _rescale(cube, slope.astype(np.float32), intercept.astype(np.float32))
             cube.attrs["harmonized"] = _harmonized_attr(harmonize, fit)
+
+    if merge_granules:
+        cube = _merge_granules(cube, items_list)
 
     # 5. Apply Cloud Mask semantics (and optional FORCE noise filter) natively
     cube = _apply_qa_and_noise(
@@ -1537,7 +1620,8 @@ def _extra_attrs(qa_band, mask, harmonize, fit, buffer_map=None, noise_pair=None
 
 def _annual_stack(reduce, out_bands, name, *, source, collection, bbox, vector_path,
                   start_year, end_year, season, load, cloud_cover_max, resolution, epsg,
-                  access_token, chunksize, platforms=None, slc_off=False, align="native", counted=False, extra_attrs=None):
+                  access_token, chunksize, platforms=None, slc_off=False, align="native", counted=False, extra_attrs=None,
+                  merge_granules=True):
     """Stack ``reduce(raw_cube) -> (len(out_bands), y, x)`` over each year's season window.
 
     Each year is read as raw integers (`build_time_series` with ``dtype="uint16"``) on the
@@ -1568,7 +1652,7 @@ def _annual_stack(reduce, out_bands, name, *, source, collection, bbox, vector_p
                 cloud_cover_max=cloud_cover_max, bands=list(load),
                 apply_cloud_mask=False, resolution=resolution, epsg=epsg,
                 access_token=access_token, chunksize=chunksize, dtype="uint16",
-                platforms=platforms, slc_off=slc_off, align=align,
+                platforms=platforms, slc_off=slc_off, align=align, merge_granules=merge_granules,
             )
         except ValueError as e:
             if "No images found" not in str(e):
@@ -1576,7 +1660,8 @@ def _annual_stack(reduce, out_bands, name, *, source, collection, bbox, vector_p
             print(f"{year}: no scenes, filled with NaN")
             continue
         results[year] = reduce(cube)
-        scenes[str(year)] = [str(v) for v in cube.coords["id"].values] if "id" in cube.coords else []
+        ids = cube.coords["granules" if "granules" in cube.coords else "id"].values if "id" in cube.coords else []
+        scenes[str(year)] = [name for v in np.atleast_1d(ids) for name in str(v).split(",")]
         if template is None:
             template = cube
 
@@ -1642,6 +1727,7 @@ def build_annual_composites(
     harmonize: Optional[str] = None,
     fit: str = "rma",
     noise: Optional[Tuple[float, float]] = None,
+    merge_granules: bool = True,
 ) -> xr.DataArray:
     """
     Builds one cloud-masked composite per year from a STAC catalog: the annual stack
@@ -1698,6 +1784,9 @@ def build_annual_composites(
         (default, as LT-GEE 0.1 did for Collection 1) or ``"ols"``. The default None is what the
         current LT-GEE (0.2.0, Collection 2) does: no harmonization. Only for the Landsat Collection 2.
         ``attrs["harmonized"]`` says what was done.
+    merge_granules: Sentinel-2 only (default True): count each overpass once. Of the processings of a scene that the
+        catalog keeps, the latest is read, and the granules of an overpass that overlap (MGRS tiles) become one date.
+        False keeps every item of the catalog as a date of its own, as before.
     noise: Optional ``(above, below)`` thresholds for FORCE's noise filter (`zeit.screen_noise`), e.g. ``(3, 1)``,
         as in `build_time_series`. Runs after QA masking (and ``buffer=``) on raw unmasked blue reflectance × 10000;
         coherent masked observations can be restored while unmasked outliers are dropped, and ``n_clear`` reflects
@@ -1775,6 +1864,7 @@ def build_annual_composites(
         platforms=platforms, slc_off=(method == "bap") if slc_off is None else slc_off, align=align,
         counted=clear_count, extra_attrs=_extra_attrs(qa_band, mask, harmonize, fit, buffer_map=buf_map,
                                                         noise_pair=noise_pair),
+        merge_granules=merge_granules,
     )
 
 
@@ -1803,6 +1893,7 @@ def build_spectral_temporal_metrics(
     harmonize: Optional[str] = None,
     fit: str = "rma",
     noise: Optional[Tuple[float, float]] = None,
+    merge_granules: bool = True,
 ) -> xr.DataArray:
     """
     Builds per-year spectral temporal metrics (STMs) from a STAC catalog: statistics such
@@ -1840,6 +1931,9 @@ def build_spectral_temporal_metrics(
         (default, as LT-GEE 0.1 did for Collection 1) or ``"ols"``. The default None is what the
         current LT-GEE (0.2.0, Collection 2) does: no harmonization. Only for the Landsat Collection 2.
         ``attrs["harmonized"]`` says what was done.
+    merge_granules: Sentinel-2 only (default True): count each overpass once. Of the processings of a scene that the
+        catalog keeps, the latest is read, and the granules of an overpass that overlap (MGRS tiles) become one date.
+        False keeps every item of the catalog as a date of its own, as before.
     noise: Optional ``(above, below)`` thresholds for FORCE's noise filter (`zeit.screen_noise`), e.g. ``(3, 1)``,
         as in `build_time_series`. Runs after QA masking (and ``buffer=``) on raw unmasked blue reflectance × 10000
         before computing indices and metrics. If no blue band is needed by ``indices``, the collection's blue asset
@@ -1908,4 +2002,5 @@ def build_spectral_temporal_metrics(
         access_token=access_token, chunksize=chunksize,
         platforms=platforms, slc_off=slc_off, align=align,
         extra_attrs=_extra_attrs(qa_band, mask, harmonize, fit, buffer_map=buf_map, noise_pair=noise_pair),
+        merge_granules=merge_granules,
     )
