@@ -5091,6 +5091,29 @@ no core, em `rust/zeit-core/src/landsat_l1.rs`:
   `force_l2ps_real.py` com as diferenças explicadas.
 - Próximo: a 3b, o `level2_scene` genérico pelo sensor.
 
+**29j parte 3b: o que foi feito (2026-12-22, sem release).** O `level2_scene` aceita Sentinel-2 ou Landsat:
+
+- No core (`l2scene.rs`), o enum `SceneL1` e o `LandsatScene`, que leva o que só o Landsat precisa:
+  o impulse, a fonte do vapor d'água e o `to_geo`. O `landsat_toa` devolve o QAI e a TOA antes da
+  topografia, que é o que o Fmask vai receber.
+- O `to_geo` existe porque o `viewgeo` do Landsat pede a lon/lat do meio do topo e da base da faixa.
+  Esses pontos não são cantos da grade grossa: a `GeoTable` devolveria NaN em silêncio. Sem
+  resposta, a cena agora dá erro.
+- Binding: `describe_landsat`, `prepare_landsat` e `run_landsat` no `_core.l2scene`. As funções do
+  S2 não mudaram.
+- S2: 112 saídas em 4 configurações de uma cena sintética (1200 x 1080), iguais byte a byte antes e
+  depois. Nessa cena não há alvos de AOD. A cena real 23LKC não foi refeita: os dados não estão
+  mais no disco.
+- Contra o `force-l2ps` real (`benchmarks/vs_originals/force_l2ps_landsat.py`), em cenas sintéticas
+  de L8, L9, L7 e L5, com e sem BRDF: com as flags, o sol, a geografia e o fator BRDF do FORCE,
+  956.802.688 valores, 0 diferenças. É a primeira vez que as bandas TEMP e CIRRUS passam pela
+  correção na comparação.
+- Com o sol, o BRDF e a projeção do Zeit, a média fica entre 0,04 e 2,1 (×10000). Os máximos (até
+  27.856) estão na iluminação rasante; com cosseno de incidência >= 0,2, o maior é 477.
+- `WATER_VAPOR = NULL` no FORCE vale 0 cm: não corrige o vapor. Uma LUT ou outra constante ainda
+  não foi comparada na cadeia inteira. A 3c precisa decidir o padrão do Zeit.
+- Próximo: a 3c, o `zeit.level2` com uma pasta Landsat.
+
 **29k, a detecção de cirrus do FORCE no `level2`** (pedida pelo usuário em 2026-12-19 para
 registro; ainda não começada). Hoje o Fmask do Zeit nunca marca cirrus (estado 3 do QAI). O
 FORCE marca, e na granule sintética da 29h foram 5,98 milhões de pixels.

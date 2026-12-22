@@ -804,6 +804,25 @@ The scenes are 16 (MTL files written by the script with the layout of the USGS f
 
 The differences are all in the 8-bit scenes with the impulse noise detection (the QAI) and in the scenes where a fix applies; the 16-bit runs, and the 8-bit runs without the detection, are equal bit for bit except for the tier and the clamp. Per run, 60,000 to 62,700 pixels are off after the bounds (the frame, the holes, the buffer, and the impulse noise: 1,100 to 1,300 pixels more in the 8-bit scenes with FORCE's rule, 1,230 to 1,330 with the fixed one), 1,301 are saturated, and `convert_level1` sets 3,500 to 4,050 more off; 740 to 1,290 temperatures come out above `SHRT_MAX` (the saturated thermal blob) and are `SHRT_MAX`. The `log` of the brightness temperature (Windows' libm in Zeit, glibc 2.39 in FORCE) gave the same bits in all of them; FORCE's loops write only their own pixel, so the result does not depend on the OpenMP threads (the harness runs with one), and Zeit's rows gave the same with 1 and 3 threads in its unit test. `python benchmarks/vs_originals/force_l1_landsat.py`.
 
+### The Landsat Level 2 chain vs `force-l2ps`
+
+The core's scene function (`zeit_core::l2scene::level2_scene`) takes a Landsat Level 1 scene as well as a Sentinel-2 one; the public Level 2 of Landsat comes later. It was compared with the real `force-l2ps` of **FORCE 3.11.00** (8 threads, no reprojection, every correction and optional product on), from the digital numbers to the products. **The scenes are synthetic**: a Collection 2 `MTL.txt` and one GeoTIFF per band for Landsat 8, 9, 7 and 5, 2300 x 2000 pixels, a tilted swath with lakes, vegetation, soil, clouds and shadows over a relief of whole metres. No real Landsat Level 1 scene has been compared yet.
+
+**With FORCE's cloud flags, sun, geography and BRDF factor**, every value is equal: 956,802,688 values in 8 runs (4 scenes, with and without BRDF), 0 differ. Compared are the TOA reflectance and brightness temperature of each band, the QAI before and after the correction, the topography, the view angles, the BOA of the 6 bands, AOD, WVP, HOT, DST and VZN.
+
+**With only the cloud flags from FORCE** (Zeit's own sun, BRDF factor and projection), with BRDF, reflectance times 10000:
+
+| Scene | Mean difference, by band | Pixels above 10, by band | Largest difference | Largest where the cosine of the incidence angle is 0.2 or more |
+|---|---:|---:|---:|---:|
+| Landsat 8 | 0.04 to 0.09 | at most 0.002 % | 11,371 | 28 |
+| Landsat 9 | 0.93 to 2.06 | 0.02 to 0.96 % | 25,436 | 477 |
+| Landsat 7 | 0.06 to 0.16 | at most 0.005 % | 2,815 | 144 |
+| Landsat 5 | 0.20 to 0.50 | 0.05 to 0.10 % | 27,856 | 296 |
+
+The largest ones are on slopes the sun only grazes, where the topographic correction magnifies a small difference of the sun angle.
+
+Not covered: `WATER_VAPOR` was `NULL` in FORCE's parameter file, which gives a water vapour of 0, so a run with a water vapour table or another constant is not part of this comparison.
+
 ### Sentinel-2 L1C to Level 2 (`zeit.level2`)
 
 [`zeit.level2`](../api/preprocessing.md#level2) runs the whole chain on a `.SAFE` directory: the bands, the geography, the DEM on the grid of the scene, Zeit's Fmask and the correction of the core. It was compared with `force-l2ps` of **FORCE 3.11.00** (8 threads) on tile 23LKC (Brazil, UTM 23S, 10980 x 10980 pixels at 10 m), reflectance times 10000. The scenes and the FORCE outputs are not in the repository (`ZEIT_L2_REAL_DATA`).
@@ -1281,6 +1300,7 @@ wsl -e bash -lc 'bash benchmarks/vs_originals/force_l2/make_harness.sh'         
 python benchmarks/vs_originals/force_l2.py    # zeit_core::l2 against it, bit for bit, one OpenMP thread
 wsl -e bash -lc 'bash benchmarks/vs_originals/force_l1/make_harness.sh'                    # FORCE's parse_metadata, bounds_level1 and convert_level1 (the objects of force-l2ps): l1_harness (S2) and l1_landsat_harness; then:
 python benchmarks/vs_originals/force_l1_landsat.py   # zeit_core::landsat_l1 against it, bit for bit, one OpenMP thread (force_l1.py: the Sentinel-2 side, with the granule files fetched from the public bucket)
+python benchmarks/vs_originals/force_l2ps_landsat.py   # zeit_core::l2scene on synthetic Landsat scenes against force-l2ps, bit for bit (--no-brdf: DO_BRDF = FALSE; --reuse: keep FORCE's runs)
 python benchmarks/vs_originals/topocorr.py            # gdaldem (GDAL_BIN) and terra/RStoolbox 1.0.2.2, against zeit.topographic_correction
 python benchmarks/vs_originals/eof.py                 # xeofs 3.0.4 and eofs 2.0.0 (conda env eofbench, 8 BLAS threads); --no-real, --no-timing, --sizes 120x316x316
 python benchmarks/vs_originals/correlation.py         # xarray, scipy and statsmodels (the same env); the real cube is the 16-day EVI series (ZEIT_BENCH_EVI)
