@@ -2,7 +2,7 @@
 //! `probwTemperature.m`, `problTemperature.m`, `NormalizeBT.m` and `stratiedSampleHanlder.m` with a minimum distance
 //! among the samples (the branch with `rangesearch`, which the Sentinel-2 route does not take). A port of the MATLAB of
 //! Fmask 4.7 (https://github.com/GERSL/Fmask, commit e32f5bd, MIT License, Copyright (c) 2018 Global Environmental
-//! Remote Sensing Lab; Qiu, Zhu and Woodcock 2019, *Remote Sensing of Environment* 231:111205), one function for each,
+//! Remote Sensing Lab; Qiu, Zhu and He 2019, *Remote Sensing of Environment* 231:111205), one function for each,
 //! taking and giving what the .m does, so that each is compared alone with the original
 //! (`benchmarks/vs_originals/fmask4_landsat.py`).
 //!

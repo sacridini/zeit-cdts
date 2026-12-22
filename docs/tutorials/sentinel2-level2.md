@@ -6,7 +6,7 @@
 <div><span class="k">Answers</span><span class="v">What was the surface reflectance of this scene, and which pixels can be trusted?</span></div>
 <div><span class="k">Input</span><span class="v">A Level 1C <code>.SAFE</code> directory or the name of a product, and a DEM in metres (any grid and CRS) or <code>dem="glo30"</code></span></div>
 <div><span class="k">Output</span><span class="v">A <code>Dataset</code> on the scene's 10 m grid: <code>boa</code>, <code>qai</code>, <code>dst</code>, <code>vzn</code>, <code>hot</code>, <code>aod</code>, <code>wvp</code></span></div>
-<div><span class="k">Reference</span><span class="v">FORCE 3.11.00 (David Frantz, GPL-3.0-or-later; Frantz 2019, <em>Remote Sensing</em> 11:1124); Fmask 4.7 (Qiu, Zhu and Woodcock 2019, <em>Remote Sensing of Environment</em> 231:111205)</span></div>
+<div><span class="k">Reference</span><span class="v">FORCE 3.11.00 (David Frantz, GPL-3.0-or-later; Frantz 2019, <em>Remote Sensing</em> 11:1124); Fmask 4.7 (Qiu, Zhu and He 2019, <em>Remote Sensing of Environment</em> 231:111205)</span></div>
 </div>
 
 !!! warning "What is, and what is not, equal to FORCE"
@@ -299,4 +299,4 @@ Zeit and FORCE are at nearly the same distance from the L2A in every band. The L
 
 ## Credits
 
-`level2` is the atmospheric correction of FORCE 3.11.00 (David Frantz, GPL-3.0-or-later; Frantz 2019, *Remote Sensing* 11:1124) in the Zeit core. The cloud, shadow, snow and water mask is Zeit's port of Fmask 4.7 (Qiu, Zhu and Woodcock 2019, *Remote Sensing of Environment* 231:111205). The distance to cloud (`dst`) is rewritten in a clean room from FORCE's public documentation and the outputs of its DST product, and the sun is Zeit's own clean-room implementation. The full signature and every parameter are in the [API reference](../api/preprocessing.md#level2).
+`level2` is the atmospheric correction of FORCE 3.11.00 (David Frantz, GPL-3.0-or-later; Frantz 2019, *Remote Sensing* 11:1124) in the Zeit core. The cloud, shadow, snow and water mask is Zeit's port of Fmask 4.7 (Qiu, Zhu and He 2019, *Remote Sensing of Environment* 231:111205). The distance to cloud (`dst`) is rewritten in a clean room from FORCE's public documentation and the outputs of its DST product, and the sun is Zeit's own clean-room implementation. The full signature and every parameter are in the [API reference](../api/preprocessing.md#level2).

@@ -571,7 +571,7 @@ BOA_BANDS = ("BLUE", "GREEN", "RED", "REDEDGE1", "REDEDGE2", "REDEDGE3", "BROADN
 BOA_NODATA = -9999
 _PROVENANCE = ("Sentinel-2 L1C to Level 2: the atmospheric correction of FORCE's force-l2ps (Frantz 2019, Remote Sensing "
                "11:1124; FORCE 3.11.00, David Frantz, GPL-3.0-or-later) ported to the Zeit core, with the cloud, shadow, snow and "
-               "water flags of Zeit's Fmask 4.7 port (Qiu, Zhu and Woodcock 2019, Remote Sensing of Environment 231:111205) "
+               "water flags of Zeit's Fmask 4.7 port (Qiu, Zhu and He 2019, Remote Sensing of Environment 231:111205) "
                "unless flags were given or the Fmask was switched off")
 
 
@@ -625,7 +625,7 @@ def level2(
     lists them) the correction FORCE 3.11.00 (Frantz 2019, *Remote Sensing* 11:1124; David Frantz,
     GPL-3.0-or-later) does for one image, in the Zeit core: the water vapour and gases, the aerosol optical depth estimated from
     dark targets, the adjacency effect, the topographic and the BRDF corrections, and the products on the grid of the scene
-    (10 m). The cloud, shadow, snow and water flags come from Zeit's Fmask 4.7 (Qiu, Zhu and Woodcock 2019, *Remote Sensing
+    (10 m). The cloud, shadow, snow and water flags come from Zeit's Fmask 4.7 (Qiu, Zhu and He 2019, *Remote Sensing
     of Environment* 231:111205), run at 20 m with the DEM, unless ``flags`` gives them or ``fmask=False``. It reads the 13 band
     files (JPEG 2000 or GeoTIFF) and the two XML files. With ``reference`` it coregisters the image to a reference and with
     ``merge`` it merges the 20 m bands to 10 m, both on the TOA reflectance before the correction, as ``force-l2ps`` does.

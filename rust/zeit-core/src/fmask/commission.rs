@@ -1,7 +1,7 @@
 //! The commission errors of Fmask 4.7 for Sentinel-2: the Cloud Displacement Index, the potential false positive
 //! pixels (bright urban surfaces and mountain snow) and the removal of the cloud commissions. A port of the MATLAB of
 //! Fmask 4.7 (https://github.com/GERSL/Fmask, commit e32f5bd, MIT License, Copyright (c) 2018 Global Environmental
-//! Remote Sensing Lab; Qiu, Zhu and Woodcock 2019, *Remote Sensing of Environment* 231:111205): `CDI.m`,
+//! Remote Sensing Lab; Qiu, Zhu and He 2019, *Remote Sensing of Environment* 231:111205): `CDI.m`,
 //! `EnhanceLine.m` (its active part), `DetectPotentialFalsePositivePixels.m` and `ErodeCommissons.m`, one function
 //! for each, taking and giving what the .m does. The CDI follows Frantz et al. 2018, *Remote Sensing of Environment*
 //! 215:471-481 (the one in [`crate::parallax`] is Frantz's own, FORCE's; this one is Fmask's).

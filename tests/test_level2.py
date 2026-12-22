@@ -317,7 +317,7 @@ def test_level2_dataset_has_the_grid_the_crs_and_the_attrs(monkeypatch):
     assert a["aod_green"] == 0.02 and a["aod_map"] is True and a["n_targets"] == [5, 6, 7] and a["core_seconds"] == 2.5
     assert a["water_vapor_cm"] == 2.0
     assert a["fmask_sum_clr"] == 9 and a["fmask_few_clear"] is False and a["fmask_grid"] == [6, 6] and "fmask_missing" not in a
-    assert "Frantz 2019" in a["provenance"] and "Qiu, Zhu and Woodcock 2019" in a["provenance"]
+    assert "Frantz 2019" in a["provenance"] and "Qiu, Zhu and He 2019" in a["provenance"]
     assert hasattr(ds.zeit, "save")
 
 

@@ -32,7 +32,7 @@ _FMASK_SENSOR = {"LND04": "L_TM", "LND05": "L_TM", "LND07": "L_ETM_PLUS", "LND08
 _WVP_RANGE = (0.0, 15.0)
 _PROVENANCE = ("Landsat Level 1 to Level 2: the atmospheric correction of FORCE's force-l2ps (Frantz 2019, Remote Sensing "
                "11:1124; FORCE 3.11.00, David Frantz, GPL-3.0-or-later) ported to the Zeit core, with the cloud, shadow, snow "
-               "and water flags of Zeit's Fmask 4.7 port (Qiu, Zhu and Woodcock 2019, Remote Sensing of Environment "
+               "and water flags of Zeit's Fmask 4.7 port (Qiu, Zhu and He 2019, Remote Sensing of Environment "
                "231:111205) unless flags were given or the Fmask was switched off")
 
 

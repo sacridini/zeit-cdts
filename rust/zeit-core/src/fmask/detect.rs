@@ -1,7 +1,7 @@
 //! The potential pixels of Fmask 4.7 for Sentinel-2 (20 m): indices, saturation, snow, water, potential cloud pixels,
 //! the normalized cirrus band, absolute snow and the potential cloud mask. A port of the MATLAB of Fmask 4.7
 //! (https://github.com/GERSL/Fmask, commit e32f5bd, MIT License, Copyright (c) 2018 Global Environmental Remote
-//! Sensing Lab; Qiu, Zhu and Woodcock 2019, *Remote Sensing of Environment* 231:111205): `FmaskParameters.m`, `NDVI.m`,
+//! Sensing Lab; Qiu, Zhu and He 2019, *Remote Sensing of Environment* 231:111205): `FmaskParameters.m`, `NDVI.m`,
 //! `NDSI.m`, `NDBI.m`, `Saturate.m`, `DetectSnow.m`, `DetectWater.m`, `DetectPotentialPixels.m`,
 //! `NormalizaCirrusDEM.m`, `DetectAbsSnow.m`, `DetectPotentialCloud.m`, `probThin.m`, `probwBrightness.m`,
 //! `problBrightness.m` and `problSpectralVaribility.m`; one function for each, taking and giving what the .m does,

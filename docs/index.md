@@ -159,7 +159,7 @@ Every image below was produced by Zeit itself. Click one to open its tutorial.
 
 ## From a Sentinel-2 scene to a ready series
 
-Several of FORCE's steps (Frantz 2019, *Remote Sensing* 11:1124; FORCE 3.11.00, David Frantz, GPL-3.0-or-later) are Zeit functions that take and return the same arrays as the rest of the library, with Zeit's own Fmask 4.7 (Qiu, Zhu and Woodcock 2019) inside the atmospheric correction.
+Several of FORCE's steps (Frantz 2019, *Remote Sensing* 11:1124; FORCE 3.11.00, David Frantz, GPL-3.0-or-later) are Zeit functions that take and return the same arrays as the rest of the library, with Zeit's own Fmask 4.7 (Qiu, Zhu and He 2019) inside the atmospheric correction.
 
 <div class="grid cards two" markdown>
 

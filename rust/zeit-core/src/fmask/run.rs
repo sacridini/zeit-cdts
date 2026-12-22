@@ -1,7 +1,7 @@
 //! Fmask 4.7 for Sentinel-2, end to end: the DN to TOA step of the reading (`nd2toarbt_msi2.m` and `nd2toarbt_msi.m`,
 //! the math only), the chain of `autoFmask.m` from the TOA bands on, and the output for FORCE's QAI. A port of the
 //! MATLAB of Fmask 4.7 (https://github.com/GERSL/Fmask, commit e32f5bd, MIT License, Copyright (c) 2018 Global
-//! Environmental Remote Sensing Lab; Qiu, Zhu and Woodcock 2019, *Remote Sensing of Environment* 231:111205).
+//! Environmental Remote Sensing Lab; Qiu, Zhu and He 2019, *Remote Sensing of Environment* 231:111205).
 //!
 //! * [`dn_to_toa20`]: the bands as `u16` digital numbers at their native resolution (10 m: B02, B03, B04, B08; 20 m:
 //!   B8A, B11, B12, B07; 60 m: B10) to the single TOA bands (times 10000) of the 20 m grid: DN 0 is no data (NaN),

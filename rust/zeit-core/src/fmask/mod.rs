@@ -1,4 +1,4 @@
-//! Fmask 4.7 (Function of mask, Zhu and Woodcock 2012, 2014; Qiu, Zhu and Woodcock 2019, 2020), in Rust.
+//! Fmask 4.7 (Function of mask, Zhu and Woodcock 2012, 2014; Qiu, Zhu and He 2019; Qiu, Zhu and Woodcock 2020), in Rust.
 //!
 //! The cloud, cloud shadow and snow detection of the Fmask 4.7 repository (https://github.com/GERSL/Fmask, commit
 //! e32f5bd, MIT License, Copyright (c) 2018 Global Environmental Remote Sensing Lab) is ported in steps; the
