@@ -5091,7 +5091,7 @@ no core, em `rust/zeit-core/src/landsat_l1.rs`:
   `force_l2ps_real.py` com as diferenças explicadas.
 - Próximo: a 3b, o `level2_scene` genérico pelo sensor.
 
-**29j parte 3b: o que foi feito (2026-12-22, sem release).** O `level2_scene` aceita Sentinel-2 ou Landsat:
+**29j parte 3b: o que foi feito (2026-12-22, na 3.15.0).** O `level2_scene` aceita Sentinel-2 ou Landsat:
 
 - No core (`l2scene.rs`), o enum `SceneL1` e o `LandsatScene`, que leva o que só o Landsat precisa:
   o impulse, a fonte do vapor d'água e o `to_geo`. O `landsat_toa` devolve o QAI e a TOA antes da
@@ -5114,7 +5114,7 @@ no core, em `rust/zeit-core/src/landsat_l1.rs`:
   não foi comparada na cadeia inteira. A 3c precisa decidir o padrão do Zeit.
 - Próximo: a 3c, o `zeit.level2` com uma pasta Landsat.
 
-**29j parte 3c: o que foi feito (2026-12-22, sem release).** O `zeit.level2` aceita a pasta de um Landsat Level 1:
+**29j parte 3c: o que foi feito (2026-12-22, na 3.15.0).** O `zeit.level2` aceita a pasta de um Landsat Level 1:
 
 - `zeit/_level2_landsat.py`: a grade e o CRS vêm dos arquivos das bandas, conferidos com o MTL. O USGS distribui
   o hemisfério sul na zona UTM norte (326xx), com `y` negativo; o `read_landsat_l1` dava 327xx, corrigido.
@@ -5151,7 +5151,7 @@ FORCE marca, e na granule sintética da 29h foram 5,98 milhões de pixels.
   - o efeito no acordo da máscara com o FORCE (hoje 98,1 % na 23LKC).
 - O Landsat (29j) tem a B9, e o mesmo código serve aos dois.
 
-**29k: o que foi feito (2026-12-22, sem release).** `zeit.level2(..., cirrus=True, cirrus_buffer=0.0)`, no core (`cirrus.rs`), para
+**29k: o que foi feito (2026-12-22, na 3.15.0).** `zeit.level2(..., cirrus=True, cirrus_buffer=0.0)`, no core (`cirrus.rs`), para
 Sentinel-2 e Landsat 8/9:
 
 - **O `cloud-ll.c` não foi aberto** (decisão de licença de 2026-11-09). A regra saiu das saídas do `force-l2ps`:
@@ -5316,7 +5316,7 @@ Implementado em `zeit.gee.harmonization`: `apply_sentinel2_cs_plus_mask`, `apply
 - **O sensor de cada data** fica na propriedade `hls_sensor` (`"L30"` ou `"S30"`) e na coluna `Sensor` de `hls_dates.csv`, para quem quiser separar depois.
 - **Testes:** `tests/test_gee_hls.py` cobre mapas de bandas, propriedade `hls_sensor`, união das duas coleções ordenada no tempo, máscara `Fmask` pelo `FakeEE`, ausência de multiplicação por `1e-4`, `NDFI` liberado, `hls_dates.csv` com `Sensor`, validações antes do EE e receita `gee_tiles`.
 
-### O medoide anual do GEE estava errado (achado e corrigido em 2026-12-22, sem release)
+### O medoide anual do GEE estava errado (achado e corrigido em 2026-12-22, na 3.15.0)
 
 - O `create_annual_medoid` ordenava com `sort('distance')`, que ordena imagens por uma propriedade, e a distância era uma banda.
   O resultado era a última observação limpa do ano. O dia 31 de dezembro também ficava de fora.
@@ -5326,7 +5326,7 @@ Implementado em `zeit.gee.harmonization`: `apply_sentinel2_cs_plus_mask`, `apply
 - `tests/test_gee_medoid.py` calcula em numpy com as regras do GEE e falha no código antigo. Os testes de antes só simulavam as chamadas.
 - O `end_date` do GEE também era exclusivo (o `filterDate`): com `"2023-12-31"`, o dia 31 ficava de fora. Agora é inclusivo, como no STAC.
 
-### As duas medições no Earth Engine (2026-12-22, sem release) — **Feito**
+### As duas medições no Earth Engine (2026-12-22, na 3.15.0) — **Feito**
 
 `benchmarks/vs_references/gee_sentinel2.py`, duas áreas de 2 x 2 km (Cerrado e leste da Alemanha), 2023. A tabela está no tutorial.
 

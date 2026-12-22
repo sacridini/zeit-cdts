@@ -2,8 +2,9 @@
 
 <p class="lead">Notes on the releases that change what a call returns. Each section lists the old and the new behaviour and how to get the old one back.</p>
 
-## Unreleased
+## Zeit 3.15
 
+- **Landsat in `level2`:** `zeit.level2` now takes a Landsat Collection 2 Level-1 folder as well as Sentinel-2. It equals FORCE's `force-l2ps` on synthetic scenes; it has not been tested on a real scene yet.
 - **Annual medoid from Earth Engine, a bug fix:** `composite_type="annual"` in `download_gee_timeseries`, `download_gee_timeseries_drive`, `gee_tiles` and `create_annual_medoid` gave **the last clear observation of the year, not the medoid**, for every sensor. The images were sorted by a property that did not exist. On 3,600 pixels of Landsat (2023, 154 images), the old composite was the last clear image in all of them; the new one is the observation closest to Earth Engine's median in all of them. **Download annual composites made with 3.14 or earlier again.** There is no way back to the old result. `create_annual_medoid` now takes 31 December too. The `"stm"` and `"dense"` downloads and the STAC builders were not affected.
 - **`end_date` from Earth Engine is included:** `download_gee_timeseries`, `download_gee_timeseries_drive`, `gee_tiles` and the `get_*_collection` functions used to stop the day before, so `end_date="2023-12-31"` left 31 December out. Now both days are in, as in the STAC builders. **If you pass the day after the period** (`"2024-01-01"` to end with 2023), pass `"2023-12-31"`: otherwise that day is read too, and `"annual"` and `"stm"` write a 2024 file from it.
 - **Sentinel-2 from Earth Engine counts each overpass once:** where MGRS tiles overlap, an acquisition is in the collection two or three times. `"annual"` and `"stm"` now join the granules of the same date and orbit, as `"dense"` already did, and all three join them before the cloud mask, so a pixel has the mask of one granule. Results change only in the overlaps; `count` drops to the real number of dates.

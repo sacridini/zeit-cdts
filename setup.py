@@ -11,7 +11,7 @@ rust_extensions = [
 
 setup(
     name='zeit-cdts',
-    version='3.14.2',
+    version='3.15.0',
     packages=find_packages(include=['zeit', 'zeit.*']),
     package_data={'zeit._plot': ['*.js', '*.css']},
     rust_extensions=rust_extensions,
