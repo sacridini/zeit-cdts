@@ -257,19 +257,19 @@ zeit.save_raster(stm.sel(year=2024), "stm_2024.tif")   # 8 bands: NDVI_median ..
 zeit.indices.compute_indices(cube, indices, band_map=None)
 ```
 
-Computes spectral indices from a reflectance cube, lazily, so a cube from `build_time_series` or `build_annual_composites` can be saved as indices without ever writing its bands. Each band role is found by its usual asset names (`red`, `B04`, `SR_B4`...), so the same call works for Landsat and Sentinel-2 from any of the built-in catalogs. Also exported as `zeit.compute_indices`.
+Computes spectral indices from a reflectance cube, or radar indices from a Sentinel-1 backscatter cube, lazily, so a cube from `build_time_series` or `build_annual_composites` can be saved as indices without ever writing its bands. Each band role is found by its usual asset names (`red`, `B04`, `SR_B4`...), so the same call works for Landsat and Sentinel-2 from any of the built-in catalogs. Also exported as `zeit.compute_indices`.
 
 <div class="params" markdown>
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `cube` | `xr.DataArray` | required | Float reflectance cube with a `band` dimension. Raw integer cubes are rejected. |
-| `indices` | `list[str]` | required | `NDVI`, `EVI`, `SAVI`, `kNDVI`, `NBR`, `NDMI`, `NDWI`, `MNDWI`, `NDFI` (any case; the NDFI unmixes the six Landsat bands, see [`unmix`](preprocessing.md#unmix)), or the Tasseled Cap `TCB` (brightness), `TCG` (greenness), `TCW` (wetness) and `TCD` (FORCE's disturbance, `TCB - TCG - TCW`), all with Crist's (1985) matrix in reflectance units, see [`tasseled_cap`](preprocessing.md#tasseled_cap) (for Sentinel-2 pass `band_map={"nir": "nir08"}`, FORCE's NIR). |
-| `band_map` | `dict` | `None` | Band to read a role from when the default doesn't fit, e.g. `{"nir": "B8A"}`. |
+| `cube` | `xr.DataArray` | required | Float reflectance cube with a `band` dimension (radar indices: VV and VH backscatter in linear power). Raw integer cubes are rejected. |
+| `indices` | `list[str]` | required | `NDVI`, `EVI`, `SAVI`, `kNDVI`, `NBR`, `NDMI`, `NDWI`, `MNDWI`, `NDFI` (any case; the NDFI unmixes the six Landsat bands, see [`unmix`](preprocessing.md#unmix)), or the Tasseled Cap `TCB` (brightness), `TCG` (greenness), `TCW` (wetness) and `TCD` (FORCE's disturbance, `TCB - TCG - TCW`), all with Crist's (1985) matrix in reflectance units, see [`tasseled_cap`](preprocessing.md#tasseled_cap) (for Sentinel-2 pass `band_map={"nir": "nir08"}`, FORCE's NIR). Radar (Sentinel-1): `VHVV`, the ratio `VH / VV`, and `RVI`, the dual-polarization radar vegetation index `4 VH / (VV + VH)`. |
+| `band_map` | `dict` | `None` | Band to read a role from when the default doesn't fit, e.g. `{"nir": "B8A"}`. The radar roles `vv` and `vh` are found as `vv`, `VV`, `gamma0_vv`, `sigma0_vv`, `s1_vv` or `vv_linear` (same for `vh`). |
 
 </div>
 
-**Returns** a DataArray with the cube's dimensions whose `band` coordinate lists the indices. Divisions by zero become NaN.
+**Returns** a DataArray with the cube's dimensions whose `band` coordinate lists the indices. Divisions by zero become NaN. The radar indices need linear power: a cube with `attrs["units"] == "dB"`, or in memory with a negative median, is refused (see [`from_db`](change-detection.md#from_db)), and a power that is not positive is missing. They are not available from Earth Engine or in `build_spectral_temporal_metrics`.
 
 ```python
 cube = zeit.build_time_series(
@@ -517,11 +517,11 @@ Sentinel-1 has no fixed tiling grid, so describe Sentinel-1 areas with any of th
 ```python
 zeit.regularize.regularize_time_series(
     cube, freq="16D", method="median", fill=None, max_gap=None,
-    lmbda=10.0,
+    lmbda=10.0, count=False,
 )
 ```
 
-Composites an irregular cube to a fixed time step (16-day, monthly, yearly) with the median, the medoid or the clearest observation of each window, and can fill the periods without a value. Missing values (NaN and the cube's NoData) are left out; periods without observations, and pixels without one in a period, are NaN (an integer cube with NoData keeps its type, with NoData there). Georeferencing and NoData are kept. Stays lazy. Also exported as `zeit.regularize_time_series`.
+Composites an irregular cube to a fixed time step (16-day, monthly, yearly) with the median, the mean, the medoid or the clearest observation of each window, and can fill the periods without a value. Missing values (NaN and the cube's NoData) are left out; periods without observations, and pixels without one in a period, are NaN (an integer cube with NoData keeps its type, with NoData there). Georeferencing, NoData and the attributes are kept. Stays lazy. Also exported as `zeit.regularize_time_series`.
 
 <div class="params" markdown>
 
@@ -529,16 +529,18 @@ Composites an irregular cube to a fixed time step (16-day, monthly, yearly) with
 | :--- | :--- | :--- | :--- |
 | `cube` | `DataArray` or path | required | Cube with a `time` dimension, `(time, y, x)` or `(time, band, y, x)`, or anything `load_raster` reads. |
 | `freq` | `str` | `"16D"` | pandas frequency: `"16D"`, `"1MS"`, `"1YS"`, … |
-| `method` | `str` | `"median"` | `"median"` (per band), `"clearest"` or `"medoid"`. `"clearest"` ranks the dates of a period by the share of the cube's pixels that have every band (the clearest first, the earlier date on a tie) and gives each pixel the observation, with every band, of the first date that has one: a composite is a mosaic of whole observations, of the clearest date where it has data. `"medoid"` is (the real observation closest to the multi-band median, so a composite's bands come from one date; with one band, the observation closest to the median). Only observations with every band are candidates, and on a tie the earliest wins. The medoid runs in Rust, every pixel in parallel: on 60 dates of 4 bands and 300 × 300 pixels, 0.15 s against 1.0 s for xarray. |
+| `method` | `str` | `"median"` | `"median"` (per band), `"mean"`, `"clearest"` or `"medoid"`. `"mean"` is the mean of the valid values of each band, the right average of radar backscatter in linear power; it refuses a cube with `attrs["units"] == "dB"` (a mean of decibels is biased), and rounds the result of an integer cube with NoData. `"clearest"` ranks the dates of a period by the share of the cube's pixels that have every band (the clearest first, the earlier date on a tie) and gives each pixel the observation, with every band, of the first date that has one: a composite is a mosaic of whole observations, of the clearest date where it has data. `"medoid"` is (the real observation closest to the multi-band median, so a composite's bands come from one date; with one band, the observation closest to the median). Only observations with every band are candidates, and on a tie the earliest wins. The medoid runs in Rust, every pixel in parallel: on 60 dates of 4 bands and 300 × 300 pixels, 0.15 s against 1.0 s for xarray. |
 | `fill` | `str` | `None` | What to do with the periods without a value: `None` leaves them NaN; `"linear"` interpolates linearly in time between the values before and after (a series' ends stay NaN); `"whittaker"` fills the same gaps with a Whittaker curve through the values (`lmbda`) and keeps the values. |
 | `max_gap` | `float` | `None` | With `fill`, the largest gap filled, in days between the value before and the one after; larger gaps stay NaN. `None` fills any. |
 | `lmbda` | `float` | `10.0` | `fill="whittaker"`: the curve's smoothness, as in [`smooth`](preprocessing.md#smooth). |
+| `count` | `bool` | `False` | Add the coordinate `n_obs` (int16): the valid observations of each period, with the dims of the result (per band), 0 in empty periods. What `fill` filled is not counted. Lazy if the cube is. |
 
 </div>
 
 ```python
 cube_16d = zeit.regularize_time_series(cube, freq="16D", method="medoid")
 clear = zeit.regularize_time_series(cube, "MS", method="clearest", fill="linear", max_gap=60)
+s1_monthly = zeit.regularize_time_series(s1, "MS", method="mean", count=True)   # linear power
 ```
 
 ## Reading and writing rasters

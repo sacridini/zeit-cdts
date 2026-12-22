@@ -32,7 +32,8 @@ except ImportError:  # pragma: no cover - another stackstac layout
     AutoParallelRioReader = None
 
 from . import _bandpass, _qa, _tsa
-from .indices import INDICES, canonical_index, index_array, parse_metrics, temporal_metrics, DEFAULT_METRICS
+from .indices import (INDICES, canonical_index, index_array, parse_metrics, refuse_radar_indices, temporal_metrics,
+                      DEFAULT_METRICS)
 
 # GDAL settings for many concurrent COG range reads: read the header in one request,
 # and time out and retry stalled or failed requests instead of waiting on them forever.
@@ -2092,6 +2093,7 @@ def build_spectral_temporal_metrics(
     if not indices:
         raise ValueError("Provide the indices to summarize, e.g. ['NDVI', 'NBR'].")
     metrics = parse_metrics(metrics)
+    refuse_radar_indices(indices, "build_spectral_temporal_metrics")
     col = collection.lower()
     roles = {**_stac_band_map(col, source), **(band_map or {})}
 

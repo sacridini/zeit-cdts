@@ -5571,12 +5571,24 @@ sempre. O radar vê através das nuvens, e a série regular dele completa a ópt
   preguiçoso; antes, a do `omnibus` lia os blocos de várias datas pela rede só para validar.
 - `cargo clippy` acusa 3 erros antigos em `parallel.rs` e `tsa/interp.rs`, não mexidos aqui.
 
-### 33c: índices e compostos
+### 33c: índices e compostos — **Feito** (2026-12-23)
 
 - Razão VH/VV e RVI de polarização dupla (`4 VH / (VV + VH)`), pelo caminho dos índices que já existe.
 - Compostos por período (mês, trimestre, ano), com a média em potência linear e a contagem de datas; é a entrada
   regular para CCDC, BFAST, fenologia, classificação e Presto.
 - Tutorial novo: de uma área e um período até o mapa de mudança.
+
+**O que foi feito:**
+- `VHVV` e `RVI` no `compute_indices`, em potência linear: dB é recusado (pelo `units` ou, na memória, pela mediana
+  negativa) e o que não é positivo conta como faltante. Pedidos a uma fonte óptica (Earth Engine,
+  `build_spectral_temporal_metrics`), dão um erro claro.
+- Os compostos entraram no `regularize_time_series`, sem função nova: `method="mean"` (recusa dB) e `count=True`, que
+  põe a contagem de observações na coord `n_obs`. Os outros métodos dão os mesmos resultados de antes.
+- **O índice vem depois da média.** Na série real sem filtro, a mediana de VH/VV é 0,275 pela razão das médias mensais e
+  0,304 pela média das razões das datas: o speckle a enviesa em 10%.
+- Tutorial novo, `docs/tutorials/sentinel1.md`. Os blocos dele rodaram inteiros em dado real (Rondônia, órbita 83
+  descendente, 46 datas de 2021-06 a 2022-06, 13 s). A média de julho confere com o numpy a 2e-7.
+- O `ccdc` ficou fora do tutorial: ele espera reflectância x 10000 com `valid_range`.
 
 ### 33d: Earth Engine (`sensor="sentinel1"`)
 

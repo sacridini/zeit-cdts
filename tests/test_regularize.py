@@ -2,6 +2,8 @@ import xarray as xr
 import numpy as np
 import pandas as pd
 import pytest
+import warnings
+import zeit
 from zeit.regularize import regularize_time_series
 
 def test_regularize_median():
@@ -161,3 +163,88 @@ def test_regularize_options_are_checked():
         regularize_time_series(_gappy_cube(), "MS", method="mode")
     with pytest.raises(ValueError):
         regularize_time_series(_gappy_cube(), "MS", fill="linear", max_gap=-1)
+
+
+def _s1_cube():
+    """Two bands, dates in January (3) and March (1), February empty, NaN scattered, per-date string coords."""
+    times = pd.to_datetime(["2021-01-03", "2021-01-15", "2021-01-27", "2021-03-04"])
+    rng = np.random.default_rng(3)
+    v = rng.uniform(0.01, 0.4, size=(4, 2, 3, 4)).astype(np.float32)
+    v[rng.random(v.shape) < 0.25] = np.nan
+    v[:3, :, 0, 0] = np.nan
+    return xr.DataArray(
+        v, dims=("time", "band", "y", "x"),
+        coords={"time": times, "band": ["vv", "vh"], "y": [25.0, 15.0, 5.0], "x": [5.0, 15.0, 25.0, 35.0],
+                "id": ("time", ["S1A_1", "S1B_2", "S1A_3", "S1B_4"]),
+                "platform": ("time", ["sentinel-1a", "sentinel-1b"] * 2),
+                "granules": ("time", ["a,b", "c", "d", "e"]),
+                "sat:orbit_state": "descending"},
+        attrs={"units": "linear", "orbit": "83 descending", "speckle_filter": "{}"},
+    ).rio.write_crs("EPSG:32720")
+
+
+def test_mean_is_the_mean_of_the_valid_values():
+    cube = _s1_cube()
+    out = regularize_time_series(cube, "MS", method="mean")
+    assert out.dims == cube.dims and out.dtype == np.float32 and out.sizes["time"] == 3
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        jan = np.nanmean(cube.values[:3], axis=0)
+    np.testing.assert_allclose(out.values[0], jan, rtol=1e-6)
+    assert np.isnan(out.values[1]).all()
+    np.testing.assert_array_equal(out.values[2], cube.values[3])
+    assert out.rio.crs == cube.rio.crs
+    for key in ("units", "orbit", "speckle_filter"):
+        assert out.attrs[key] == cube.attrs[key]
+    for name in ("id", "platform", "granules", "n_obs"):
+        assert name not in out.coords
+
+
+def test_mean_of_an_integer_cube_leaves_nodata_out_and_rounds():
+    times = pd.to_datetime(["2020-01-05", "2020-01-10", "2020-01-20", "2020-03-01"])
+    v = np.array([1000, -9999, 1003, 5000], dtype=np.int16).reshape(4, 1, 1)
+    cube = xr.DataArray(v, dims=("time", "y", "x"), coords={"time": times, "y": [0.5], "x": [0.5]})
+    cube = cube.rio.write_crs("EPSG:32633").rio.write_nodata(-9999, encoded=False)
+    out = regularize_time_series(cube, "MS", method="mean", count=True)
+    assert out.dtype == np.int16 and out.values.ravel().tolist() == [1002, -9999, 5000]
+    assert out.n_obs.values.ravel().tolist() == [2, 0, 1]
+
+
+@pytest.mark.parametrize("method", ["median", "mean", "medoid", "clearest"])
+def test_count_is_the_valid_observations_and_changes_nothing_else(method):
+    cube = _s1_cube()
+    expected = np.stack([np.isfinite(cube.values[:3]).sum(0), np.zeros(cube.shape[1:]),
+                         np.isfinite(cube.values[3:]).sum(0)])
+    for data in (cube, cube.chunk({"y": 2, "x": 2})):
+        plain = regularize_time_series(data, "MS", method=method)
+        out = regularize_time_series(data, "MS", method=method, count=True)
+        assert out.n_obs.dims == out.dims and out.n_obs.dtype == np.int16
+        assert (out.n_obs.chunks is not None) == (data.chunks is not None)
+        np.testing.assert_array_equal(out.n_obs.values, expected)
+        xr.testing.assert_identical(out.drop_vars("n_obs").compute(), plain.compute())
+    single = regularize_time_series(cube.isel(band=0), "MS", method=method, count=True)
+    np.testing.assert_array_equal(single.n_obs.values, expected[:, 0])
+
+
+@pytest.mark.parametrize("fill", ["linear", "whittaker"])
+def test_count_does_not_count_what_fill_filled(fill):
+    cube = _s1_cube()
+    for data in (cube, cube.chunk({"x": 2})):
+        out = regularize_time_series(data, "MS", method="mean", fill=fill, count=True)
+        assert np.isfinite(out.values[1]).any()
+        assert (out.n_obs.values[1] == 0).all()
+        assert out.attrs["units"] == "linear" and out.attrs["orbit"] == "83 descending"
+
+
+def test_mean_refuses_db_and_the_others_take_it():
+    db = zeit.to_db(_s1_cube().drop_attrs().rio.write_crs("EPSG:32720"))
+    with pytest.raises(ValueError, match="from_db"):
+        regularize_time_series(db, "MS", method="mean")
+    assert regularize_time_series(db, "MS", method="median").attrs["units"] == "dB"
+
+
+def test_to_db_and_indices_after_a_counted_composite():
+    out = regularize_time_series(_s1_cube(), "MS", method="mean", count=True)
+    assert zeit.to_db(out).n_obs.dims == out.dims
+    index = zeit.compute_indices(out, ["RVI", "VHVV"])
+    assert "n_obs" not in index.coords and index.sizes["band"] == 2

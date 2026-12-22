@@ -374,8 +374,9 @@ def check_sensor_options(
     """Validate all sensor-specific options before making any Earth Engine request."""
     from .._qa import normalize_buffer, normalize_mask
     from ..cube import _check_noise
-    from ..indices import canonical_index
+    from ..indices import canonical_index, refuse_radar_indices
 
+    refuse_radar_indices(indices, "zeit.gee")
     sensor_norm = str(sensor).lower()
     if sensor_norm not in SENSORS:
         raise ValueError(f"sensor must be one of {SENSORS}, got {sensor!r}.")

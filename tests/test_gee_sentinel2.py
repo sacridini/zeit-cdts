@@ -312,6 +312,18 @@ def test_compute_indices_sentinel2_uses_1e4_scale_and_refuses_ndfi():
         gm._compute_indices(Image("s2", []), ["NDFI"], sensor="sentinel2")
 
 
+@pytest.mark.parametrize("sensor", ["landsat", "sentinel2", "hls"])
+def test_radar_indices_are_a_clear_error_on_earth_engine(sensor):
+    calls = []
+    with pytest.raises(ValueError, match="radar index"):
+        gm._compute_indices(Image("x", calls), ["RVI"], sensor=sensor)
+    with pytest.raises(ValueError, match="radar index"):
+        hz.check_sensor_options(sensor, indices=["NDVI", "vhvv"])
+    with pytest.raises(ValueError, match="radar index"):
+        gm.compute_stm(None, ["RVI"], sensor=sensor)
+    assert not calls
+
+
 def test_deduplicate_by_date_orbit(monkeypatch):
     calls = []
     t1 = 1704067200000  # 2024-01-01

@@ -66,6 +66,8 @@ With another description of the direction: `zeit.cva(norm, dates=dates, directio
 
 ## A Sentinel-1 series
 
+The whole workflow, from the download to the change map and monthly composites, is in [Sentinel-1 Time Series](sentinel1.md).
+
 ```python
 s1 = zeit.build_time_series(
     source="planetary_computer", collection="sentinel-1-rtc", bands=["vv", "vh"],

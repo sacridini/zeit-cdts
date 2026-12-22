@@ -26,7 +26,7 @@ def _ndfi_reference(spectrum):
 
 
 def test_index_values():
-    get = _bands(blue=0.04, green=0.08, red=0.05, nir=0.30, swir1=0.15, swir2=0.08)
+    get = _bands(blue=0.04, green=0.08, red=0.05, nir=0.30, swir1=0.15, swir2=0.08, vv=0.20, vh=0.04)
     expected = {
         "NDVI": (0.30 - 0.05) / (0.30 + 0.05),
         "EVI": 2.5 * (0.30 - 0.05) / (0.30 + 6 * 0.05 - 7.5 * 0.04 + 1),
@@ -42,7 +42,7 @@ def test_index_values():
         "TCW": 0.0315 * 0.04 + 0.2021 * 0.08 + 0.3102 * 0.05 + 0.1594 * 0.30 - 0.6806 * 0.15 - 0.6109 * 0.08,
     }
     expected["TCD"] = expected["TCB"] - expected["TCG"] - expected["TCW"]
-    expected["TCD"] = expected["TCB"] - expected["TCG"] - expected["TCW"]
+    expected.update(VHVV=0.04 / 0.20, RVI=4 * 0.04 / (0.20 + 0.04))
     assert set(expected) == set(INDICES)
     for name, value in expected.items():
         np.testing.assert_allclose(index_array(name, get), value, rtol=1e-5, err_msg=name)
@@ -137,3 +137,58 @@ def test_compute_indices_errors():
         compute_indices(_cube(), ["NDXI"])
     with pytest.raises(ValueError, match="blue"):
         compute_indices(_cube(), ["EVI"])
+
+
+def _radar(names=("vv", "vh"), units="linear"):
+    rng = np.random.default_rng(2)
+    data = rng.uniform(0.01, 0.4, size=(3, 2, 4, 5)).astype("float32")
+    data[0, 0, 0, 0] = np.nan
+    data[0, 1, 0, 1] = 0.0          # no return: missing, not a ratio of 0
+    data[0, 0, 0, 2] = -0.5
+    return xr.DataArray(data, dims=("time", "band", "y", "x"),
+                        coords={"band": list(names), "time": np.arange(3), "y": np.arange(4), "x": np.arange(5)},
+                        attrs={"units": units})
+
+
+@pytest.mark.parametrize("names", [("vv", "vh"), ("VV", "VH"), ("gamma0_vv", "gamma0_vh"),
+                                   ("sigma0_vv", "sigma0_vh"), ("s1_vv", "s1_vh"), ("vv_linear", "vh_linear")])
+def test_radar_indices_and_band_names(names):
+    cube = _radar(names)
+    out = compute_indices(cube.chunk({"time": 1}), ["vhvv", "rvi"])
+    assert out.chunks is not None and out.band.values.tolist() == ["VHVV", "RVI"]
+    vv, vh = cube.values[:, 0], cube.values[:, 1]
+    ok = (vv > 0) & (vh > 0)
+    np.testing.assert_allclose(out.values[:, 0][ok], (vh / vv)[ok], rtol=1e-6)
+    np.testing.assert_allclose(out.values[:, 1][ok], (4 * vh / (vv + vh))[ok], rtol=1e-6)
+    assert np.isnan(out.values[0, :, 0, :3]).all() and np.isnan(out.values).sum() == 6
+
+
+def test_radar_index_of_arrays_and_band_map():
+    out = index_array("RVI", _bands(vv=[0.2, 0.0, 0.2, -1.0], vh=[0.04, 0.04, 0.0, 0.04]))
+    np.testing.assert_allclose(out[0], 4 * 0.04 / 0.24, rtol=1e-6)
+    assert np.isnan(out[1:]).all()
+    cube = _radar(("a", "b"))
+    assert compute_indices(cube, "VHVV", band_map={"vv": "a", "vh": "b"}).sizes["band"] == 1
+
+
+def test_radar_indices_refuse_db_and_optical():
+    with pytest.raises(ValueError, match="from_db"):
+        compute_indices(_radar(units="dB"), ["RVI"])
+    with pytest.raises(ValueError, match="'vh' band"):
+        compute_indices(_cube(), ["VHVV"])
+
+
+def test_radar_index_is_refused_by_the_optical_builders():
+    from zeit.cube import build_spectral_temporal_metrics
+
+    for collection in ("landsat-c2-l2", "sentinel-1-rtc"):
+        with pytest.raises(ValueError, match="radar index"):   # before any request
+            build_spectral_temporal_metrics(collection=collection, bbox=[0, 0, 1, 1], indices=["rvi"])
+
+
+def test_db_without_units_is_refused_in_memory_and_the_index_has_no_units():
+    cube = _radar()
+    db = (10 * np.log10(cube.where(cube > 0))).drop_attrs()
+    with pytest.raises(ValueError, match="from_db"):
+        compute_indices(db, ["RVI"])
+    assert "units" not in compute_indices(cube, ["RVI"]).attrs and cube.attrs["units"] == "linear"

@@ -160,7 +160,7 @@ cube_s1_db = zeit.to_db(cube_s1)   # decibels, for display
 
 Radar backscatter is dense (Sentinel-1 revisits every 6-12 days regardless of cloud cover), which makes it a strong complement to optical CCDC/LandTrendr/Mann-Kendall runs in persistently cloudy regions.
 
-Planetary Computer's `sentinel-1-rtc` is terrain-corrected gamma0 in **linear power**: filter, average and compare in linear power, and convert with [`zeit.to_db`](../api/change-detection.md#to_db) where decibels are wanted. Keep one relative orbit and pass in a series (`relative_orbit=`, `orbit_state=`), since the viewing geometry changes the backscatter. The slices of a pass become one date.
+Planetary Computer's `sentinel-1-rtc` is terrain-corrected gamma0 in **linear power**: filter, average and compare in linear power, and convert with [`zeit.to_db`](../api/change-detection.md#to_db) where decibels are wanted. Keep one relative orbit and pass in a series (`relative_orbit=`, `orbit_state=`), since the viewing geometry changes the backscatter. The slices of a pass become one date. The full workflow, from the download to the change map and monthly composites, is in [Sentinel-1 Time Series](sentinel1.md).
 
 Earth Search has Sentinel-1 only as `sentinel-1-grd`, the raw GRD (digital numbers, not calibrated and not terrain corrected), and no MODIS; `brazil_data_cube` is not a source for either here. So `planetary_computer` is the practical default for both. `source` also accepts any custom STAC API URL (e.g. a national or provider-specific SAR catalog) if you need one outside the three built-in aliases.
 

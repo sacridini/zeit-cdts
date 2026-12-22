@@ -4,7 +4,8 @@ import os
 import warnings
 import concurrent.futures
 from typing import Mapping, Optional, Sequence, Tuple, Union
-from ..indices import DEFAULT_METRICS, INDICES, NORMALIZED_DIFFERENCES, canonical_index, parse_metrics
+from ..indices import (DEFAULT_METRICS, INDICES, NORMALIZED_DIFFERENCES, canonical_index, parse_metrics,
+                       refuse_radar_indices)
 from .auth import initialize_gee
 from .harmonization import (
     _CLEAR_BAND,
@@ -45,6 +46,7 @@ def _compute_indices(img: "ee.Image", indices: list, sensor: str = "landsat") ->
     HLS v2.0: already float surface reflectance, scale 1.0, offset 0.0).
     Requested SR bands stay as they come. Image properties (system:time_start...) are kept.
     """
+    refuse_radar_indices(indices, "zeit.gee")
     sensor_norm = str(sensor).lower()
     band_map = _GEE_BANDS[sensor_norm]
     band_list = list(band_map.values())
@@ -169,6 +171,7 @@ def compute_stm(col: "ee.ImageCollection", indices: Optional[list] = None,
     band by band, as in `zeit.cube.build_spectral_temporal_metrics`.
     """
     metrics = parse_metrics(metrics, extended=False)
+    refuse_radar_indices(indices, "zeit.gee")
     names = _band_names(indices, sensor=sensor)
     pct, simple = _stm_reducer_plan(metrics)
     reducers = ([ee.Reducer.percentile(pct)] if pct else []) + [

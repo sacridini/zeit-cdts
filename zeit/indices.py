@@ -1,8 +1,9 @@
 """Spectral indices and per-pixel temporal metrics.
 
 Shared by the STAC cubes (`zeit.cube`) and the Earth Engine downloads (`zeit.gee`), so
-an index or a metric means the same thing whichever source it comes from. Formulas take
-surface reflectance (0-1), not scaled digital numbers.
+an index or a metric means the same thing whichever source it comes from. Optical formulas
+take surface reflectance (0-1), not scaled digital numbers; the radar ones (`RADAR_INDICES`)
+take backscatter in linear power, not dB.
 """
 
 import re
@@ -29,7 +30,11 @@ INDICES: Dict[str, tuple] = {
     "TCG": ("blue", "green", "red", "nir", "swir1", "swir2"),
     "TCW": ("blue", "green", "red", "nir", "swir1", "swir2"),
     "TCD": ("blue", "green", "red", "nir", "swir1", "swir2"),
+    # Sentinel-1, linear power: the cross-polarization ratio and the dual-pol radar vegetation index
+    "VHVV": ("vh", "vv"),
+    "RVI": ("vv", "vh"),
 }
+RADAR_INDICES = ("VHVV", "RVI")
 TASSELED_CAP = {"TCB": "brightness", "TCG": "greenness", "TCW": "wetness"}
 NORMALIZED_DIFFERENCES = ("NDVI", "NBR", "NDMI", "NDWI", "MNDWI")
 
@@ -43,6 +48,8 @@ BAND_CANDIDATES: Dict[str, tuple] = {
     "nir": ("nir", "nir08", "B08", "SR_B5"),
     "swir1": ("swir16", "B11", "SR_B6"),
     "swir2": ("swir22", "B12", "SR_B7"),
+    "vv": ("vv", "VV", "gamma0_vv", "sigma0_vv", "s1_vv", "vv_linear"),
+    "vh": ("vh", "VH", "gamma0_vh", "sigma0_vh", "s1_vh", "vh_linear"),
 }
 
 DEFAULT_METRICS = ("median", "p10", "p25", "p75", "p90", "std")
@@ -59,12 +66,33 @@ def canonical_index(name: str) -> Optional[str]:
     return None
 
 
+def refuse_radar_indices(indices, who: str) -> None:
+    """A clear error for a radar index asked of an optical source."""
+    for item in [indices] if isinstance(indices, str) else (indices or []):
+        name = canonical_index(item)
+        if name in RADAR_INDICES:
+            raise ValueError(
+                f"{name} is a radar index (Sentinel-1 VV and VH) and {who} reads optical sensors: load the "
+                "series with zeit.build_time_series(collection='sentinel-1-rtc') and use zeit.compute_indices."
+            )
+
+
 def index_formula(name: str, get: Callable):
-    """Index ``name`` from reflectance bands, ``get(role)`` returning each band.
+    """Index ``name`` from reflectance bands (radar indices: linear power), ``get(role)`` returning each band.
 
     Plain arithmetic, so it works on NumPy arrays and xarray objects alike. Use
-    `index_array` for NumPy, which also turns divisions by zero into NaN.
+    `index_array` for NumPy, which also turns divisions by zero into NaN. In the radar
+    indices a power that is not positive is missing (NaN).
     """
+    if name in RADAR_INDICES:
+        def power(role):
+            band = get(role)
+            return band.where(band > 0) if hasattr(band, "where") else np.where(np.asarray(band) > 0, band, np.nan)
+
+        if name == "VHVV":
+            return power("vh") / power("vv")
+        vv, vh = power("vv"), power("vh")
+        return 4 * vh / (vv + vh)
     if name in NORMALIZED_DIFFERENCES:
         a, b = (get(role) for role in INDICES[name])
         return (a - b) / (a + b)
@@ -170,25 +198,44 @@ def resolve_band(role: str, available: Sequence[str], band_map: Optional[Dict[st
     )
 
 
+def _in_db(name: str, cube, available: Sequence[str], band_map: Optional[Dict[str, str]]) -> bool:
+    """Whether the VV and VH bands are in dB: by the units or, in memory (a lazy cube is not read), a negative median."""
+    if cube.attrs.get("units") == "dB":
+        return True
+    if cube.chunks is not None:
+        return False
+    from ._radar import probe_median
+
+    names = [resolve_band(role, available, band_map) for role in INDICES[name]]
+    return probe_median(cube.isel(band=[available.index(str(n)) for n in names])) < 0
+
+
 def compute_indices(cube, indices: Sequence[str], band_map: Optional[Dict[str, str]] = None):
-    """Spectral indices from a reflectance cube, lazily.
+    """Spectral indices from a reflectance cube, or radar indices from a backscatter cube, lazily.
 
     cube: ``xarray.DataArray`` with a ``band`` dimension holding reflectance (0-1), e.g.
-        from `build_time_series` (float dtype) or `build_annual_composites`.
+        from `build_time_series` (float dtype) or `build_annual_composites`; for the radar
+        indices, Sentinel-1 VV and VH backscatter in linear power (not dB).
     indices: Index names: NDVI, EVI, SAVI, kNDVI, NBR, NDMI, NDWI, MNDWI, NDFI (the
         Normalized Difference Fraction Index of Souza et al. 2005, from the fractions of
         a spectral unmixing of the six Landsat bands, see `zeit.unmix`), and the Tasseled
         Cap TCB (brightness), TCG (greenness), TCW (wetness) and TCD (FORCE's disturbance,
         TCB - TCG - TCW), all with the matrix of Crist 1985 as FORCE applies it to every
         sensor, in reflectance units (see `zeit.tasseled_cap` for the per-sensor matrices
-        and FORCE's integer arithmetic).
+        and FORCE's integer arithmetic). Radar (Sentinel-1): VHVV, the cross-polarization
+        ratio ``VH / VV``, and RVI, the dual-polarization radar vegetation index
+        ``4 VH / (VV + VH)``. They need linear power: a cube with ``attrs["units"] == "dB"``
+        is refused, as is one in memory with a negative median (see `zeit.from_db`), and a power
+        that is not positive is missing. Of a composite, take the index of the mean power, not
+        the mean of the indices of the dates, which the speckle biases.
     band_map: Overrides for the band each role is read from, e.g. ``{"nir": "B8A"}``.
         By default each role is found by its usual asset names (``red``, ``B04``,
-        ``SR_B4``...).
+        ``SR_B4``..., and ``vv``, ``VV``, ``gamma0_vv``... for radar).
 
     Returns a DataArray with the same dimensions, whose ``band`` coordinate lists the
-    indices. Divisions by zero become NaN. Stays lazy on a Dask-backed cube, so only
-    the indices are ever written when you save it.
+    indices (without the per-band ``n_obs`` of `regularize_time_series`). Divisions by zero
+    become NaN. Stays lazy on a Dask-backed cube, so only the indices are ever written when
+    you save it.
     """
     from ._embeddings import refuse
 
@@ -203,12 +250,16 @@ def compute_indices(cube, indices: Sequence[str], band_map: Optional[Dict[str, s
         )
     if isinstance(indices, str):
         indices = [indices]
+    cube = cube.drop_vars("n_obs", errors="ignore")   # counts per band mean nothing for an index
     available = [str(b) for b in cube.band.values]
     names, layers = [], []
     for idx in indices:
         name = canonical_index(idx)
         if name is None:
             raise ValueError(f"Unknown index {idx!r}. Available: {', '.join(INDICES)}.")
+        if name in RADAR_INDICES and _in_db(name, cube, available, band_map):
+            raise ValueError(f"{name} needs linear power, and the data is in dB (its units, or a negative median): "
+                             "convert with zeit.from_db first")
         get = lambda role: cube.sel(band=resolve_band(role, available, band_map), drop=True)
         with np.errstate(divide="ignore", invalid="ignore"):
             layer = index_formula(name, get)
@@ -216,7 +267,9 @@ def compute_indices(cube, indices: Sequence[str], band_map: Optional[Dict[str, s
         names.append(name)
     out = xr.concat(layers, dim=pd.Index(names, name="band"), coords="minimal", compat="override")
     out = out.transpose(*cube.dims)
-    out.attrs = cube.attrs
+    out.attrs = dict(cube.attrs)
+    if any(name in RADAR_INDICES for name in names):
+        out.attrs.pop("units", None)          # a ratio, no longer "linear" power
     out.name = "indices"
     return out
 

@@ -11,6 +11,7 @@ def regularize_time_series(
     fill: Optional[str] = None,
     max_gap: Optional[float] = None,
     lmbda: float = 10.0,
+    count: bool = False,
 ) -> xr.DataArray:
     """
     Regularize a time series to a fixed step: one composite per period, optionally gap-filled.
@@ -24,8 +25,11 @@ def regularize_time_series(
         The step, a pandas frequency (``'16D'``, ``'MS'``, ``'1YS'``...). The periods are
         labelled by their first day, as pandas does.
     method
-        ``'median'`` (per band, each band its own median), ``'medoid'`` (the observation
-        closest to the median across bands, so the bands of a composite come from one
+        ``'median'`` (per band, each band its own median), ``'mean'`` (per band, the mean of the
+        valid values; the right average of radar backscatter in linear power; a cube with
+        ``attrs['units'] == 'dB'`` is refused, since a mean of decibels is biased: ``zeit.from_db``
+        before and ``zeit.to_db`` after; an integer cube with NoData gets the mean rounded),
+        ``'medoid'`` (the observation closest to the median across bands, so the bands of a composite come from one
         date; with a single band, the observation closest to the median; only
         observations with every band are candidates; it runs in the compiled core, every
         pixel in parallel) or ``'clearest'`` (the dates of a period are ranked by the
@@ -41,6 +45,10 @@ def regularize_time_series(
         one after; larger gaps stay NaN. ``None`` (default) fills any.
     lmbda
         ``fill='whittaker'``: the smoothness of the curve, as in ``zeit.smooth``.
+    count
+        With ``True``, the coordinate ``n_obs`` (int16) has the valid observations of each period,
+        with the dims of the result (with ``band``, counted per band); 0 in the empty periods.
+        What ``fill`` filled is not counted. Lazy if the cube is.
 
     Returns
     -------
@@ -48,7 +56,7 @@ def regularize_time_series(
         One composite per period, from the first period with a date to the last.
         Missing values (NaN, and the cube's NoData) are left out; periods without
         observations, and pixels without one in a period, are NaN (the NoData value in an
-        integer cube that has one). Georeferencing and NoData are kept.
+        integer cube that has one). Georeferencing, NoData and the attributes are kept.
 
     Examples
     --------
@@ -57,8 +65,8 @@ def regularize_time_series(
     from ._embeddings import refuse
 
     refuse(cube, "zeit.regularize_time_series")
-    if method not in ("median", "medoid", "clearest"):
-        raise ValueError(f"Unknown method {method}. Use 'median', 'medoid' or 'clearest'.")
+    if method not in ("median", "mean", "medoid", "clearest"):
+        raise ValueError(f"Unknown method {method}. Use 'median', 'mean', 'medoid' or 'clearest'.")
     if fill not in (None, "linear", "whittaker"):
         raise ValueError(f"Unknown fill {fill}. Use None, 'linear' or 'whittaker'.")
     if max_gap is not None and max_gap < 0:
@@ -68,6 +76,9 @@ def regularize_time_series(
         cube = load_raster(cube)
     if "time" not in cube.dims or "time" not in cube.coords:
         raise ValueError("regularize_time_series needs a time dim with dates")
+    if method == "mean" and cube.attrs.get("units") == "dB":
+        raise ValueError("method='mean' needs linear power, and the data is in dB (attrs['units']): a mean of "
+                         "decibels is biased. Convert with zeit.from_db first and with zeit.to_db afterwards")
     spatial = "y" in cube.dims and "x" in cube.dims
     crs = cube.rio.crs if spatial else None
     nodata = cube.rio.nodata if spatial else None
@@ -80,6 +91,8 @@ def regularize_time_series(
 
     if method == 'median':
         out = work.resample(time=freq).median(dim='time')
+    elif method == 'mean':
+        out = work.resample(time=freq).mean(dim='time')
     elif method == 'medoid':
         out = _medoid(work, freq)
     else:
@@ -88,6 +101,8 @@ def regularize_time_series(
         out = _fill(out, fill, max_gap, lmbda)
 
     if np.issubdtype(dtype, np.integer) and nodata is not None:
+        if method == "mean":
+            out = out.round()
         out = out.fillna(nodata).astype(dtype)     # back to the cube's type, gaps as NoData
     elif np.issubdtype(dtype, np.floating):
         out = out.astype(dtype)
@@ -95,6 +110,10 @@ def regularize_time_series(
         out = out.rio.write_crs(crs)
     if nodata is not None and out.rio.nodata is None:
         out = out.rio.write_nodata(nodata, encoded=False)
+    if count:
+        n_obs = work.notnull().resample(time=freq).sum(dim="time").fillna(0).astype(np.int16)
+        n_obs = n_obs.transpose(*out.dims)
+        out = out.assign_coords(n_obs=(out.dims, n_obs.data))
     return out
 
 
