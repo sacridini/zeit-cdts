@@ -5494,6 +5494,84 @@ mesmo dia ou de um dia próximo (revisita do WPM: 31 dias; em um ano de cenas so
 - **32e: máscara de nuvem sem SWIR** (própria, a definir; ver se o INPE tem uma).
 - **32f: fusão** com `zeit.pansharpen` sobre as bandas corrigidas, e a documentação (tutorial e API).
 
+## Fase 33: Sentinel-1, da leitura ao mapa de mudança (pedido de 2026-12-23)
+
+Objetivo: carregar uma órbita, filtrar o speckle, detectar a mudança e exportar, com as mesmas funções de
+sempre. O radar vê através das nuvens, e a série regular dele completa a óptica onde chove o ano todo.
+
+**O que já existe:** `zeit.omnibus` e `zeit.estimate_enl` (iguais ao `sar_seqQ.py` do Canty), o
+`build_time_series` com a coleção `sentinel-1-rtc` do Planetary Computer e as bandas VV e VH no Presto.
+
+**O que se achou antes de começar (2026-12-23):**
+- `build_time_series` com Sentinel-1 e o `cloud_cover_max=30` do padrão não acha nenhuma cena: as cenas de
+  radar não têm `eo:cloud_cover`, e o filtro tira todas (0 de 15 no Planetary Computer, na RTC e na GRD, e 0 de
+  15 no Earth Search). O exemplo do tutorial do STAC não roda como está. Conferir o MODIS, que pode ter o mesmo.
+- Os dois catálogos filtram por `sat:relative_orbit` e `sat:orbit_state` no servidor.
+- O Earth Search tem a `sentinel-1-grd`, ao contrário do que o tutorial diz; mas é a GRD crua (uint16, sem
+  calibração nem correção de terreno). O caminho recomendado continua a RTC do Planetary Computer.
+- Uma passagem é cortada em fatias (`s1:slice_number`) com o mesmo `s1:datatake_id`: uma área na emenda recebe
+  duas "datas" separadas por segundos.
+
+### Regras da fase
+
+- Filtros, médias e razões são feitos em **potência linear**, nunca em dB. O dB só entra na saída ou quando um
+  algoritmo o pede.
+- Uma série é de **uma órbita relativa e uma passagem**; misturar é permitido, com aviso.
+- Cenas reais só de fontes gratuitas. No máximo 8 threads.
+- Cada etapa termina com testes, a comparação com a referência (onde há uma), a documentação do site, a nota do
+  que foi feito aqui e um commit. Push, tag e versão, só a pedido.
+
+### 33a: a leitura (`build_time_series`) e o dB
+
+- `relative_orbit=` (número, ou `"auto"` para a órbita e passagem com mais datas) e `orbit_state=`
+  (`"ascending"` ou `"descending"`), filtrados no servidor quando dá. Sem eles, se vierem várias
+  combinações, um aviso com a contagem de cada uma.
+- O filtro de nuvem não se aplica às coleções de radar (corrige o bug acima).
+- As fatias de uma passagem viram uma data só (o `merge_granules` que já existe para o Sentinel-2).
+- `dtype` inteiro com a RTC (float) e `tiles=` com Sentinel-1 são erros claros, não resultados errados.
+- `zeit.to_db` e `zeit.from_db`: potência linear para dB e de volta; o que não é positivo vira NaN.
+- **Aceite:** a série de Rondônia do benchmark do omnibus, feita à mão com `odc.stac`, sai do
+  `build_time_series` com as mesmas datas e a mesma órbita; duas fatias viram uma data numa área de emenda.
+
+### 33b: o filtro de speckle (`zeit.speckle_filter`)
+
+- Em Rust (`zeit-core/src/speckle.rs`), sobre `(time, band, y, x)`, com NaN e bordas tratados.
+- `method="quegan"`: o multitemporal de Quegan e Yu (2001), que usa as outras datas para reduzir o speckle quase
+  sem perder resolução. Será o padrão para séries.
+- `method="lee"` (Lee 1980) e `method="refined_lee"` (Lee 1981, janelas alinhadas às bordas), espaciais, por data.
+- Conferir: a potência média se conserva; o ENL sobe numa área homogênea; as bordas ficam; e a comparação com
+  uma implementação de terceiros em caixa-preta (candidatas: `gee_s1_ard` de Mullissa et al. 2021 e o
+  `findpeaks`; licenças a confirmar antes de usar).
+- Avisar na documentação: o `omnibus` supõe o speckle original. Série filtrada não entra nele.
+
+### 33c: índices e compostos
+
+- Razão VH/VV e RVI de polarização dupla (`4 VH / (VV + VH)`), pelo caminho dos índices que já existe.
+- Compostos por período (mês, trimestre, ano), com a média em potência linear e a contagem de datas; é a entrada
+  regular para CCDC, BFAST, fenologia, classificação e Presto.
+- Tutorial novo: de uma área e um período até o mapa de mudança.
+
+### 33d: Earth Engine (`sensor="sentinel1"`)
+
+- `COPERNICUS/S1_GRD_FLOAT` (linear), modo IW, com VV e VH, `relative_orbit=` e `orbit_state=` como na 33a, e a
+  média em potência linear. É sigma0 sem o achatamento do terreno: dizer isso na documentação.
+- Opções que não fazem sentido para o radar (`mask`, `cloud`, `harmonize`, `noise`) são erros claros.
+
+### 33e: o Sentinel-1 no `load_force_ard`
+
+- As entradas de radar do `sensors.json` do FORCE, que hoje o `_force_prm.py` recusa (`_RADAR`). Ver no código do
+  FORCE como ele lê esses arquivos (nome do produto, escala, sem QAI) antes de definir a API.
+- **Aceite:** a TSS do `force-higher-level` igual à do Zeit num ARD de radar.
+
+### 33f: GRD para RTC local — **só se pedida**
+
+Calibração, ruído térmico, ruído de borda e correção de terreno a partir da GRD. É a maior e a mais arriscada, e a
+RTC pronta do Planetary Computer cobre o uso. **Não começar sem pedido explícito.**
+
+### Ordem
+
+33a → 33b → 33c → 33d → 33e. As três primeiras já dão o fluxo completo.
+
 ## Para depois
 
 - Fase 19: `zeit.ai.predict` com fp16 na GPU (2,4× no Siamese, medido) vale para todos os
