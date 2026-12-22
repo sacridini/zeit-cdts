@@ -149,3 +149,8 @@ def test_out_is_required(monkeypatch, scene_calls):
     with pytest.raises(SystemExit) as e:
         run(monkeypatch, "level2", "scene.SAFE")
     assert e.value.code == 2
+
+
+def test_no_cirrus(monkeypatch, tmp_path, scene_calls):
+    run(monkeypatch, "level2", "scene.SAFE", "--out", tmp_path, "--no-cirrus")
+    assert scene_calls[0][3]["cirrus"] is False

@@ -2,6 +2,11 @@
 
 <p class="lead">Notes on the releases that change what a call returns. Each section lists the old and the new behaviour and how to get the old one back.</p>
 
+## Unreleased
+
+- **Cirrus in `level2`:** `zeit.level2`, `level2_series` and `zeit level2` now flag cirrus (cloud state 3 of the `qai`) from the cirrus band, on Sentinel-2 and Landsat 8 and 9, as FORCE does. The default `qai` changes, and with it the masks of `load_level2_series`, `dst`, the aerosol's dark targets and `merge`. Without a DEM, high dry terrain is flagged too.
+- **Old result:** `cirrus=False` (CLI: `--no-cirrus`). A `level2_series` folder written before is taken again with `level2_kw=dict(cirrus=False)`.
+
 ## Zeit 3.14
 
 Zeit 3.14 is **backward-compatible with 3.13**: all new parameters default to `None` or the existing Landsat behavior, so existing calls return the same results.

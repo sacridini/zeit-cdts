@@ -5131,7 +5131,7 @@ no core, em `rust/zeit-core/src/landsat_l1.rs`:
 - Próximo: a parte 4, a cena real contra o `force-l2ps`. Precisa das credenciais da AWS do usuário.
 
 **29k, a detecção de cirrus do FORCE no `level2`** (pedida pelo usuário em 2026-12-19 para
-registro; ainda não começada). Hoje o Fmask do Zeit nunca marca cirrus (estado 3 do QAI). O
+registro; feita em 2026-12-22, ver abaixo). Na época, o Fmask do Zeit nunca marcava cirrus (estado 3 do QAI). O
 FORCE marca, e na granule sintética da 29h foram 5,98 milhões de pixels.
 
 - No FORCE:
@@ -5150,6 +5150,19 @@ FORCE marca, e na granule sintética da 29h foram 5,98 milhões de pixels.
     granule sintética e numa cena real;
   - o efeito no acordo da máscara com o FORCE (hoje 98,1 % na 23LKC).
 - O Landsat (29j) tem a B9, e o mesmo código serve aos dois.
+
+**29k: o que foi feito (2026-12-22, sem release).** `zeit.level2(..., cirrus=True, cirrus_buffer=0.0)`, no core (`cirrus.rs`), para
+Sentinel-2 e Landsat 8/9:
+
+- **O `cloud-ll.c` não foi aberto** (decisão de licença de 2026-11-09). A regra saiu das saídas do `force-l2ps`:
+  - TOA da cirrus acima de 100 e de `70 + 70·z²`, com `z` em km no centro da classe de altitude (255 classes);
+  - fora da neve, já com o buffer dela. Essa exclusão vem antes do `CIRRUS_BUFFER`, que pode crescer sobre a neve;
+  - o buffer dilata toda a detecção, também a que está sob nuvem. A nuvem e o anel vencem o cirrus.
+- Contra o FORCE (`benchmarks/vs_originals/level2_cirrus.py`): 259.520.800 pixels em 6 rodadas sintéticas, 0 diferenças.
+- **O padrão mudou:** ligado, como no FORCE. Mudam o QAI, o `dst`, os alvos escuros do AOD e as máscaras do `level2_series`.
+  `cirrus=False` (CLI: `--no-cirrus`) dá o resultado de antes e reaproveita uma pasta antiga da série. Está na página de migração.
+- Só roda com o Fmask do Zeit. Sem DEM o limiar é 1 % em toda parte e marca terreno alto e seco.
+- Falta: uma cena real, e o efeito no acordo da máscara com o FORCE (98,1 % na 23LKC, cujos dados não estão mais no disco).
 
 ### Ordem e tamanho
 

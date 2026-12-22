@@ -673,6 +673,7 @@ zeit level2 --tile 23LKC --start 2023-07-01 --end 2023-07-31 --out l2_23LKC --ma
 | `--merge` | `str` | none | `improphe` or `regression`: merge the 20 m bands to 10 m before the correction. |
 | `--no-brdf` | `flag` | `False` | Do not normalise the BRDF. |
 | `--no-topography` | `flag` | `False` | Do not correct the terrain's illumination (no DEM needed). |
+| `--no-cirrus` | `flag` | `False` | Do not flag cirrus from the cirrus band. |
 | `--keep-safe` | `flag` | `False` | With `--tile`: keep the downloaded `.SAFE` folders (default: deleted once the scene is done). |
 | `--threads` | `int` | `8` | Threads of each scene. |
 

@@ -24,7 +24,7 @@ import rasterio
 
 from . import _core
 from ._landsat_l1 import LandsatL1, read_landsat_l1
-from ._level2 import (DEM_NODATA, _buffer_m, _dataset, _plain, _toa_coregister, _warp_dem, _warp_gswo)
+from ._level2 import (DEM_NODATA, _buffer_m, _check_cirrus, _cirrus_info, _dataset, _plain, _toa_coregister, _warp_dem, _warp_gswo)
 
 #: FORCE's name of the sensor and the name the Fmask has for it.
 _FMASK_SENSOR = {"LND04": "L_TM", "LND05": "L_TM", "LND07": "L_ETM_PLUS", "LND08": "L_OLI_TIRS", "LND09": "L_OLI_TIRS"}
@@ -237,18 +237,22 @@ def _landsat_arrays(
     cloud_buffer: float = 300.0,
     shadow_buffer: float = 90.0,
     snow_buffer: float = 30.0,
+    cirrus: bool = True,
+    cirrus_buffer: float = 0.0,
 ) -> Dict[str, Any]:
     """The Level 2 products of a Landsat scene, as ``_level2_arrays`` gives those of Sentinel-2: ``boa``
     ``(6, nrows, ncols)`` ``int16`` (reflectance x 10000, ``-9999`` no data), ``qai``, ``dst``, ``vzn``, ``hot``, ``aod``,
     ``wvp`` ``(nrows, ncols)`` and the other values of the core, ``desc`` and, when the Fmask ran, ``fmask``.
 
     ``scene`` is the folder or a ``LandsatL1``. ``flags``: the cloud, shadow, snow and water bits of the QAI; without them
-    the Fmask makes them (``fmask=False`` runs none). ``geography`` replaces the longitude and latitude of the corners,
+    the Fmask makes them (``fmask=False`` runs none) and the core flags the cirrus of OLI (``cirrus``, ``cirrus_buffer``, see
+    ``zeit.level2``). ``geography`` replaces the longitude and latitude of the corners,
     ``sun`` the sun angles of the coarse cells, ``brdf_table`` the BRDF factor of every band and cell. ``reference`` moves
     the TOA and the QAI (``_toa_coregister``) between the flags and the correction.
     """
     for name, v in ("cloud_buffer", cloud_buffer), ("shadow_buffer", shadow_buffer), ("snow_buffer", snow_buffer):
         _buffer_m(name, v)
+    _check_cirrus(cirrus, cirrus_buffer)
     wvp, wvp_dir = _water_vapor(water_vapor)
     s = _scene(scene, max_tier)
     desc = _descriptor(s, max_tier)
@@ -283,6 +287,9 @@ def _landsat_arrays(
                   doaod=doaod, odst=True, ovzn=True, ohot=True, oaod=True, owvp=True, dem_nodata=DEM_NODATA,
                   buffer_nodata=False, impulse=bool(impulse_noise), wvp=wvp, wvp_dir=wvp_dir, wvp_strict=False,
                   n_jobs=int(n_jobs))
+    # only when the Fmask ran, and only for a sensor with the cirrus band
+    detect = bool(cirrus) and info is not None and "CIRRUS" in domains
+    params["cirrus_buffer"] = float(cirrus_buffer) if detect else None
     kw: Dict[str, Any] = {}
     if sun is not None:
         kw.update(sun_zen=np.ascontiguousarray(sun[0], dtype=np.float32), sun_azi=np.ascontiguousarray(sun[1], dtype=np.float32))
@@ -311,6 +318,8 @@ def _landsat_arrays(
     out["scene"] = s
     out["water_vapor_source"] = "constant" if wvp_dir is None else wvp_dir
     if info is not None:
+        if detect:
+            info.update(_cirrus_info(out["qai"], cirrus_buffer))
         out["fmask"] = info
     return out
 

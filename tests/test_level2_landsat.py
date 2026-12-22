@@ -269,6 +269,63 @@ def test_sentinel2_takes_no_water_vapor(tmp_path):
         zeit.level2(tmp_path / "x.SAFE", topography=False, water_vapor=2.0)
 
 
+def cirrus_scene(root, lid):
+    """A scene with a strip of thin cirrus (TOA 0.015 in the cirrus band, which TM lacks) on rows 60 to 99, over the ring and
+    the top of the cloud. A thicker one (0.03) the Fmask, which also reads the band, takes for cloud."""
+    folder, dem, dn, _ = make_scene(root, lid)
+    text = (folder / "scene_MTL.txt").read_text()
+    desc = ll.describe_mtl(text)
+    bands = [b["name"] for b in desc["bands"]]
+    if "CIRRUS" in bands:
+        k = bands.index("CIRRUS")
+        b = desc["bands"][k]
+        a = dn[k].copy()
+        a[60:100, 6:] = np.rint((0.015 * math.sin(math.radians(SUN_ELEVATION)) - b["radd"]) / b["rmul"])
+        write_tif(folder / b["file"], a, 32633, 5800000.0)
+        (folder / "scene_MTL.txt").write_text(text)
+    return folder, dem
+
+
+def test_the_cirrus_band_sets_the_cloud_state_3_and_nothing_else(tmp_path):
+    folder, dem = cirrus_scene(tmp_path, 8)
+    kw = dict(dem=dem, water_vapor=2.0, n_jobs=4)
+    ds = zeit.level2(folder, **kw)
+    off = zeit.level2(folder, cirrus=False, **kw)
+    q, p = ds.qai.values, off.qai.values
+    state, before = (q >> 1) & 3, (p >> 1) & 3
+    assert not (before == 3).any()
+    # the strip, and the cloud square (0.03 in the cirrus band), where there was no cloud yet: the cloud and its ring win
+    strip = np.zeros((NY, NX), bool)
+    strip[60:100, 6:] = True
+    strip[CLOUD] = True
+    assert ((state == 3) == (strip & (before == 0) & (q & 1 == 0))).all()
+    assert (state == 3).sum() > 5000 and (before[CLOUD] == 2).mean() > 0.9
+    assert (before[strip] == 2).any() and (before[strip] == 1).any()
+    np.testing.assert_array_equal(state[before > 0], before[before > 0])
+    # off, shadow, snow, water, sun, illumination and slope; the aerosol and what the surface reflectance flags (bits 6 to 9)
+    # follow the dark targets, which leave the cirrus out as they leave the cloud
+    np.testing.assert_array_equal(q & ~(3 << 1 | 15 << 6), p & ~(3 << 1 | 15 << 6))
+    assert ds.attrs["fmask_cirrus"] == pytest.approx((state == 3).sum() / (q & 1 == 0).sum())
+    assert ds.attrs["fmask_cirrus_buffer_m"] == 0.0
+    assert not {"fmask_cirrus", "fmask_cirrus_buffer_m"} & set(off.attrs)
+    # the buffer: 3 pixels of 30 m around the strip
+    wide = zeit.level2(folder, cirrus_buffer=90, **kw)
+    w = (wide.qai.values >> 1) & 3
+    assert w[58, 30] == 3 and w[102, 30] == 3 and state[58, 30] == 0 and state[102, 30] == 0 and wide.attrs["fmask_cirrus_buffer_m"] == 90.0
+
+
+def test_no_cirrus_with_flags_without_the_fmask_or_on_tm(tmp_path):
+    folder, dem = cirrus_scene(tmp_path, 8)
+    kw = dict(dem=dem, water_vapor=2.0, n_jobs=4)
+    for extra in (dict(flags=np.zeros((NY, NX), np.int16)), dict(fmask=False)):
+        ds = zeit.level2(folder, cirrus_buffer=90.0, **extra, **kw)
+        assert not ((ds.qai.values >> 1) & 3 == 3).any() and "fmask_cirrus" not in ds.attrs
+    folder, dem = cirrus_scene(tmp_path / "tm", 5)
+    ds = zeit.level2(folder, dem=dem, water_vapor=2.0, n_jobs=4)
+    assert not ((ds.qai.values >> 1) & 3 == 3).any()
+    assert "fmask_sensor" in ds.attrs and "fmask_cirrus" not in ds.attrs
+
+
 def test_the_southern_hemisphere_has_a_northern_zone_and_negative_y(tmp_path):
     folder, dem_file, dn, dem = make_scene(tmp_path, 8, uly=-1700000.0, zone=23, time="13:14:29")
     scene = zeit.read_landsat_l1(folder)

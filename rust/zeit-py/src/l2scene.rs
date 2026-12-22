@@ -94,7 +94,8 @@ fn prepare<'py>(
 /// latitude of the `geo_grid` corners (row by row) and, optionally, the sun angles of the coarse cells in degrees.
 /// `toa_hook(toa, qai) -> (toa, qai)` is called once between the cloud flags and the correction (FORCE's coregistration and
 /// resolution merge) with the TOA (`13 * cells` int16, band by band, -9999 where off) and the QAI (`cells` int16). `params`
-/// holds the switches of `L2Params`, `dem_nodata`, `buffer_nodata` and `n_jobs`.
+/// holds the switches of `L2Params`, `dem_nodata`, `buffer_nodata`, `n_jobs` and, optionally, `cirrus_buffer` (metres: flag
+/// the cirrus with that buffer; absent or None: no cirrus detection).
 #[pyfunction]
 #[pyo3(signature = (product_xml, tile_xml, granule_name, dn, flags, dem, lon, lat, params, sun_zen=None, sun_azi=None, brdf=None, toa_hook=None))]
 #[allow(clippy::too_many_arguments)]
@@ -158,6 +159,7 @@ fn scene_params(params: &Bound<'_, PyDict>) -> PyResult<SceneParams> {
         },
         dem_nodata: params.get_item("dem_nodata")?.map(|v| v.extract()).transpose()?.unwrap_or(-32767),
         buffer_nodata: b("buffer_nodata")?,
+        cirrus: params.get_item("cirrus_buffer")?.map(|v| v.extract::<Option<f64>>()).transpose()?.flatten(),
         n_jobs: params.get_item("n_jobs")?.map(|v| v.extract()).transpose()?.unwrap_or(1),
     })
 }

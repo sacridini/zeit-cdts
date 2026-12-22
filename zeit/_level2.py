@@ -14,7 +14,8 @@ by David Frantz, GPL-3.0-or-later). This module reads what the core does not:
 
 The products stay on the grid of the scene (10 m). The cloud, shadow, snow and water flags come from Zeit's own Fmask 4.7
 (``zeit._core.fmask_run``, ``fmask_flags``: run at 20 m on the bands decimated from the 10 m grid, with the angles of the
-``MTD_TL.xml``, the DEM and the optional GSWO) unless they are given (``flags=``) or switched off (``fmask=False``).
+``MTD_TL.xml``, the DEM and the optional GSWO) unless they are given (``flags=``) or switched off (``fmask=False``). When
+the Fmask runs, the core also flags the cirrus from B10 (``cirrus=``, FORCE's rule, found from its outputs).
 """
 
 import xml.etree.ElementTree  # noqa: F401  (before rasterio: on Windows a DLL clash otherwise)
@@ -227,6 +228,20 @@ def _buffer_m(name: str, value: Any) -> float:
     return v
 
 
+def _check_cirrus(cirrus: Any, cirrus_buffer: Any) -> None:
+    if not isinstance(cirrus, (bool, np.bool_)):
+        raise TypeError(f"cirrus must be True or False, got {cirrus!r}")
+    _buffer_m("cirrus_buffer", cirrus_buffer)
+
+
+def _cirrus_info(qai: np.ndarray, buffer_m: Any) -> Dict[str, float]:
+    """What the cirrus detection did: the fraction of the observed (not off) pixels of the final QAI in cloud state 3, and
+    the buffer. They become the ``fmask_cirrus`` and ``fmask_cirrus_buffer_m`` attributes."""
+    on = (qai & 1) == 0
+    found = on & (((qai >> 1) & 3) == 3)
+    return dict(cirrus=float(found.sum()) / max(int(on.sum()), 1), cirrus_buffer_m=float(buffer_m))
+
+
 def fmask_flags(
     safe: Safe,
     desc: Dict[str, Any],
@@ -252,7 +267,8 @@ def fmask_flags(
     degree. ``dem`` (a raster, or an array on the 20 m grid or the 10 m one, in metres) gives the DEM, its slope and aspect;
     ``DEM_NODATA`` is NaN to the Fmask. ``gswo`` (a raster or a ``uint8`` array of the 20 m grid, percent) is optional.
     ``cloud_buffer``, ``shadow_buffer`` and ``snow_buffer`` are FORCE's ``CLOUD_BUFFER``, ``SHADOW_BUFFER`` and ``SNOW_BUFFER`` in
-    metres (see ``level2``); cirrus is never flagged.
+    metres (see ``level2``). The flags of this function never mark cirrus: the core does it afterwards (``level2``'s
+    ``cirrus=``).
     """
     cloud_buffer = _buffer_m("cloud_buffer", cloud_buffer)
     shadow_buffer = _buffer_m("shadow_buffer", shadow_buffer)
@@ -468,6 +484,8 @@ def _level2_arrays(
     cloud_buffer: float = 300.0,
     shadow_buffer: float = 90.0,
     snow_buffer: float = 30.0,
+    cirrus: bool = True,
+    cirrus_buffer: float = 0.0,
 ) -> Dict[str, Any]:
     """The Level 2 products of the scene: ``boa`` ``(10, nrows, ncols)`` ``int16`` (reflectance x 10000, ``-9999`` no data),
     ``qai``, ``dst``, ``vzn``, ``hot``, ``aod``, ``wvp`` ``(nrows, ncols)`` ``int16``, the scene's water vapour and AOD, the
@@ -476,7 +494,8 @@ def _level2_arrays(
     ``flags``: the cloud, shadow, snow and water bits of the QAI per pixel (``int16``, only ``FLAG_MASK`` is read). Without
     them (the default) Zeit's own Fmask 4.7 makes them (``fmask_flags``: at 20 m, with the DEM and ``gswo`` if given, ``fmask_compat``
     the ``compat`` of the port) and ``out["fmask"]`` says what it did; ``fmask=False`` runs no cloud detection, as before. With
-    ``flags`` the Fmask does not run. ``geography`` replaces the longitude and latitude of the corners, ``sun`` the sun zenith and azimuth (degrees) of the
+    ``flags`` the Fmask does not run. ``cirrus`` and ``cirrus_buffer`` (see ``level2``) flag the cirrus in the core, only when
+    the Fmask runs. ``geography`` replaces the longitude and latitude of the corners, ``sun`` the sun zenith and azimuth (degrees) of the
     coarse cells, ``brdf_table`` the BRDF factor ``(13, cells)`` of every band and coarse cell; ``bands`` and ``dem_array`` replace the reading of the files (a scene read before).
 
     ``reference`` (coregistration, then ``coreg_band`` of the TOA against ``coreg_ref_band`` of the reference) and ``merge``
@@ -487,6 +506,7 @@ def _level2_arrays(
     _check_merge_coreg(merge, reference, coreg_band)
     for name, v in ("cloud_buffer", cloud_buffer), ("shadow_buffer", shadow_buffer), ("snow_buffer", snow_buffer):
         _buffer_m(name, v)
+    _check_cirrus(cirrus, cirrus_buffer)
     s = safe if isinstance(safe, Safe) else Safe(safe)
     desc = s.describe()
     nr, nc = desc["nrows"], desc["ncols"]
@@ -504,7 +524,8 @@ def _level2_arrays(
     d = np.zeros(0, dtype=np.float32) if dem_array is None else np.ascontiguousarray(dem_array, dtype=np.float32).ravel()
     params = dict(domulti=domulti, doenv=doenv, doatmo=True, dotopo=dotopo, dobrdf=dobrdf,
                   erase_cloud=erase_cloud, doaod=doaod, odst=True, ovzn=True, ohot=True, oaod=True, owvp=True,
-                  dem_nodata=DEM_NODATA, buffer_nodata=False, n_jobs=int(n_jobs))
+                  dem_nodata=DEM_NODATA, buffer_nodata=False, n_jobs=int(n_jobs),
+                  cirrus_buffer=float(cirrus_buffer) if cirrus and info is not None else None)
     args = (s.product.read_bytes(), s.tile.read_bytes(), s.granule.name, np.ascontiguousarray(dn).ravel(), f, d,
             np.ascontiguousarray(lon, dtype=np.float64), np.ascontiguousarray(lat, dtype=np.float64), params)
     kw = {}
@@ -539,6 +560,8 @@ def _level2_arrays(
     out["boa"] = out["boa"].reshape((-1,) + shape)
     out["desc"] = desc
     if info is not None:
+        if cirrus:
+            info.update(_cirrus_info(out["qai"], cirrus_buffer))
         out["fmask"] = info
     return out
 
@@ -593,6 +616,8 @@ def level2(
     water_vapor: Any = None,
     max_tier: int = 1,
     impulse_noise: bool = True,
+    cirrus: bool = True,
+    cirrus_buffer: float = 0.0,
 ):
     """The atmospheric correction of a Sentinel-2 Level 1C or Landsat Level 1 scene to surface reflectance: FORCE's ``force-l2ps``.
 
@@ -659,8 +684,7 @@ def level2(
     snow_buffer
         FORCE's ``SNOW_BUFFER``, in metres (default 30, FORCE's example value; 0 for no buffer, the default before this was changed): the same for the snow bit.
         All three are used only when the Fmask runs (not with ``flags=`` or ``fmask=False``). They must be numbers of 0 or more;
-        FORCE's ``CIRRUS_BUFFER`` is not offered because Zeit does not flag cirrus. ``attrs`` has them as ``fmask_cloud_buffer_m``,
-        ``fmask_shadow_buffer_m`` and ``fmask_snow_buffer_m``.
+        ``attrs`` has them as ``fmask_cloud_buffer_m``, ``fmask_shadow_buffer_m`` and ``fmask_snow_buffer_m``.
     dem_resampling
         The resampling of the DEM onto the grid of the scene: ``"bilinear"`` (FORCE's default), ``"nearest"``, ``"cubic"``...
     n_jobs
@@ -699,6 +723,17 @@ def level2(
     impulse_noise
         Landsat only (ignored for Sentinel-2): FORCE's impulse noise detection, which only acts on the 8-bit data of TM and
         ETM+.
+    cirrus
+        Flag cirrus (cloud state 3 of the ``qai``) from the TOA reflectance of the cirrus band (Sentinel-2 B10, Landsat 8 and 9
+        B9), with FORCE's rule, found from the outputs of ``force-l2ps``: above 0.01 and above ``0.007 + 0.007 z^2``, ``z`` the
+        elevation in km, and not on snow (with its buffer). Confident cloud and its ring keep their state. It runs only when the Fmask does (not with ``flags=``
+        or ``fmask=False``) and is ignored on TM and ETM+, which have no cirrus band. It changes the ``qai`` of the earlier
+        output, and what reads it (``dst``, the dark targets of the aerosol, the merge): ``False`` gives the earlier result.
+        Without a DEM the elevation is 0 and the threshold 0.01 everywhere, which flags high dry terrain as cirrus.
+    cirrus_buffer
+        FORCE's ``CIRRUS_BUFFER``, in metres (default 0): the detected cirrus is dilated by ``int(cirrus_buffer / res)`` pixels,
+        FORCE's midpoint circle. Same checks as the other buffers. ``attrs`` has ``fmask_cirrus`` (the fraction of observed
+        pixels in state 3) and ``fmask_cirrus_buffer_m`` when the detection ran.
 
     Returns
     -------
@@ -720,7 +755,7 @@ def level2(
     Raises
     ------
     ValueError
-        ``topography=True`` without ``dem``; a ``merge`` that is not ``"regression"``, ``"improphe"`` or ``"starfm"``; a ``coreg_band`` that is not a band; a buffer that is negative, not finite or not a number. Landsat: no ``water_vapor`` or a wrong one, a ``merge``, a product above ``max_tier``, band files that do not match the MTL. Sentinel-2: a ``water_vapor``.
+        ``topography=True`` without ``dem``; a ``merge`` that is not ``"regression"``, ``"improphe"`` or ``"starfm"``; a ``coreg_band`` that is not a band; a buffer that is negative, not finite or not a number (a ``TypeError`` for a non-number or a ``cirrus`` that is not a bool). Landsat: no ``water_vapor`` or a wrong one, a ``merge``, a product above ``max_tier``, band files that do not match the MTL. Sentinel-2: a ``water_vapor``.
 
     Notes
     -----
@@ -745,6 +780,7 @@ def level2(
     """
     from ._landsat_l1 import LandsatL1
 
+    _check_cirrus(cirrus, cirrus_buffer)
     if topography and dem is None:
         raise ValueError("zeit.level2: topography=True needs the DEM: pass dem= (a raster in metres), dem=\"glo30\" or topography=False")
     if isinstance(safe, LandsatL1) or _is_landsat_folder(safe):
@@ -755,7 +791,7 @@ def level2(
             dobrdf=brdf, dotopo=topography, doaod=aod, doenv=adjacency, domulti=multiple_scattering, erase_cloud=erase_cloud,
             dem_resampling=dem_resampling, n_jobs=n_jobs, fmask=fmask, gswo=gswo, fmask_compat=fmask_compat,
             reference=reference, coreg_band=coreg_band, coreg_ref_band=coreg_ref_band, cloud_buffer=cloud_buffer,
-            shadow_buffer=shadow_buffer, snow_buffer=snow_buffer)
+            shadow_buffer=shadow_buffer, snow_buffer=snow_buffer, cirrus=cirrus, cirrus_buffer=cirrus_buffer)
     if water_vapor is not None:
         raise ValueError("zeit.level2: water_vapor is for Landsat only: Sentinel-2 has a water vapour band, which the "
                          "correction reads")
@@ -774,7 +810,8 @@ def level2(
                          domulti=multiple_scattering, erase_cloud=erase_cloud, dem_resampling=dem_resampling,
                          n_jobs=n_jobs, fmask=fmask, gswo=gswo, fmask_compat=fmask_compat, merge=merge, reference=reference,
                          coreg_band=coreg_band, coreg_ref_band=coreg_ref_band,
-                         cloud_buffer=cloud_buffer, shadow_buffer=shadow_buffer, snow_buffer=snow_buffer)
+                         cloud_buffer=cloud_buffer, shadow_buffer=shadow_buffer, snow_buffer=snow_buffer, cirrus=cirrus,
+                         cirrus_buffer=cirrus_buffer)
     desc = out["desc"]
     head = {"sensor": str(desc["sensor"]), "baseline": str(desc["baseline"])}
     return _dataset(out, desc, BOA_BANDS, 2, head, {}, merge, reference, _PROVENANCE)

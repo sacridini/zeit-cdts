@@ -164,7 +164,7 @@ def test_the_radius_follows_the_grid():
 
 @pytest.mark.parametrize("bad", [-1.0, float("nan"), float("inf"), -0.5])
 def test_negative_and_not_finite_buffers_are_errors(bad):
-    for name in ("cloud_buffer", "shadow_buffer", "snow_buffer"):
+    for name in ("cloud_buffer", "shadow_buffer", "snow_buffer", "cirrus_buffer"):
         with pytest.raises(ValueError, match=name):
             _level2._buffer_m(name, bad)
 
@@ -189,7 +189,9 @@ def test_level2_has_the_parameters_with_their_defaults():
     assert (q["cloud_buffer"].default, q["shadow_buffer"].default, q["snow_buffer"].default) == (300.0, 90.0, 30.0)
     from zeit import _level2_series as s
 
-    assert s._BUFFER_DEFAULTS == {k: p[k].default for k in ("cloud_buffer", "shadow_buffer", "snow_buffer")}
+    assert (p["cirrus"].default, p["cirrus_buffer"].default) == (True, 0.0)
+    assert list(p)[-2:] == ["cirrus", "cirrus_buffer"]
+    assert s._BUFFER_DEFAULTS == {k: p[k].default for k in ("cloud_buffer", "shadow_buffer", "snow_buffer", "cirrus", "cirrus_buffer")}
 
 
 def test_level2_series_accepts_the_buffers_in_level2_kw_and_the_digest_depends_on_them():
@@ -203,7 +205,7 @@ def test_level2_series_accepts_the_buffers_in_level2_kw_and_the_digest_depends_o
     assert d0 == s._digest({"shadow_buffer": 90.0, "snow_buffer": 30.0, "cloud_buffer": 300.0}, "d")
     assert d0 != s._digest({"shadow_buffer": 0.0, "snow_buffer": 0.0}, "d")
     assert s._effective_kw({"topography": False}) == {"topography": False, "cloud_buffer": 300.0, "shadow_buffer": 90.0,
-                                                      "snow_buffer": 30.0}
+                                                      "snow_buffer": 30.0, "cirrus": True, "cirrus_buffer": 0.0}
 
 
 def test_a_folder_written_before_the_new_defaults_is_not_reused(tmp_path):
@@ -214,8 +216,26 @@ def test_a_folder_written_before_the_new_defaults_is_not_reused(tmp_path):
 
     old = hashlib.sha256(json.dumps({"level2_kw": {"topography": False}, "dem": "glo30"}, sort_keys=True).encode()).hexdigest()
     assert old != s._digest({"topography": False}, "glo30")
-    # asking for the buffers of then (shadow and snow 0, cloud 300) takes the old folder again
-    assert old == s._digest({"topography": False, "shadow_buffer": 0.0, "snow_buffer": 0}, "glo30")
-    assert old == s._digest({"topography": False, "shadow_buffer": 0, "snow_buffer": 0, "cloud_buffer": 300}, "glo30")
-    assert old != s._digest({"topography": False, "shadow_buffer": 0.0}, "glo30")       # snow 30, the new default
-    assert old != s._digest({"topography": False, "shadow_buffer": 0, "snow_buffer": 0, "cloud_buffer": 150}, "glo30")
+    # asking for the values of then (shadow and snow 0, cloud 300, no cirrus) takes the old folder again
+    then = {"topography": False, "cirrus": False}
+    assert old == s._digest({**then, "shadow_buffer": 0.0, "snow_buffer": 0}, "glo30")
+    assert old == s._digest({**then, "shadow_buffer": 0, "snow_buffer": 0, "cloud_buffer": 300}, "glo30")
+    assert old != s._digest({**then, "shadow_buffer": 0.0}, "glo30")       # snow 30, the new default
+    assert old != s._digest({**then, "shadow_buffer": 0, "snow_buffer": 0, "cloud_buffer": 150}, "glo30")
+    assert old != s._digest({"topography": False, "shadow_buffer": 0, "snow_buffer": 0}, "glo30")  # with the cirrus
+
+
+def test_the_digest_without_cirrus_is_the_one_of_before_the_detection():
+    from zeit import _level2_series as s
+
+    # the values of the code before the detection existed
+    before = [({}, "glo30", "646268ef8a7d3814e8a01f90c3510e9db1bb4f31268f79a56389ae86277b0470"),
+              ({"topography": False}, "glo30", "99def171235169253dec521cd592bc45616b938d4488eba8c902855af9bb92b6"),
+              ({"shadow_buffer": 0, "snow_buffer": 0}, "glo30", "40af359e9317e9a842d7d02e7c54579ef788fc9cc633513182cbd9d883d0d2f9"),
+              ({"brdf": False}, "dem.tif", "347ac9bd23d6136403d64f57e2270943db90560fda6797ec4e01592fc7107f79")]
+    for kw, dem, digest in before:
+        assert s._digest({**kw, "cirrus": False}, dem) == digest
+        assert s._digest({**kw, "cirrus": False, "cirrus_buffer": 120.0}, dem) == digest
+        assert s._digest(kw, dem) != digest
+        assert s._digest(kw, dem) == s._digest({**kw, "cirrus": True, "cirrus_buffer": 0}, dem)
+        assert s._digest({**kw, "cirrus_buffer": 120.0}, dem) != s._digest(kw, dem)

@@ -13,7 +13,7 @@
 //!    reflectance of zero or less and divides by the cosine of the sun zenith of step 3);
 //! 5. `compile_topography` ([`topo::compile_topography`]): slope, aspect, illumination and the binned DEM;
 //! 6. the cloud, shadow, snow and water flags (`detect_clouds` is not part of the core: they are an argument and are
-//!    or-ed into the QAI);
+//!    or-ed into the QAI), and the cirrus flag from the cirrus band ([`cirrus::detect_cirrus`], [`SceneParams::cirrus`]);
 //! 7. `radiometric_correction` ([`l2::radiometric_correction`]) with the BRDF factor of [`brdf_fn`].
 //!
 //! What differs between the sensors: the bands (13 for Sentinel-2; 7 for TM and ETM+, 9 for OLI/TIRS, the cirrus and the
@@ -31,7 +31,8 @@
 //!   [`geo_grid_landsat`]) says which, the caller transforms them and gives the result as a [`GeoTable`]. Landsat's view
 //!   geometry also asks for the middle of the top and of the bottom of the swath, which are pixel positions and not corners
 //!   of that grid: [`LandsatScene::to_geo`] answers those.
-//! * **The cloud detection.** The cloud, shadow, snow and water bits of the QAI ([`FLAG_MASK`]) are given per pixel.
+//! * **The cloud detection.** The cloud, shadow, snow and water bits of the QAI ([`FLAG_MASK`]) are given per pixel (the
+//!   cirrus is the exception, [`SceneParams::cirrus`]).
 //! * **The output grid.** The products are on the grid of the scene; FORCE's reprojection to a datacube is not done.
 //!
 //! **The BRDF.** `brdf_factor` of FORCE's `brdf-ll.c` is not ported (and not read: its license is not verified). FORCE calls it
@@ -52,6 +53,7 @@
 use crate::atc::{Atc, Dn, AZI, ZEN};
 use crate::atmo::{BrdfFn, L2Params};
 use crate::brdf;
+use crate::cirrus;
 use crate::gas::{SceneGrid, Toa, WvpSource};
 use crate::l2::{radiometric_correction, tick, L2Error, L2Options, Level2};
 use crate::landsat_l1::{self, LandsatL1};
@@ -206,19 +208,23 @@ pub struct SunTable {
 }
 
 /// What [`level2_scene`] needs besides the data: the parameters of the correction (`par_ll_t`), the no-data value of the
-/// DEM, the buffer of the no-data pixels (`BUFFER_NODATA`) and the threads.
+/// DEM, the buffer of the no-data pixels (`BUFFER_NODATA`), the cirrus detection and the threads.
 #[derive(Clone, Copy, Debug)]
 pub struct SceneParams {
     pub l2: L2Params,
     pub dem_nodata: i32,
     pub buffer_nodata: bool,
+    /// Flag the cirrus from the cirrus band ([`cirrus::detect_cirrus`]) with this buffer in metres (FORCE's
+    /// `CIRRUS_BUFFER`), after `flags` and before the hook. `None`: no detection. Nothing happens for TM and ETM+.
+    pub cirrus: Option<f64>,
     pub n_jobs: i32,
 }
 
 impl SceneParams {
     /// The defaults of FORCE's parameter file: atmospheric, topographic and BRDF correction, adjacency effect, multiple
     /// scattering and AOD estimation on, the clouds not erased, every optional product on (DST, VZN, HOT, AOD, WVP),
-    /// `DEM_NODATA = -32767`.
+    /// `DEM_NODATA = -32767`. The cirrus detection is off (`cirrus = None`), as the cloud flags are the caller's: who
+    /// wants it sets it.
     pub fn force_defaults() -> Self {
         SceneParams {
             l2: L2Params {
@@ -237,6 +243,7 @@ impl SceneParams {
             },
             dem_nodata: -32767,
             buffer_nodata: false,
+            cirrus: None,
             n_jobs: 1,
         }
     }
@@ -444,6 +451,12 @@ pub fn level2_scene<'a>(
         }
     }
 
+    // the cirrus, on the pixels the flags leave without cloud
+    if let Some(buffer_m) = sp.cirrus {
+        cirrus::detect_cirrus(&toa, &top.dem, &atc.dem, buffer_m, &mut qai_v, sp.n_jobs);
+        tick(&mut t, "cirrus");
+    }
+
     // the steps between the cloud detection and the radiometric correction that work on the TOA reflectance (FORCE's
     // `coregister` and `resolution_merge`), given by the caller
     if let Some(h) = toa_hook {
@@ -647,6 +660,42 @@ mod tests {
         assert!(qai::shadow(q[6]) && !qai::snow(q[6]));
         assert!(qai::snow(q[7]) && !qai::lowsun(q[7]));
         assert!(!qai::shadow(q[8]));
+    }
+
+    #[test]
+    fn the_cirrus_is_flagged_only_when_asked_and_before_the_hook() {
+        let n = 120;
+        let l = l1(n);
+        let mut d = dn(n);
+        for i in 40..50 {
+            for j in 0..n {
+                d[10][i * n + j] = 1500; // B10: 0.05 of TOA reflectance
+            }
+        }
+        for (p, v) in d[10].iter_mut().enumerate() {
+            if !(40..50).contains(&(p / n)) {
+                *v = 1020;
+            }
+        }
+        let refs: Vec<&[u16]> = d.iter().map(|b| b.as_slice()).collect();
+        let e = dem(n);
+        let mut flags = vec![0i16; n * n];
+        flags[n * 45] = 2 << 1;
+        let mut sp = SceneParams::force_defaults();
+        let off = level2_scene(&l, &refs, Some(&flags), Some(&e), &table(&l), None, None, &sp, None).unwrap();
+        sp.cirrus = Some(0.0);
+        let mut seen = vec![];
+        let mut hook = |_: &mut Toa, q: &mut [i16]| -> Result<(), L2Error> {
+            seen = q.to_vec();
+            Ok(())
+        };
+        let on = level2_scene(&l, &refs, Some(&flags), Some(&e), &table(&l), None, None, &sp, Some(&mut hook)).unwrap();
+        assert_eq!(seen, on.qai_in);
+        for (p, (&a, &b)) in off.qai_in.iter().zip(&on.qai_in).enumerate() {
+            let cirrus = (40..50).contains(&(p / n)) && p != n * 45;
+            assert_eq!(b, if cirrus { a | 3 << 1 } else { a }, "pixel {p}");
+        }
+        assert_eq!(qai::cloud(on.level2.qai[n * 42]), 3);
     }
 
     #[test]

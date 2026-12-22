@@ -23,6 +23,7 @@ pub mod bfast_lite;
 pub mod bfast_monitor;
 pub mod brdf;
 pub mod ccdc;
+pub mod cirrus;
 pub mod cloud_dist;
 pub mod cmath;
 pub mod coded;

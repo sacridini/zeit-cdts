@@ -927,7 +927,22 @@ The cloud, shadow and snow buffers of [`zeit.level2`](../api/preprocessing.md#le
 | 300 / 90 / 30 | 5,508,698 pixels, 0 differ | 189,919 pixels, 0 differ | 151 pixels, 0 differ |
 | 150 / 45 / 60 | 2,600,396 pixels, 0 differ | 90,938 pixels, 0 differ | 563 pixels, 0 differ |
 
-The no-data bit is also equal. The scene has only a few snow pixels (6 before the buffer), so the snow check is weak on the number of seeds, but the 60 m disc is exact. Radii of 4.5 pixels (45 m) show the truncation of `int(buffer / res)`. In this scene FORCE also flags 5.98 million pixels as cirrus (state 3), which Zeit's Fmask does not: that is a difference of the detection, not of the buffer. FORCE through `benchmarks/vs_originals/force_cube/run_force.sh` (its arguments 9 to 11 are the three buffers), the comparison `python benchmarks/vs_originals/level2_buffers.py CORE_RUN RUN:300/90/30 RUN:150/45/60`.
+The no-data bit is also equal. The scene has only a few snow pixels (6 before the buffer), so the snow check is weak on the number of seeds, but the 60 m disc is exact. Radii of 4.5 pixels (45 m) show the truncation of `int(buffer / res)`. In this scene FORCE also flags 5.98 million pixels as cirrus (state 3), which Zeit's Fmask does not; `cirrus=True` now does it (next section). FORCE through `benchmarks/vs_originals/force_cube/run_force.sh` (its arguments 9 to 11 are the three buffers), the comparison `python benchmarks/vs_originals/level2_buffers.py CORE_RUN RUN:300/90/30 RUN:150/45/60`.
+
+### The cirrus of `zeit.level2` vs FORCE
+
+The cirrus rule of [`zeit.level2`](../api/preprocessing.md#level2) (`cirrus=True`, `cirrus_buffer=`) was found from the outputs of `force-l2ps` of **FORCE 3.11.00**, not from its cloud detection code. The check is `python benchmarks/vs_originals/level2_cirrus.py`: synthetic scenes with a cirrus band from 0 to 0.2 at every elevation from 0 to 5000 m, with clouds, shadows, water and snow. Zeit gets the flags of the FORCE run without the cirrus (and FORCE's sun for Landsat) and puts its own cirrus in. The no-data, cloud, shadow, snow and water bits are compared.
+
+| Scene | `CLOUD_BUFFER` / `CIRRUS_BUFFER` (m) | Cirrus in FORCE | Pixels that differ |
+|:---|:---|---:|---:|
+| Landsat 8, 2300 x 2000 | 300 / 0 | 1,323,732 | 0 |
+| | 300 / 150 | 2,009,386 | 0 |
+| | 0 / 0 | 1,333,557 | 0 |
+| | 0 / 150 | 2,023,571 | 0 |
+| Sentinel-2, 10980 x 10980 | 300 / 0 | 38,848,835 | 0 |
+| | 300 / 100 | 52,776,718 | 0 |
+
+This tests the cirrus alone. With Zeit's own Fmask the result also depends on the clouds and the snow it finds, which are not FORCE's. No real scene was compared.
 
 ### Fmask 4.7, Landsat branch, vs the original MATLAB
 
@@ -1301,6 +1316,7 @@ python benchmarks/vs_originals/force_l2.py    # zeit_core::l2 against it, bit fo
 wsl -e bash -lc 'bash benchmarks/vs_originals/force_l1/make_harness.sh'                    # FORCE's parse_metadata, bounds_level1 and convert_level1 (the objects of force-l2ps): l1_harness (S2) and l1_landsat_harness; then:
 python benchmarks/vs_originals/force_l1_landsat.py   # zeit_core::landsat_l1 against it, bit for bit, one OpenMP thread (force_l1.py: the Sentinel-2 side, with the granule files fetched from the public bucket)
 python benchmarks/vs_originals/force_l2ps_landsat.py   # zeit_core::l2scene on synthetic Landsat scenes against force-l2ps, bit for bit (--no-brdf: DO_BRDF = FALSE; --reuse: keep FORCE's runs)
+python benchmarks/vs_originals/level2_cirrus.py        # the cirrus of zeit.level2 against force-l2ps, pixel by pixel (--scenes L8,S2; --reuse: keep FORCE's runs)
 python benchmarks/vs_originals/topocorr.py            # gdaldem (GDAL_BIN) and terra/RStoolbox 1.0.2.2, against zeit.topographic_correction
 python benchmarks/vs_originals/eof.py                 # xeofs 3.0.4 and eofs 2.0.0 (conda env eofbench, 8 BLAS threads); --no-real, --no-timing, --sizes 120x316x316
 python benchmarks/vs_originals/correlation.py         # xarray, scipy and statsmodels (the same env); the real cube is the 16-day EVI series (ZEIT_BENCH_EVI)

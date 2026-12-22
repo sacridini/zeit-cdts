@@ -111,23 +111,36 @@ def _canon(value: Any) -> Any:
     return str(value)
 
 
-_BUFFER_DEFAULTS = dict(cloud_buffer=300.0, shadow_buffer=90.0, snow_buffer=30.0)  # those of zeit.level2 (a test keeps them equal)
+#: The defaults of zeit.level2 that change the QAI (a test keeps them equal).
+_BUFFER_DEFAULTS = dict(cloud_buffer=300.0, shadow_buffer=90.0, snow_buffer=30.0, cirrus=True, cirrus_buffer=0.0)
 
 
 def _effective_kw(level2_kw: Dict[str, Any]) -> Dict[str, Any]:
-    """``level2_kw`` with the three mask buffers filled in from the defaults of ``zeit.level2``, so that a change of those
-    defaults changes the digest and a folder written with the earlier ones (shadow and snow 0) is not reused silently."""
+    """``level2_kw`` with the mask options filled in from the defaults of ``zeit.level2``, so that a change of those defaults
+    changes the digest and a folder written with the earlier ones (no cirrus, shadow and snow 0) is not reused silently."""
     return {**_BUFFER_DEFAULTS, **level2_kw}
 
 
-#: The buffers before shadow 90 and snow 30 became the defaults: a buffer at this value is left out of the digest, so a folder
-#: written then (whose digest has no buffer) is still taken when ``level2_kw`` asks for ``shadow_buffer=0, snow_buffer=0``.
-_BUFFER_LEGACY = dict(cloud_buffer=300.0, shadow_buffer=0.0, snow_buffer=0.0)
+#: The values before shadow 90, snow 30 and the cirrus detection became the defaults: an option at this value is left out of
+#: the digest, so a folder written then (whose digest has none) is still taken when ``level2_kw`` asks for
+#: ``cirrus=False`` (and ``shadow_buffer=0, snow_buffer=0`` for the older one).
+_BUFFER_LEGACY = dict(cloud_buffer=300.0, shadow_buffer=0.0, snow_buffer=0.0, cirrus=False, cirrus_buffer=0.0)
+
+
+def _is_legacy(key: str, value: Any) -> bool:
+    if key not in _BUFFER_LEGACY:
+        return False
+    old = _BUFFER_LEGACY[key]
+    if isinstance(old, bool):
+        return isinstance(value, (bool, np.bool_)) and bool(value) == old
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and float(value) == old
 
 
 def _digest(level2_kw: Dict[str, Any], dem_source: str) -> str:
-    kw = {k: v for k, v in _effective_kw(level2_kw).items()
-          if not (k in _BUFFER_LEGACY and isinstance(v, (int, float)) and not isinstance(v, bool) and float(v) == _BUFFER_LEGACY[k])}
+    kw = _effective_kw(level2_kw)
+    if _is_legacy("cirrus", kw["cirrus"]):
+        del kw["cirrus_buffer"]  # without the detection the buffer changes nothing
+    kw = {k: v for k, v in kw.items() if not _is_legacy(k, v)}
     text = json.dumps({"level2_kw": _canon(kw), "dem": dem_source}, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -236,9 +249,10 @@ def run_series(tile: Optional[str] = None, start: Any = None, end: Any = None, o
         marker = _read_json(folders[i] / MARKER) if folders[i].is_dir() else None
         if marker is not None and marker.get("params_digest") != digest:
             raise FileExistsError(f"{folders[i]} was written with other options (level2_kw or DEM, or by a version of zeit "
-                                  "with other mask buffer defaults: shadow_buffer 0 and snow_buffer 0 before 90 and 30, which "
-                                  "level2_kw=dict(shadow_buffer=0, snow_buffer=0) takes again); choose another out_dir, or delete "
-                                  "this folder to process it again")
+                                  "with other mask buffer defaults: no cirrus detection, which level2_kw=dict(cirrus=False) "
+                                  "takes again, and before that shadow_buffer 0 and snow_buffer 0, which "
+                                  "level2_kw=dict(shadow_buffer=0, snow_buffer=0, cirrus=False) takes again); choose another "
+                                  "out_dir, or delete this folder to process it again")
         resumed[i] = marker is not None
 
     out_dir.mkdir(parents=True, exist_ok=True)

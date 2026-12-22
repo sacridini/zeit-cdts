@@ -97,7 +97,7 @@ red = red.where(red != -9999) / 10000
 | 13 | Slope | the slope is above 2 degrees |
 | 14 | Water vapour fill | the water vapour of the pixel is the scene's average |
 
-The cloud buffer of the QAI is 300 m by default, as in FORCE (`cloud_buffer=`; `shadow_buffer=` and `snow_buffer=` are 90 m and 30 m by default, FORCE's example values; `0` switches them off, which is how the QAI was before they were added), and Zeit's Fmask never marks cirrus. A clear-sky mask, then, is a few bit operations:
+The cloud buffer of the QAI is 300 m by default, as in FORCE (`cloud_buffer=`; `shadow_buffer=` and `snow_buffer=` are 90 m and 30 m by default, FORCE's example values; `0` switches them off, which is how the QAI was before they were added). Cirrus (state 3) comes from the band B10, after the Fmask (`cirrus=True` by default; `cirrus=False` gives the earlier QAI). Thick cirrus is often already cloud (state 2) for the Fmask, which reads B10 too. Give a DEM: without one the threshold is the same 0.01 everywhere, which flags high dry terrain as cirrus. A clear-sky mask, then, is a few bit operations:
 
 ```python
 q = l2.qai
@@ -136,6 +136,8 @@ fmask = zeit.qa_to_fmask(l2.qai, "force")     # 0 clear, 1 water, 2 shadow, 3 sn
 | `gswo` | `None` | Global Surface Water Occurrence (percent) for the Fmask, put on the 20 m grid by nearest neighbour |
 | `fmask_compat` | `False` | `True` reproduces four oddities of the original Fmask 4.7 code; the default corrects them |
 | `cloud_buffer`, `shadow_buffer`, `snow_buffer` | `300.0`, `90.0`, `30.0` | FORCE's `CLOUD_BUFFER`, `SHADOW_BUFFER` and `SNOW_BUFFER`, in metres (`0` is off) |
+| `cirrus` | `True` | Flags cirrus (state 3) from the band B10 when the Fmask runs: TOA above 0.01 and above `0.007 + 0.007 z^2`, `z` in km, and not on snow |
+| `cirrus_buffer` | `0.0` | FORCE's `CIRRUS_BUFFER`, in metres |
 | `dem_resampling` | `"bilinear"` | The resampling of the DEM onto the grid of the scene (FORCE's default) |
 | `n_jobs` | `8` | Threads of the correction, the Fmask and the JPEG 2000 decoder |
 | `merge` | `None` | `"regression"` or `"improphe"`: FORCE's resolution merge (`RES_MERGE`), the red edge 1-3, B8A, SWIR1 and SWIR2 predicted at 10 m from green, red and the broad NIR, on the TOA reflectance before the correction (see [below](#merge-the-20-m-bands-and-coregister)) |
@@ -271,7 +273,7 @@ It runs the series and prints how many scenes are done, skipped, failed and dupl
 
 **With Zeit's own sun.** The sun of `level2` is a clean-room implementation, up to 0.0105 degrees from FORCE's. With it and FORCE's cloud flags (2023, without BRDF), the pixels equal to FORCE's go from 75.04 % (blue) to 92.45 % (SWIR2), and the mean difference from 0.56 to 0.08 in reflectance times 10000.
 
-**With Zeit's Fmask.** (Measured with `shadow_buffer=0, snow_buffer=0`, before the shadow and snow buffers existed; the defaults are now 90 and 30 m, so the QAI of today marks more shadow and snow than these numbers.) Its cloud-or-shadow mask marks 19.93 % of the pixels against 19.70 % in FORCE's, agreeing in 98.12 % of them (IoU 0.910). Only the shadow diverges, by construction: FORCE marks shadow also inside the confident cloud and uses another version of the Fmask. Against the Sen2Cor scene classification of ESA (2023), the Fmask of Zeit and FORCE's QAI agree with it in 91.28 % of the pixels (IoU 0.58 in cloud or shadow), and mark about 20 % against its 13 %, with the 300 m ring included.
+**With Zeit's Fmask.** (Measured with `shadow_buffer=0, snow_buffer=0`, before the shadow and snow buffers and the cirrus detection existed; the defaults are now 90 and 30 m and `cirrus=True`, so the QAI of today marks more shadow, snow and cloud than these numbers.) Its cloud-or-shadow mask marks 19.93 % of the pixels against 19.70 % in FORCE's, agreeing in 98.12 % of them (IoU 0.910). Only the shadow diverges, by construction: FORCE marks shadow also inside the confident cloud and uses another version of the Fmask. Against the Sen2Cor scene classification of ESA (2023), the Fmask of Zeit and FORCE's QAI agree with it in 91.28 % of the pixels (IoU 0.58 in cloud or shadow), and mark about 20 % against its 13 %, with the 300 m ring included.
 
 **Against ESA's L2A.** The L2A of the same tile and date is another chain, so no equality is expected, and FORCE against the L2A is the control. On the pixels valid in the three products, clear in both masks and classified by the SCL as vegetation or bare soil (23,405,935 pixels in 2023), the bias in reflectance times 10000 is:
 

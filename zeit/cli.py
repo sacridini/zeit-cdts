@@ -403,6 +403,8 @@ def run_level2_cli(args: argparse.Namespace) -> None:
     options = {"brdf": not args.no_brdf, "topography": not args.no_topography}
     if args.merge is not None:
         options["merge"] = args.merge
+    if args.no_cirrus:
+        options["cirrus"] = False
     if args.water_vapor is not None:
         try:
             options["water_vapor"] = float(args.water_vapor)
@@ -981,6 +983,8 @@ def build_parser() -> argparse.ArgumentParser:
     l2_parser.add_argument("--no-brdf", action="store_true", help="Do not normalise the BRDF")
     l2_parser.add_argument("--no-topography", action="store_true", help="Do not correct the illumination of the terrain "
                            "(no DEM needed)")
+    l2_parser.add_argument("--no-cirrus", action="store_true", help="Do not flag cirrus from the cirrus band (Sentinel-2 "
+                           "and Landsat 8/9)")
     l2_parser.add_argument("--keep-safe", action="store_true", help="With --tile: keep the downloaded .SAFE folders "
                            "(default: deleted once the scene is done)")
     l2_parser.add_argument("--threads", type=int, default=8, help="Threads of each scene (default: 8)")

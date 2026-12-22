@@ -209,11 +209,37 @@ def test_the_fmask_runs_by_default_and_not_with_flags_or_fmask_false(monkeypatch
     calls = []
     safe, kw = level2_stub(monkeypatch, calls)
     out = _level2._level2_arrays(safe, **kw, gswo="g.tif", fmask_compat=True)
-    assert len(calls) == 1 and calls[0]["gswo"] == "g.tif" and calls[0]["compat"] is True and out["fmask"] == {"sum_clr": 1}
+    assert len(calls) == 1 and calls[0]["gswo"] == "g.tif" and calls[0]["compat"] is True
+    assert out["fmask"] == {"sum_clr": 1, "cirrus": 0.0, "cirrus_buffer_m": 0.0}
     out = _level2._level2_arrays(safe, **kw, flags=np.zeros((NR, NC), np.int16))
     assert len(calls) == 1 and "fmask" not in out
     out = _level2._level2_arrays(safe, **kw, fmask=False)
     assert len(calls) == 1 and "fmask" not in out
+
+
+def test_the_core_is_asked_for_the_cirrus_only_when_the_fmask_runs(monkeypatch):
+    calls = []
+    safe, kw = level2_stub(monkeypatch, calls)
+    seen = []
+    qai = np.zeros(NR * NC, np.int16)
+    qai[:12] = 3 << 1      # cirrus
+    qai[12:24] = 2 << 1    # cloud
+    qai[24:36] = 1         # off
+    qai[0] |= 1            # off: does not count
+    run = lambda *a, **k: seen.append(a[8]) or {"boa": np.zeros(10 * NR * NC, np.int16), "qai": qai}
+    monkeypatch.setattr(_level2, "_core", types.SimpleNamespace(l2scene=types.SimpleNamespace(run=run)))
+    out = _level2._level2_arrays(safe, **kw, cirrus_buffer=40)
+    assert seen[-1]["cirrus_buffer"] == 40.0
+    assert out["fmask"]["cirrus"] == 11 / (NR * NC - 13) and out["fmask"]["cirrus_buffer_m"] == 40.0
+    out = _level2._level2_arrays(safe, **kw, cirrus=False, cirrus_buffer=40.0)
+    assert seen[-1]["cirrus_buffer"] is None and not {"cirrus", "cirrus_buffer_m"} & set(out["fmask"])
+    for off in (dict(flags=np.zeros((NR, NC), np.int16)), dict(fmask=False)):
+        out = _level2._level2_arrays(safe, **kw, **off)
+        assert seen[-1]["cirrus_buffer"] is None and "fmask" not in out
+    with pytest.raises(TypeError, match="cirrus must be"):
+        _level2.level2("scene.SAFE", topography=False, cirrus=1)
+    with pytest.raises(ValueError, match="cirrus_buffer"):
+        _level2.level2("scene.SAFE", topography=False, cirrus_buffer=-1.0)
 
 
 def fake_arrays(monkeypatch, calls, fmask_info=None):
@@ -263,7 +289,7 @@ def test_level2_maps_the_public_parameters_to_the_engine(monkeypatch):
     assert kw == dict(dem="dem.tif", flags=flags, dobrdf=False, dotopo=False, doaod=False, doenv=False, domulti=False,
                       erase_cloud=True, dem_resampling="nearest", n_jobs=3, fmask=False, gswo="g.tif", fmask_compat=True,
                       merge=None, reference=None, coreg_band="BROADNIR", coreg_ref_band=None,
-                      cloud_buffer=300.0, shadow_buffer=90.0, snow_buffer=30.0)
+                      cloud_buffer=300.0, shadow_buffer=90.0, snow_buffer=30.0, cirrus=True, cirrus_buffer=0.0)
     calls.clear()
     _level2.level2("scene.SAFE", "dem.tif")
     kw = calls[0][1]
