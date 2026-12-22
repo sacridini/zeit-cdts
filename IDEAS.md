@@ -5316,6 +5316,16 @@ Implementado em `zeit.gee.harmonization`: `apply_sentinel2_cs_plus_mask`, `apply
 - **O sensor de cada data** fica na propriedade `hls_sensor` (`"L30"` ou `"S30"`) e na coluna `Sensor` de `hls_dates.csv`, para quem quiser separar depois.
 - **Testes:** `tests/test_gee_hls.py` cobre mapas de bandas, propriedade `hls_sensor`, união das duas coleções ordenada no tempo, máscara `Fmask` pelo `FakeEE`, ausência de multiplicação por `1e-4`, `NDFI` liberado, `hls_dates.csv` com `Sensor`, validações antes do EE e receita `gee_tiles`.
 
+### O medoide anual do GEE estava errado (achado e corrigido em 2026-12-22, sem release)
+
+- O `create_annual_medoid` ordenava com `sort('distance')`, que ordena imagens por uma propriedade, e a distância era uma banda.
+  O resultado era a última observação limpa do ano. O dia 31 de dezembro também ficava de fora.
+- Confirmado no Earth Engine (Landsat 2023, 60 x 60 pixels, 154 imagens): antes, 100 % iguais à última limpa e 0 % ao medoide.
+  Agora, `qualityMosaic`: 100 % iguais à observação mais próxima da mediana do próprio GEE.
+- A mediana do GEE não é a do numpy (diferença média de 50 DN do Landsat): o medoide coincide com o calculado em numpy em 77 % dos pixels.
+- `tests/test_gee_medoid.py` calcula em numpy com as regras do GEE e falha no código antigo. Os testes de antes só simulavam as chamadas.
+- Ainda exclusivo: o `end_date` do `download_gee_timeseries` (o `filterDate` do GEE). Com `"2023-12-31"`, o dia 31 fica de fora.
+
 ### O que não entra
 
 - **Landsat e Sentinel-2 nativos misturados** (`sensor=["landsat", "sentinel2"]`). Sem o ajuste de

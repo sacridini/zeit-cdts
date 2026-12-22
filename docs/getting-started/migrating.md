@@ -4,6 +4,7 @@
 
 ## Unreleased
 
+- **Annual medoid from Earth Engine, a bug fix:** `composite_type="annual"` in `download_gee_timeseries`, `download_gee_timeseries_drive`, `gee_tiles` and `create_annual_medoid` gave **the last clear observation of the year, not the medoid**, for every sensor. The images were sorted by a property that did not exist. On 3,600 pixels of Landsat (2023, 154 images), the old composite was the last clear image in all of them; the new one is the observation closest to Earth Engine's median in all of them. **Download annual composites made with 3.14 or earlier again.** There is no way back to the old result. 31 December is now in the year too. The `"stm"` and `"dense"` downloads and the STAC builders were not affected.
 - **Cirrus in `level2`:** `zeit.level2`, `level2_series` and `zeit level2` now flag cirrus (cloud state 3 of the `qai`) from the cirrus band, on Sentinel-2 and Landsat 8 and 9, as FORCE does. The default `qai` changes, and with it the masks of `load_level2_series`, `dst`, the aerosol's dark targets and `merge`. Without a DEM, high dry terrain is flagged too.
 - **Old result:** `cirrus=False` (CLI: `--no-cirrus`). A `level2_series` folder written before is taken again with `level2_kw=dict(cirrus=False)`.
 

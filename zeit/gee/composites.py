@@ -13,8 +13,8 @@ def create_annual_medoid(collection: ee.ImageCollection, year: int) -> ee.Image:
     Returns:
         ee.Image: The Medoid composite for the year.
     """
-    start = f"{year}-01-01"
-    end = f"{year}-12-31"
+    start = ee.Date.fromYMD(year, 1, 1)
+    end = start.advance(1, "year")  # the end of filterDate is exclusive
 
     yearly_col = collection.filterDate(start, end)
     band_names = yearly_col.first().bandNames()
@@ -24,17 +24,17 @@ def create_annual_medoid(collection: ee.ImageCollection, year: int) -> ee.Image:
 
     def calc_distance(img: ee.Image) -> ee.Image:
         diff = img.subtract(median)
-        # Calculate Euclidean distance squared
-        dist = diff.pow(2).reduce(ee.Reducer.sum()).sqrt()
-        return img.addBands(dist.rename('distance'))
+        # Euclidean distance over all the bands; an observation that lacks a band is no candidate
+        dist = diff.pow(2).reduce(ee.Reducer.sum()).sqrt().updateMask(img.mask().reduce(ee.Reducer.min()))
+        return img.addBands(dist.multiply(-1).rename('closeness'))
 
-    # Sort by distance (ascending) so the smallest distance (medoid) is on top
+    # qualityMosaic takes, pixel by pixel, the observation with the highest closeness. (ImageCollection.sort orders whole
+    # images by a property, not pixels by a band.)
     medoid = (yearly_col.map(calc_distance)
-              .sort('distance', True)
-              .mosaic()
-              .select(band_names))  # Whatever bands the collection actually has, drop 'distance'
+              .qualityMosaic('closeness')
+              .select(band_names))  # Whatever bands the collection actually has, drop 'closeness'
 
-    return medoid.set('system:time_start', ee.Date(start).millis())
+    return medoid.set('system:time_start', start.millis())
 
 def create_annual_timeseries(collection: ee.ImageCollection, start_year: int, end_year: int) -> ee.ImageCollection:
     """
