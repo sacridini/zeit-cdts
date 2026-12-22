@@ -315,7 +315,7 @@ def test_filter_dense_stack_noise_parity_restore_drop_and_nodata(tmp_path, senso
     raw_blue = np.where(np.isfinite(refl_blue), (refl_blue - o) / s, np.nan).astype(np.float32)
     ndvi = np.full((20, h, w), 0.75, dtype=np.float32)
 
-    # Order: [NDVI, blue, _zeit_clear] (simulating auto-added blue + _zeit_clear)
+    # Order: [NDVI, blue, zeit_clear] (simulating auto-added blue + zeit_clear)
     blue_band = gm._GEE_BANDS[sensor]["blue"]
     per_date = ["NDVI", blue_band, hz._CLEAR_BAND]
     keep_bands = ["NDVI"]
@@ -340,7 +340,7 @@ def test_filter_dense_stack_noise_parity_restore_drop_and_nodata(tmp_path, senso
     assert n_restored >= 1
 
     with rasterio.open(out_path) as src:
-        assert src.count == len(dates)  # blue and _zeit_clear dropped
+        assert src.count == len(dates)  # blue and zeit_clear dropped
         out = src.read()  # (10, 1, 3)
         tags = src.tags()
         assert tags["ZEIT_NOISE"] == "above=3,below=1"

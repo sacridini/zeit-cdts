@@ -787,8 +787,9 @@ def build_time_series(
     search_kwargs = {
         "collections": [collection] if isinstance(collection, str) else collection,
         "datetime": f"{start_date}/{end_date}",
-        "query": query_params
     }
+    if query_params:  # the Planetary Computer refuses an empty query
+        search_kwargs["query"] = query_params
     
     if bbox is not None:
         search_kwargs["bbox"] = bbox

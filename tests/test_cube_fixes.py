@@ -130,6 +130,22 @@ def _stack_kwargs(monkeypatch, items, **kw):
     return got
 
 
+def test_no_query_without_a_filter(monkeypatch):
+    """The Planetary Computer answers an empty query with an error."""
+    asked = []
+
+    class Catalog:
+        def search(self, **kw):
+            asked.append(kw)
+            raise _Stop
+
+    monkeypatch.setattr(cube_mod.Client, "open", staticmethod(lambda url: Catalog()))
+    for cloud in (100, 30):
+        with pytest.raises(_Stop):
+            build_time_series(collection="landsat-c2-l2", bands=["red"], bbox=[-55.8, -12.6, -55.7, -12.5], cloud_cover_max=cloud)
+    assert "query" not in asked[0] and asked[1]["query"] == {"eo:cloud_cover": {"lt": 30}}
+
+
 def test_build_time_series_filters_before_reading(monkeypatch):
     got = _stack_kwargs(monkeypatch, ITEMS, bbox=[-55.8, -12.6, -55.7, -12.5], platforms=["landsat-7", "landsat-8"])
     assert _ids(got["items"]) == ["l7-ok", "l8"]

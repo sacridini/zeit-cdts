@@ -5326,6 +5326,24 @@ Implementado em `zeit.gee.harmonization`: `apply_sentinel2_cs_plus_mask`, `apply
 - `tests/test_gee_medoid.py` calcula em numpy com as regras do GEE e falha no código antigo. Os testes de antes só simulavam as chamadas.
 - Ainda exclusivo: o `end_date` do `download_gee_timeseries` (o `filterDate` do GEE). Com `"2023-12-31"`, o dia 31 fica de fora.
 
+### As duas medições no Earth Engine (2026-12-22, sem release) — **Feito**
+
+`benchmarks/vs_references/gee_sentinel2.py`, duas áreas de 2 x 2 km (Cerrado e leste da Alemanha), 2023. A tabela está no tutorial.
+
+- **Máscaras:** `cs_plus` mascara 28 % / 68 %, `scl` 32 % / 73 %, `both` 34 % / 76 %. Sem máscara de referência, isto não diz qual é a certa.
+- **Duplicados:** 146 imagens são 73 passagens no Cerrado e 438 são 145 na Alemanha. Na Alemanha o número de cópias varia com a órbita
+  e enviesa as métricas (p10 do NDVI: 0,021 em média). Decisão: juntar os granules também em `annual` e `stm`. Em blocos de
+  512 x 512 foi mais rápido que sem juntar (20 s contra 59 s, 21 s contra 78 s, 35 s contra 55 s; o quarto caso não terminou).
+- **Defeitos que os testes simulados não viam, corrigidos:** a banda `_zeit_clear` (o GEE recusa nomes que começam com `_`, então o
+  `noise=` nunca funcionou de verdade), o `deduplicate_by_date_orbit` sem memória para um ano (agora um `Join`, resultado idêntico
+  num mês) e a consulta vazia do STAC com `cloud_cover_max=100`.
+- **Contra o Planetary Computer com a SCL:** o NDVI mediano difere 0,045 (Cerrado) e 0,020 (Alemanha) em média. Causas achadas no
+  Cerrado: lá o Zeit usa a B08 e no GEE a B8A (com a B8, de 0,041 a 0,031 em junho e julho); o Planetary Computer guarda também os
+  produtos reprocessados (40 itens para 24 pares de data e tile), e nem eles nem os tiles sobrepostos são juntados (37,7 contra 11,5
+  observações por pixel). Numa cena só, as médias das bandas diferem até 0,7 %: não há erro de escala. O resto é compatível com a
+  reamostragem de 10 para 20 m, não isolada.
+- **Em aberto:** juntar os reprocessados e os tiles sobrepostos nos construtores do STAC, que contam a mesma tomada até 4 vezes.
+
 ### O que não entra
 
 - **Landsat e Sentinel-2 nativos misturados** (`sensor=["landsat", "sentinel2"]`). Sem o ajuste de

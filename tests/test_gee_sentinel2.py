@@ -58,6 +58,12 @@ class Collection:
     def map(self, fn):
         return Collection([fn(i) for i in self.images], self.calls)
 
+    def distinct(self, key):
+        seen = {}
+        for i in self.images:
+            seen.setdefault(str(i.get(key)), i)
+        return Collection(seen.values(), self.calls)
+
     def sort(self, key):
         self.calls.append(("collection", "sort", (key,), {}))
         return Collection(sorted(self.images, key=lambda i: i.get(key) or 0), self.calls)
@@ -127,6 +133,26 @@ class FakeEE:
         def eq(key, value):
             return (key, value)
 
+        @staticmethod
+        def equals(leftField, rightField):
+            return (leftField, rightField)
+
+    class Join:
+        """``ee.Join.saveAll``: each image of the first collection gets the list of its matches in the second."""
+
+        @staticmethod
+        def saveAll(name, ordering, ascending):
+            class _Join:
+                def apply(self, primary, secondary, condition):
+                    left, right = condition
+                    for p in primary.images:
+                        found = [i for i in secondary.images if i.get(right) == p.get(left)]
+                        found.sort(key=lambda i: i.get(ordering), reverse=not ascending)
+                        p.props[name] = FakeList(found)
+                    return primary
+
+            return _Join()
+
     class Algorithms:
         @staticmethod
         def String(val):
@@ -152,6 +178,8 @@ class FakeEE:
 
         class _IC:
             def __new__(_cls, name):
+                if isinstance(name, Collection):
+                    return name
                 self.collections_requested.append(name)
                 if self._images is not None and name == hz._S2_COLLECTION:
                     col = Collection(self._images, self.calls)
@@ -292,11 +320,19 @@ def test_deduplicate_by_date_orbit(monkeypatch):
         Image("g3", calls, {"system:time_start": t2, "SENSING_ORBIT_NUMBER": 24}),
     ]
     fake = FakeEE()
+    fake.calls = calls
     monkeypatch.setattr(hz, "ee", fake)
 
     out = hz.deduplicate_by_date_orbit(Collection(imgs, calls))
     assert len(out.images) == 2
     assert [i.get("system:time_start") for i in out.images] == [t1, t2]
+    # the granules of an overpass in order of time, the last one on top
+    assert _ops(calls, "mosaic") == [("collection", ("g1", "g2")), ("collection", ("g3",))]
+
+
+def test_band_names_are_valid_in_earth_engine():
+    """Earth Engine refuses band names that start with an underscore ("Invalid band name")."""
+    assert not hz._CLEAR_BAND.startswith("_")
 
 
 def test_sentinel2_dense_dedup_and_file_naming(monkeypatch, tmp_path):
@@ -327,6 +363,38 @@ def test_sentinel2_dense_dedup_and_file_naming(monkeypatch, tmp_path):
     lines = csv_file.read_text().strip().splitlines()
     assert len(lines) == 2  # header + 1 deduplicated date
     assert _ops(calls, "toBands") == [("collection", (1,))]
+
+
+@pytest.mark.parametrize("composite_type", ["annual", "stm", "drive"])
+def test_sentinel2_composites_use_each_overpass_once(monkeypatch, tmp_path, composite_type):
+    """Where MGRS tiles overlap, the same acquisition is in the collection once per tile."""
+    calls, t1 = [], 1704067200000
+    imgs = [Image(n, calls, {"system:time_start": t1, "SENSING_ORBIT_NUMBER": 10}) for n in ("g1", "g2")]
+    fake = FakeEE()
+    fake.calls = calls
+    monkeypatch.setattr(hz, "ee", fake)
+    monkeypatch.setattr(gm, "initialize_gee", lambda **k: None)
+    monkeypatch.setattr(gm, "resolve_roi", lambda roi, sensor=None: "geom")
+    monkeypatch.setattr(gm, "get_sensor_collection", lambda *a, **k: Collection(imgs, calls))
+
+    class Stop(Exception):
+        pass
+
+    seen = []
+
+    def composite(col, *a, **k):
+        seen.append(len(col.images))
+        raise Stop
+
+    monkeypatch.setattr(gm, "create_annual_medoid", composite)
+    monkeypatch.setattr(gm, "compute_stm", composite)
+    with pytest.raises(Stop):
+        if composite_type == "drive":
+            gm.download_gee_timeseries_drive("23KPQ", "2024-01-01", "2024-12-31", str(tmp_path), "t", sensor="sentinel2")
+        else:
+            gm.download_gee_timeseries("23KPQ", "2024-01-01", "2024-12-31", str(tmp_path), sensor="sentinel2",
+                                       composite_type=composite_type)
+    assert seen == [1]
 
 
 @pytest.mark.parametrize("roi, sensor, match", [

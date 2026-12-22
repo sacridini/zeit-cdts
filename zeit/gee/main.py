@@ -205,7 +205,7 @@ def _filter_dense_stack_noise(
 
     Expects ``raw_path`` to hold ``len(dates) * len(per_date_bands)`` bands ordered by date
     then band (the layout of ``ee.ImageCollection.toBands()``), including ``blue_band`` and
-    ``"_zeit_clear"``. Writes ``out_path`` containing only ``keep_bands`` per date, with
+    ``"zeit_clear"``. Writes ``out_path`` containing only ``keep_bands`` per date, with
     rejected observations set to nodata and coherent masked observations restored.
     """
     import numpy as np
@@ -391,6 +391,9 @@ def download_gee_timeseries_drive(
         if buffer is not None:
             s_kw.update(buffer=buffer, scale=cfg["scale"])
         col = get_sensor_collection(geom, start_date, end_date, **s_kw)
+        # Where MGRS tiles overlap, an acquisition is in the collection once per tile: one observation, not two or three
+        if sensor_name == "sentinel2":
+            col = deduplicate_by_date_orbit(col)
 
     start_year = int(start_date.split('-')[0])
     end_year = int(end_date.split('-')[0])
@@ -490,7 +493,7 @@ def download_gee_timeseries(
             applied server-side with ``focalMax``.
         noise (tuple[float, float], optional): ``(above, below)`` thresholds for FORCE's noise
             filter (``zeit.screen_noise``). Supported for ``composite_type="dense"``: downloads
-            unmasked bands with ``"_zeit_clear"``, filters locally on blue reflectance x 10000,
+            unmasked bands with ``"zeit_clear"``, filters locally on blue reflectance x 10000,
             and drops temporary bands. Rejected for ``"annual"`` and ``"stm"``.
     """
     if composite_type not in ('annual', 'dense', 'stm'):
@@ -549,6 +552,9 @@ def download_gee_timeseries(
         if use_noise:
             s_kw["keep_clear_band"] = True
         col = get_sensor_collection(geom, start_date, end_date, **s_kw)
+        # Where MGRS tiles overlap, an acquisition is in the collection once per tile: one observation, not two or three
+        if sensor_name == "sentinel2":
+            col = deduplicate_by_date_orbit(col)
 
     start_year = int(start_date.split('-')[0])
     end_year = int(end_date.split('-')[0])
@@ -567,10 +573,6 @@ def download_gee_timeseries(
             filename = os.path.join(out_dir, f"{file_prefix}_medoid_{year}.tif")
             download_gee_image(img_medoid, geom, filename, method=method, scale=cfg["scale"])
     elif composite_type == 'dense':
-        # Collapse overlapping Sentinel-2 granules from the same UTC date and orbit
-        # so each overpass produces one observation in the dense stack and dates CSV.
-        if sensor_name == "sentinel2":
-            col = deduplicate_by_date_orbit(col)
         keep_bands = _band_names(indices, sensor=sensor_name)
         blue_band = _GEE_BANDS[sensor_name]["blue"]
         if use_noise:

@@ -24,7 +24,7 @@ _HLS_L30_BANDS = ("B2", "B3", "B4", "B5", "B6", "B7")
 _HLS_S30_BANDS = ("B2", "B3", "B4", "B8A", "B11", "B12")
 
 # Temporary clear-mask band carried through dense collections for local noise screening.
-_CLEAR_BAND = "_zeit_clear"
+_CLEAR_BAND = "zeit_clear"  # Earth Engine refuses band names that start with "_"
 
 
 def _focal_buffer(mask_img, radius_px: int):
@@ -173,7 +173,7 @@ def get_harmonized_collection(roi: ee.Geometry, start_date: str, end_date: str, 
         buffer (float or Mapping, optional): Buffer distance in metres around masked classes.
         scale (float): Pixel size in metres for converting ``buffer`` to pixels (default 30).
         keep_clear_band (bool): If True, mask only fill pixels on the spectral bands and append
-            the binary clear mask as ``"_zeit_clear"`` (used for local noise screening).
+            the binary clear mask as ``"zeit_clear"`` (used for local noise screening).
 
     Returns:
         ee.ImageCollection: The cloud-masked Landsat collection, SR_B2 ... SR_B7.
@@ -568,17 +568,19 @@ def deduplicate_by_date_orbit(col: ee.ImageCollection) -> ee.ImageCollection:
     def _tag(img):
         day = ee.Date(img.get("system:time_start")).format("YYYY-MM-dd")
         orbit = ee.Algorithms.String(img.get("SENSING_ORBIT_NUMBER"))
-        return img.set("_date_orbit", ee.String(day).cat("_").cat(orbit))
+        return img.set("date_orbit", ee.String(day).cat("_").cat(orbit))
 
+    # A join, not one filter per group: filtering the collection again for each overpass exceeds
+    # Earth Engine's memory limit with a year of images. Ordered by time, the last granule on top.
     tagged = col.map(_tag)
-    keys = ee.List(tagged.aggregate_array("_date_orbit")).distinct()
+    same = ee.Filter.equals(leftField="date_orbit", rightField="date_orbit")
+    groups = ee.Join.saveAll("granules", "system:time_start", True).apply(tagged.distinct("date_orbit"), tagged, same)
 
-    def _mosaic_key(key):
-        group = tagged.filter(ee.Filter.eq("_date_orbit", key))
-        first = ee.Image(group.first())
-        return group.mosaic().set("system:time_start", first.get("system:time_start"))
+    def _mosaic(first):
+        granules = ee.ImageCollection.fromImages(ee.List(first.get("granules")))
+        return granules.mosaic().set("system:time_start", first.get("system:time_start"))
 
-    return ee.ImageCollection.fromImages(keys.map(_mosaic_key)).sort("system:time_start")
+    return ee.ImageCollection(groups).map(_mosaic).sort("system:time_start")
 
 
 def _hls_fmask_clear(image: ee.Image, mask=None, buffer=None, scale: float = 30):

@@ -145,7 +145,19 @@ download_gee_timeseries(
   - `"scl"`: uses Sentinel-2 Scene Classification Layer (`SCL`) with Zeit's unified classes (`3..11` valid; `cloud`: 8, 9; `shadow`: 3; `cirrus`: 10; `snow`: 11; `water`: 6; `7` unclassified stays clear), matching the STAC builders.
   - `"both"`: keeps pixels clear under both Cloud Score+ and SCL.
   - `QA60` is **not** used because it is masked out in Earth Engine between `2022-01-25` and `2024-02-28` inclusive.
-- **Dense stacks & file naming.** In `composite_type="dense"`, overlapping Sentinel-2 granules from the same UTC date and `SENSING_ORBIT_NUMBER` are mosaicked into a single image before `toBands()` so each overpass corresponds to one observation in `sentinel2_dense_stack.tif` and `sentinel2_dates.csv`. Annual and STM outputs are named `sentinel2_medoid_<year>.tif` and `sentinel2_stm_<year>.tif` (Landsat keeps `landsat_*` and `ccdc_dates.csv`).
+- **Which mask?** Measured on two areas of 2 × 2 km over 2023 (`benchmarks/vs_references/gee_sentinel2.py`):
+
+    | Area | `cloud=` | Masked | Clear dates per pixel | NDVI `std` | Blue `p90` (× 10000) | Blue `std` (× 10000) |
+    |:---|:---|---:|---:|---:|---:|---:|
+    | Cerrado, Brazil | `"cs_plus"` | 28.4% | 52.3 | 0.109 | 710 | 172 |
+    | | `"scl"` | 32.3% | 49.9 | 0.114 | 694 | 214 |
+    | | `"both"` | 34.4% | 48.3 | 0.108 | 651 | 142 |
+    | Eastern Germany | `"cs_plus"` | 67.9% | 46.4 | 0.131 | 887 | 403 |
+    | | `"scl"` | 72.7% | 42.2 | 0.159 | 840 | 737 |
+    | | `"both"` | 75.8% | 36.7 | 0.087 | 614 | 158 |
+
+    `"cs_plus"` keeps more dates than `"scl"` with a less noisy blue band. `"both"` gives the lowest variation and costs 8% of the dates in the Cerrado and 21% in Germany. There is no reference mask here, so these numbers do not say which mask is right; part of the difference in Germany can be snow, which Cloud Score+ does not separate.
+- **Overlapping granules & file naming.** Overlapping Sentinel-2 granules from the same UTC date and `SENSING_ORBIT_NUMBER` are mosaicked into a single image in every `composite_type`, so each overpass is one observation. Without this, in overlap areas of the two sites, the mean NDVI `p10` changed by 0.003 (Cerrado) and 0.021 (Germany), and the medoid chose another observation in 71% and 80% of the pixels. Annual and STM outputs are named `sentinel2_medoid_<year>.tif` and `sentinel2_stm_<year>.tif` (Landsat keeps `landsat_*` and `ccdc_dates.csv`).
 - **Resolution & size.** Default `scale=10` (m). At 10 m, large regions produce multi-gigabyte images per year and may automatically route to Google Drive under `method="auto"`. A warning is emitted when the estimated single-image uncompressed float32 size exceeds 1 GB.
 
 ## HLS (`sensor="hls"`)
@@ -183,7 +195,7 @@ Both options match the STAC builders (`zeit.build_time_series`, `zeit.build_annu
   - HLS `Fmask`: `"cloud"` dilates only bit 1 (bit 2, adjacent, stays masked and sums with `buffer=`).
   - Sentinel-2: `"scl"` dilates each class individually; `"cs_plus"` dilates the non-clear Cloud Score+ mask by the largest sky radius (`cloud`/`shadow`/`cirrus`); `"both"` applies both. Passing a dict with `"snow"` or `"water"` on `cloud="cs_plus"` upgrades to `"both"` with a `UserWarning`.
   - When `buffer=None` (default) or `0`, no `focalMax` operations are emitted. `download_gee_timeseries_drive` and `zeit.gee_tiles` accept `buffer=` as well.
-- **`noise=(above, below)` (local, `composite_type="dense"` only).** FORCE's iterative per-pixel noise filter (`zeit.screen_noise`) is not run on Earth Engine's server, so passing `noise=` to `composite_type="annual"` or `"stm"` raises a `ValueError`. On `composite_type="dense"`, `zeit` downloads unmasked spectral/index bands alongside a temporary `"_zeit_clear"` band (plus the sensor's blue band if not already requested), runs `zeit.screen_noise` locally on blue reflectance × 10000 (`arithmetic="force"`), drops outliers while restoring coherent QA-masked observations (never nodata), removes the temporary file and bands, and writes the tags `ZEIT_NOISE`, `ZEIT_NOISE_REMOVED`, and `ZEIT_NOISE_RESTORED` to the output GeoTIFF.
+- **`noise=(above, below)` (local, `composite_type="dense"` only).** FORCE's iterative per-pixel noise filter (`zeit.screen_noise`) is not run on Earth Engine's server, so passing `noise=` to `composite_type="annual"` or `"stm"` raises a `ValueError`. On `composite_type="dense"`, `zeit` downloads unmasked spectral/index bands alongside a temporary `"zeit_clear"` band (plus the sensor's blue band if not already requested), runs `zeit.screen_noise` locally on blue reflectance × 10000 (`arithmetic="force"`), drops outliers while restoring coherent QA-masked observations (never nodata), removes the temporary file and bands, and writes the tags `ZEIT_NOISE`, `ZEIT_NOISE_REMOVED`, and `ZEIT_NOISE_RESTORED` to the output GeoTIFF.
 
 ## Large areas: export to Google Drive
 
