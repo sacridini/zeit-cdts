@@ -5545,7 +5545,7 @@ sempre. O radar vê através das nuvens, e a série regular dele completa a ópt
   emenda de fatias (24/06/2021), as duas metades, com 47% e 53% de vazio, viram uma data sem vazio. A mistura de
   órbitas só foi conferida no catálogo simulado dos testes.
 
-### 33b: o filtro de speckle (`zeit.speckle_filter`)
+### 33b: o filtro de speckle (`zeit.speckle_filter`) — **Feito** (2026-12-23)
 
 - Em Rust (`zeit-core/src/speckle.rs`), sobre `(time, band, y, x)`, com NaN e bordas tratados.
 - `method="quegan"`: o multitemporal de Quegan e Yu (2001), que usa as outras datas para reduzir o speckle quase
@@ -5555,6 +5555,21 @@ sempre. O radar vê através das nuvens, e a série regular dele completa a ópt
   uma implementação de terceiros em caixa-preta (candidatas: `gee_s1_ard` de Mullissa et al. 2021 e o
   `findpeaks`; licenças a confirmar antes de usar).
 - Avisar na documentação: o `omnibus` supõe o speckle original. Série filtrada não entra nele.
+
+**O que foi feito:**
+- Os três filtros em Rust, com as janelas só nos pixels válidos e truncadas na borda da imagem. Por blocos (dask) o
+  resultado tem os mesmos bits que em memória.
+- **Contra o `gee_s1_ard`** (MIT), rodado como está no Earth Engine, numa cena de Rondônia (51.200 valores): o Lee
+  difere no máximo 1,5e-7 e o Quegan 2,4e-7 (`benchmarks/vs_references/gee_speckle.py`).
+- **Refined Lee, um erro da referência corrigido:** para escolher o lado da borda ela compara diferenças com
+  sinal, não os valores absolutos. A direção é a mesma do Zeit em todos os pixels, mas a janela fica do outro lado da
+  borda sempre que o contraste tem um dos dois sinais: 49,2% dos valores. Em degraus sintéticos de 10 dB, o erro relativo a
+  até 3 pixels da borda é de 0,31 a 0,37 no Zeit e de 0,32 a 1,56 nela. O peso negativo dela também é limitado a
+  zero (0,58%). Fora desses casos, a diferença máxima é 1,5e-7.
+- 30 datas x 2 bandas x 1000 x 1000, 8 threads: Quegan 0,23 s, Lee 0,23 s, refined Lee 1,8 s.
+- O `omnibus` avisa se a série foi filtrada. A checagem de dB dele e a do filtro leem só um bloco de um cubo
+  preguiçoso; antes, a do `omnibus` lia os blocos de várias datas pela rede só para validar.
+- `cargo clippy` acusa 3 erros antigos em `parallel.rs` e `tsa/interp.rs`, não mexidos aqui.
 
 ### 33c: índices e compostos
 

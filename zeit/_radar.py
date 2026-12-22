@@ -40,6 +40,23 @@ def _linear(a: Any, missing: Sequence[float], dtype: np.dtype) -> np.ndarray:
     return np.where(np.isfinite(x) & np.isfinite(out), out, dtype.type(np.nan))
 
 
+def probe_median(cube: xr.DataArray, missing: Sequence[float] = ()) -> float:
+    """The median of a sample of `cube` (NaN if it has no value), to tell dB (negative) from linear power. Of a lazy cube
+    only the middle chunk is read: it may come from the network."""
+    if cube.chunks is not None:
+        middle = {}
+        for d, sizes in zip(cube.dims, cube.chunks):
+            k = len(sizes) // 2
+            start = sum(sizes[:k])
+            middle[d] = slice(start, start + sizes[k])
+        cube = cube.isel(middle)
+    steps = {"time": 8, "y": 64, "x": 64}
+    probe = cube.isel({d: slice(None, None, max(1, cube.sizes[d] // n)) for d, n in steps.items() if d in cube.dims})
+    values = np.asarray(probe.values, dtype=np.float64)
+    values = values[np.isfinite(values) & ~np.isin(values, list(missing))]
+    return float(np.median(values)) if values.size else float("nan")
+
+
 def _convert(data: Any, kernel: Callable, units: str, who: str) -> Any:
     if not isinstance(data, xr.DataArray):
         return kernel(data, (), _out_dtype(np.asarray(data).dtype))

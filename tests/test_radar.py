@@ -55,3 +55,22 @@ def test_the_units_are_not_converted_twice():
         zeit.to_db(cube([[1.0, 2.0], [3.0, 4.0]], units="dB"))
     with pytest.raises(ValueError, match="already in linear"):
         zeit.from_db(cube([[1.0, 2.0], [3.0, 4.0]], units="linear"))
+
+
+def test_the_db_check_reads_one_chunk_of_a_lazy_cube():
+    import dask.array as da
+
+    from zeit._radar import probe_median
+
+    read = []
+
+    def block(block_info=None):
+        read.append(block_info[None]["chunk-location"])
+        return np.full(block_info[None]["chunk-shape"], -8.0, np.float32)
+
+    lazy = da.map_blocks(block, chunks=((1,) * 5, (1, 1), (50, 50, 50), (50, 50, 50)), dtype=np.float32, meta=np.empty((0,) * 4, np.float32))
+    cube = xr.DataArray(lazy, dims=("time", "band", "y", "x"))
+    assert probe_median(cube) == -8.0
+    assert len(read) == 1
+    with pytest.raises(ValueError, match="dB"):
+        zeit.speckle_filter(cube)

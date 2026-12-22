@@ -87,6 +87,7 @@ What to keep in mind:
 - **Linear power.** Planetary Computer's `sentinel-1-rtc` gives linear gamma0; a series in dB is refused. Convert with [`zeit.from_db`](../api/change-detection.md#from_db).
 - **One orbit.** The viewing geometry changes the backscatter, and the test cannot tell that from change: use the dates of one relative orbit and pass (`relative_orbit=` in `build_time_series`).
 - **The looks.** 4.4 is for Sentinel-1 IW GRDH; RTC products are resampled and differ. Estimate it on a homogeneous area and give the same value to everything that you compare.
+- **No speckle filter.** The test assumes the original speckle: give it the series as it is. [`zeit.speckle_filter`](../api/change-detection.md#speckle_filter) is for what comes before CCDC, BFAST, LandTrendr or a classification of radar.
 - **Dates.** A change is found at its own date in a part of the pixels and a date or two later in the others: one new image against the mean of those before it has limited power. A pixel masked on a date uses its other dates; the change is dated at the next valid one.
 
 ## Results of this tutorial's methods against the original

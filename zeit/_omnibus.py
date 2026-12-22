@@ -15,6 +15,7 @@ import numpy as np
 import xarray as xr
 
 from . import _change as ch
+from ._radar import probe_median
 
 PLANES = ("first_change", "last_change", "n_changes", "first_direction", "last_direction", "greatest_change",
           "p_change", "n_dates")
@@ -200,6 +201,8 @@ def omnibus(
         if the cube's ``sat:relative_orbit`` or ``sat:orbit_state`` coordinates vary). Values that are not positive
         (layover and shadow in RTC products), NaN or the nodata value are skipped date by date: a pixel uses its
         valid dates, a change is dated at the next valid date, and a pixel with fewer than two valid dates is NaN.
+        Do not filter the series first: the test assumes the original speckle (a warning if the cube has
+        ``attrs["speckle_filter"]``).
     bands
         The VV band and, for dual polarization, the VH band, by name (``"vv"``, ``"vh"``, as Planetary Computer's
         ``sentinel-1-rtc`` has them) or position; ``("vv",)`` for a single polarization.
@@ -247,6 +250,10 @@ def omnibus(
     if not 0 < float(alpha) < 1:
         raise ValueError(f"alpha= must be between 0 and 1, got {alpha!r}")
     cube = ch.to_cube(data, who, chunks)
+    if "speckle_filter" in cube.attrs:
+        warnings.warn(f"{who}: the data went through zeit.speckle_filter (attrs['speckle_filter']); the test assumes "
+                      "the original speckle, and its p-values are wrong on filtered data. Use the unfiltered series.",
+                      stacklevel=2)
     if not {"time", "band", "y", "x"} <= set(cube.dims):
         raise ValueError("zeit.omnibus needs a cube (time, band, y, x)")
     if cube.sizes["time"] < 2:
@@ -261,15 +268,10 @@ def omnibus(
                           stacklevel=2)
             break
     work = cube.transpose("time", "band", "y", "x")
-    probe = work.isel(band=pos, y=slice(None, None, max(1, work.sizes["y"] // 64)),
-                      x=slice(None, None, max(1, work.sizes["x"] // 64)),
-                      time=slice(None, None, max(1, work.sizes["time"] // 8)))
-    values = np.asarray(probe.values, dtype=np.float64)
-    values = values[np.isfinite(values)]
-    if values.size and np.median(values) < 0:
-        raise ValueError(f"{who} needs linear power: the median of the bands is negative, which means dB. Convert "
-                         "with 10 ** (dB / 10) first")
     missing = ch.missing_values(work, nodata)
+    if cube.attrs.get("units") == "dB" or probe_median(work.isel(band=pos), missing) < 0:
+        raise ValueError(f"{who} needs linear power: the data is in dB (its units, or a negative median). Convert "
+                         "with zeit.from_db first")
     dates, units = _decimal_years(work.time)
     threads = resolve(n_jobs)
     nt = work.sizes["time"]

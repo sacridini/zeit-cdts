@@ -944,6 +944,20 @@ The cirrus rule of [`zeit.level2`](../api/preprocessing.md#level2) (`cirrus=True
 
 This tests the cirrus alone. With Zeit's own Fmask the result also depends on the clouds and the snow it finds, which are not FORCE's. No real scene was compared.
 
+### Speckle filters vs gee_s1_ard
+
+The filters of [`zeit.speckle_filter`](../api/change-detection.md#speckle_filter) against [gee_s1_ard](https://github.com/adugnag/gee_s1_ard) (Mullissa et al. 2021; MIT), run as it is on Earth Engine, on the same pixels of a Sentinel-1 scene of Rondonia (192 x 192 pixels of 10 m, VV and VH, 7 x 7 windows, a border of 16 pixels left out, 51,200 values compared).
+
+| Filter | Maximum relative difference |
+|:---|---:|
+| Lee (`enl=5`) | 1.5e-7 |
+| Quegan and Yu (10 dates) | 2.4e-7 |
+| Refined Lee, where the reference takes the same window and has `b >= 0` (25,720 values) | 1.5e-7 |
+
+The refined Lee differs on purpose elsewhere. To choose the side of the edge the centre pixel is on, the reference compares signed differences of the sub-window means (`a - c > c - b`) instead of their absolute values. It finds the same edge direction as Zeit in every pixel, but takes the window across the edge whenever the contrast has one of its two signs: 49.2% of the values here. On synthetic steps of 10 dB with speckle of 4.4 looks, the relative RMSE within 3 pixels of the edge is 0.31 to 0.37 for Zeit in the four directions and both signs, and 0.32 to 1.56 for the reference. Its weight `b` is not limited to 0 or more (another 0.58%). Zeit's result equals the same formulas in numpy with these two corrections (6e-8), and the uncorrected ones equal the reference (1.5e-7).
+
+On a synthetic cube of 30 dates x 2 bands x 1000 x 1000 with 8 threads, `quegan` takes 0.23 s, `lee` 0.21 s and `refined_lee` 1.8 s. `python benchmarks/vs_references/gee_speckle.py --cache gee_speckle.npz` (the cache is made with `--project` and `--ref`, see the script).
+
 ### Fmask 4.7, Landsat branch, vs the original MATLAB
 
 The Landsat branch of Zeit's Fmask 4.7 (TM, ETM+ and OLI/TIRS, in `zeit_core::fmask`) was run against the original `.m` files of [Fmask 4.7](https://github.com/GERSL/Fmask) (GERSL, commit e32f5bd, MIT) in GNU Octave 11.3, on synthetic Landsat 30 m scenes with fixed seeds (`python benchmarks/vs_originals/fmask4_landsat.py`). The Octave side calls the real `.m` files in the order of `autoFmask.m`, with no change to them. The only copy is `NormalizeBT_rec.m`, made by the script, which adds two lines that record the samples and the fit.

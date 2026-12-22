@@ -82,6 +82,7 @@ pub mod som;
 pub mod spatial;
 pub mod specadjust;
 mod specadjust_tables;
+pub mod speckle;
 pub mod starfm;
 pub mod stl;
 pub mod sunview;

@@ -1101,4 +1101,28 @@ zeit.from_db(data)
 
 The inverse, `10 ** (x / 10)`: decibels to linear power, which [`omnibus`](#omnibus) needs. Inputs, types and NaN as in [`to_db`](#to_db); the output has `attrs["units"] = "linear"`, and data with that unit is refused.
 
+### `speckle_filter` { .api #speckle_filter }
+
+<!-- sig: zeit.speckle_filter -->
+```python
+zeit.speckle_filter(data, method="quegan", *, window=7, enl=None,
+                    nodata="auto", chunks=None, n_jobs=-1)
+```
+
+Reduces the speckle of radar backscatter in **linear power** (dB is refused), computed in Rust. `data` is a cube `(time, band, y, x)`, `(time, y, x)`, `(band, y, x)` or `(y, x)`, or anything `zeit.load_raster` reads. What is NaN, the nodata value or not positive is missing: the windows use the valid pixels only and are truncated at the border of the image.
+
+| `method` | Filter |
+| :--- | :--- |
+| `"quegan"` (default) | Multitemporal, Quegan and Yu (2001), for uncorrelated channels: `J_k = E[I_k] / N * sum_i I_i / E[I_i]`, `E` the mean of the window of date `i`, `N` the dates valid at the pixel. Uses the other dates and keeps most of the resolution. Needs at least two dates, of one relative orbit and pass (it warns otherwise). |
+| `"lee"` | Lee (1980), each date alone: `m + b (I - m)`, `b = max(0, (v - m² cu²) / (1 + cu²) / v)`, `m` and `v` the mean and variance of the window, `cu² = 1 / enl` (`enl` default 4.4). |
+| `"refined_lee"` | Lee (1981), each date alone, in one of eight 7 x 7 windows aligned to the local edge (`window` is 7). `enl=None` estimates the noise at each pixel as the mean of the five smallest `var / mean²` of nine 3 x 3 sub-windows. Where one of them has no data (the border, holes) the whole 7 x 7 window is used. |
+
+`window` is odd and at least 3; `"quegan"` does not take `enl`. A lazy cube stays lazy (the dates of `"quegan"` in one chunk) and gives the same bits as in memory. **Returns** float32 with the shape, dimensions, coordinates, attributes and CRS of the input, NaN where the input is missing, and `attrs["speckle_filter"]`, a JSON record of the method, window and ENL.
+
+Do not filter the input of [`omnibus`](#omnibus): its test assumes the original speckle, and it warns if it finds that attribute. Filtering helps before CCDC, BFAST, LandTrendr or a classification of radar.
+
+The refined filter differs from the version of the Earth Engine scripts (Lemoine's, used by gee_s1_ard), which takes the window across the edge for one of the two signs of the contrast and allows a negative `b`: see [the comparison](../benchmarks/vs-originals.md#speckle-filters-vs-gee_s1_ard).
+
+References: Quegan and Yu (2001), *IEEE TGRS* 39(11), 2373-2379. Lee (1980), *IEEE TPAMI* 2(2), 165-168. Lee (1981), *Computer Graphics and Image Processing* 15(4), 380-389.
+
 References: Malila (1980), *Proc. 6th Machine Processing of Remotely Sensed Data Symposium*, 326-335. Bovolo, Marchesi and Bruzzone (2012), *IEEE TGRS* 50(6), 2196-2212. Bovolo and Bruzzone (2007), *IEEE TGRS* 45(1), 218-236. Bruzzone and Prieto (2000), *IEEE TGRS* 38(3), 1171-1182. Otsu (1979), *IEEE SMC* 9(1), 62-66. Nielsen, Conradsen and Simpson (1998), *Remote Sensing of Environment* 64(1), 1-19. Nielsen (2007), *IEEE TIP* 16(2), 463-478. Canty and Nielsen (2008), *Remote Sensing of Environment* 112(3), 1025-1036. Canty, Nielsen and Schmidt (2004), *Remote Sensing of Environment* 91(3-4), 441-451. Conradsen, Nielsen and Skriver (2016), *IEEE TGRS* 54(5), 3007-3024. Canty, Nielsen, Conradsen and Skriver (2020), *Remote Sensing* 12(1), 46. Conradsen, Skriver and Nielsen (2024), *IEEE JSTARS* 17, 16359-16376. Nielsen, Skriver and Conradsen (2019), *IEEE GRSL* (the Loewner order).
