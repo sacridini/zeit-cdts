@@ -5330,7 +5330,7 @@ Implementado em `zeit.gee.harmonization`: `apply_sentinel2_cs_plus_mask`, `apply
 
 `benchmarks/vs_references/gee_sentinel2.py`, duas áreas de 2 x 2 km (Cerrado e leste da Alemanha), 2023. A tabela está no tutorial.
 
-- **Máscaras:** `cs_plus` mascara 28 % / 68 %, `scl` 32 % / 73 %, `both` 34 % / 76 %. Sem máscara de referência, isto não diz qual é a certa.
+- **Máscaras:** `cs_plus` mascara 29 % / 68 %, `scl` 33 % / 72 %, `both` 35 % / 76 %. Sem máscara de referência, isto não diz qual é a certa.
 - **Duplicados:** 146 imagens são 73 passagens no Cerrado e 438 são 145 na Alemanha. Na Alemanha o número de cópias varia com a órbita
   e enviesa as métricas (p10 do NDVI: 0,021 em média). Decisão: juntar os granules também em `annual` e `stm`. Em blocos de
   512 x 512 foi mais rápido que sem juntar (20 s contra 59 s, 21 s contra 78 s, 35 s contra 55 s; o quarto caso não terminou).
@@ -5350,7 +5350,9 @@ Implementado em `zeit.gee.harmonization`: `apply_sentinel2_cs_plus_mask`, `apply
     mediano foi de 0,045 a 0,038 no Cerrado (0,025 com a B8A nos dois) e de 0,020 a 0,023 na Alemanha.
   - Na Alemanha o p10 (0,047 a 0,060) e o std (0,016 a 0,039) ficaram mais longe. Parte é a ordem: o GEE mascara antes de juntar, e um
     pixel limpo em um só dos granules entra (juntar antes: 0,049 e 0,035). O resto pode ser a SCL do produto reprocessado, não isolado.
-- **Em aberto:** a ordem no GEE (mascarar antes ou depois de juntar); os rows sobrepostos do Landsat e os tiles do HLS, que contam a
+- **A ordem no GEE — Feito:** o `get_sentinel2_collection` junta os granules antes de mascarar (`merge_granules=True`), como os cubos
+  do STAC. Com `buffer=100` e um tile só, o resultado é idêntico com e sem juntar, nas duas máscaras. A tabela do tutorial é desta ordem.
+- **Em aberto:** os rows sobrepostos do Landsat e os tiles do HLS, que contam a
   mesma passagem mais de uma vez.
 
 ### O que não entra

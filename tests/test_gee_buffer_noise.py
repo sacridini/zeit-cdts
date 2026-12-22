@@ -121,7 +121,7 @@ def test_buffer_none_and_zero_emit_no_focal_max(monkeypatch):
 
         fake2 = FakeEE()
         monkeypatch.setattr(hz, "ee", fake2)
-        hz.get_sentinel2_collection("roi", "2020-01-01", "2020-12-31", cloud="both", buffer=buf)
+        hz.get_sentinel2_collection("roi", "2020-01-01", "2020-12-31", cloud="both", buffer=buf, merge_granules=False)
         assert not _ops(fake2.calls, "focalMax")
 
         fake3 = FakeEE()
@@ -202,7 +202,8 @@ def test_sentinel2_cs_plus_snow_water_buffer_dict_upgrades_to_both(monkeypatch):
     monkeypatch.setattr(hz, "ee", fake)
 
     with pytest.warns(UserWarning, match="Cloud Score\\+") as caught:
-        hz.get_sentinel2_collection("roi", "2023-01-01", "2023-12-31", cloud="cs_plus", buffer={"snow": 30})
+        hz.get_sentinel2_collection("roi", "2023-01-01", "2023-12-31", cloud="cs_plus", buffer={"snow": 30},
+                                    merge_granules=False)
     assert len(caught) == 1
     assert _ops(fake.calls, "linkCollection")
     focal = _ops(fake.calls, "focalMax")

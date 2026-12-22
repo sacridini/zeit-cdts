@@ -490,6 +490,7 @@ def get_sentinel2_collection(
     buffer=None,
     scale: float = 10,
     keep_clear_band: bool = False,
+    merge_granules: bool = True,
 ) -> ee.ImageCollection:
     """Sentinel-2 L2A (`COPERNICUS/S2_SR_HARMONIZED`) masked with Cloud Score+ and/or SCL.
 
@@ -497,6 +498,10 @@ def get_sentinel2_collection(
     scaled integers (scale ``1e-4``, offset ``0.0``; baseline 04.00 ``+1000`` shift is
     already removed by Earth Engine). ``QA60`` is intentionally not used because it is
     masked out in Earth Engine between 2022-01-25 and 2024-02-28 inclusive.
+
+    ``merge_granules``: where MGRS tiles overlap, an acquisition is in the collection once per
+    tile; the granules of a date and orbit become one image **before** the mask, so each pixel
+    has the spectra and the mask of one granule (`deduplicate_by_date_orbit`).
     """
     cfg = check_sensor_options(
         "sentinel2",
@@ -525,6 +530,8 @@ def get_sentinel2_collection(
 
     src_bands = ["B2", "B3", "B4", cfg["nir"], "B11", "B12"]
     out_bands = list(_ROLES)
+    if merge_granules:
+        s2 = deduplicate_by_date_orbit(s2)
 
     def _prepare(image: ee.Image) -> ee.Image:
         if keep_clear_band:

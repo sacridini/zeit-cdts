@@ -3,7 +3,7 @@
 1. ``masks``: ``cloud="cs_plus"``, ``"scl"`` and ``"both"``: the fraction of the valid observations each masks and the spectral
    temporal metrics of NDVI and blue over a year; the same metrics from the Planetary Computer with the SCL.
 2. ``duplicates``: the areas are where two MGRS tiles overlap, so the same acquisition is in the collection twice. The metrics
-   and the annual medoid are computed with the duplicates (what ``download_gee_timeseries`` does) and without them.
+   and the annual medoid are computed with the duplicates (``merge_granules=False``) and without them.
 
     python benchmarks/vs_references/gee_sentinel2.py --project MY_PROJECT [--only masks|duplicates|planetary] [--sites cerrado,germany]
 """
@@ -50,7 +50,6 @@ def collection(ee, site, **kw):
 
 
 def masks(ee, site):
-    from zeit.gee.harmonization import deduplicate_by_date_orbit
     from zeit.gee.main import compute_stm
 
     res, clear = {}, {}
@@ -60,7 +59,7 @@ def masks(ee, site):
         s = col.select(band)
         both = pixels(ee, s.sum().rename("s").addBands(s.count().rename("n")), site)
         clear[c] = both
-        stm = compute_stm(deduplicate_by_date_orbit(collection(ee, site, cloud=c)), ["NDVI", "blue"], METRICS, sensor="sentinel2")
+        stm = compute_stm(collection(ee, site, cloud=c), ["NDVI", "blue"], METRICS, sensor="sentinel2")
         res[c] = dict(zip([f"{b}_{m}" for b in ("NDVI", "blue") for m in METRICS], pixels(ee, stm, site)))
         print(f"  {c:8s} masked {100 * (1 - np.nansum(both[0]) / np.nansum(both[1])):5.1f}% of the valid observations; clear dates per pixel "
               f"{np.nanmean(res[c]['NDVI_count']):5.1f}; pixels without any {np.isnan(res[c]['NDVI_median']).sum()}; mean NDVI std "
@@ -92,11 +91,9 @@ def planetary(ee, site, res):
 
 def duplicates(ee, site):
     from zeit.gee.composites import create_annual_medoid
-    from zeit.gee.harmonization import deduplicate_by_date_orbit
     from zeit.gee.main import compute_stm
 
-    col = collection(ee, site)
-    once = deduplicate_by_date_orbit(col)
+    col, once = collection(ee, site, merge_granules=False), collection(ee, site)
     print(f"  images {col.size().getInfo()}, after joining date and orbit {once.size().getInfo()}")
     a, b = (dict(zip([f"{n}_{m}" for n in ("NDVI", "blue") for m in METRICS],
                      pixels(ee, compute_stm(c, ["NDVI", "blue"], METRICS, sensor="sentinel2"), site))) for c in (col, once))

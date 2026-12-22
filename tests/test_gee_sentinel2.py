@@ -76,6 +76,8 @@ class Collection:
 
     def mosaic(self):
         self.calls.append(("collection", "mosaic", tuple(i.name for i in self.images), {}))
+        if len(self.images) == 1:
+            return self.images[0]
         return Image("mosaic_" + "_".join(i.name for i in self.images), self.calls)
 
     def toBands(self):
@@ -184,7 +186,7 @@ class FakeEE:
                 if self._images is not None and name == hz._S2_COLLECTION:
                     col = Collection(self._images, self.calls)
                 else:
-                    col = Collection([Image(name.split("/")[1], self.calls)], self.calls)
+                    col = Collection([Image(name.split("/")[1], self.calls, {"system:time_start": 0})], self.calls)
                 col.name = name
                 return col
 
@@ -277,7 +279,7 @@ def test_sentinel2_cloud_both_combines_cs_plus_and_scl(monkeypatch):
 
 
 def test_sentinel2_cs_plus_with_explicit_snow_or_water_warns_once_and_upgrades(monkeypatch):
-    imgs = [Image("img1", []), Image("img2", [])]
+    imgs = [Image(f"img{k}", [], {"system:time_start": k * 86400000, "SENSING_ORBIT_NUMBER": k}) for k in (1, 2)]
     fake = FakeEE(images=imgs)
     for im in imgs:
         im.calls = fake.calls
@@ -342,12 +344,11 @@ def test_sentinel2_dense_dedup_and_file_naming(monkeypatch, tmp_path):
         Image("g1", calls, {"system:time_start": t1, "SENSING_ORBIT_NUMBER": 10}),
         Image("g2", calls, {"system:time_start": t1, "SENSING_ORBIT_NUMBER": 10}),
     ]
-    fake = FakeEE()
+    fake = FakeEE(imgs)
     fake.calls = calls
     monkeypatch.setattr(hz, "ee", fake)
     monkeypatch.setattr(gm, "initialize_gee", lambda **k: None)
     monkeypatch.setattr(gm, "resolve_roi", lambda roi, sensor=None: "geom")
-    monkeypatch.setattr(gm, "get_sensor_collection", lambda *a, **k: Collection(imgs, calls))
 
     downloaded = []
     monkeypatch.setattr(gm, "download_gee_image", lambda img, geom, fn, **kw: downloaded.append((fn, kw.get("scale"))))
@@ -370,12 +371,11 @@ def test_sentinel2_composites_use_each_overpass_once(monkeypatch, tmp_path, comp
     """Where MGRS tiles overlap, the same acquisition is in the collection once per tile."""
     calls, t1 = [], 1704067200000
     imgs = [Image(n, calls, {"system:time_start": t1, "SENSING_ORBIT_NUMBER": 10}) for n in ("g1", "g2")]
-    fake = FakeEE()
+    fake = FakeEE(imgs)
     fake.calls = calls
     monkeypatch.setattr(hz, "ee", fake)
     monkeypatch.setattr(gm, "initialize_gee", lambda **k: None)
     monkeypatch.setattr(gm, "resolve_roi", lambda roi, sensor=None: "geom")
-    monkeypatch.setattr(gm, "get_sensor_collection", lambda *a, **k: Collection(imgs, calls))
 
     class Stop(Exception):
         pass
@@ -395,6 +395,15 @@ def test_sentinel2_composites_use_each_overpass_once(monkeypatch, tmp_path, comp
             gm.download_gee_timeseries("23KPQ", "2024-01-01", "2024-12-31", str(tmp_path), sensor="sentinel2",
                                        composite_type=composite_type)
     assert seen == [1]
+    ops = [op for _, op, _, _ in calls]
+    assert ops.count("mosaic") == 1 and ops.index("mosaic") < ops.index("updateMask")  # one granule's own mask
+
+
+def test_sentinel2_granules_can_stay_apart(monkeypatch):
+    imgs = [Image(n, [], {"system:time_start": 0, "SENSING_ORBIT_NUMBER": 10}) for n in ("g1", "g2")]
+    monkeypatch.setattr(hz, "ee", FakeEE(imgs))
+    assert len(hz.get_sentinel2_collection("roi", "2023-01-01", "2023-12-31").images) == 1
+    assert len(hz.get_sentinel2_collection("roi", "2023-01-01", "2023-12-31", merge_granules=False).images) == 2
 
 
 @pytest.mark.parametrize("roi, sensor, match", [

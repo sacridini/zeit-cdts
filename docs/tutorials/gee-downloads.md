@@ -149,15 +149,15 @@ download_gee_timeseries(
 
     | Area | `cloud=` | Masked | Clear dates per pixel | NDVI `std` | Blue `p90` (× 10000) | Blue `std` (× 10000) |
     |:---|:---|---:|---:|---:|---:|---:|
-    | Cerrado, Brazil | `"cs_plus"` | 28.4% | 52.3 | 0.109 | 710 | 172 |
-    | | `"scl"` | 32.3% | 49.9 | 0.114 | 694 | 214 |
-    | | `"both"` | 34.4% | 48.3 | 0.108 | 651 | 142 |
-    | Eastern Germany | `"cs_plus"` | 67.9% | 46.4 | 0.131 | 887 | 403 |
-    | | `"scl"` | 72.7% | 42.2 | 0.159 | 840 | 737 |
-    | | `"both"` | 75.8% | 36.7 | 0.087 | 614 | 158 |
+    | Cerrado, Brazil | `"cs_plus"` | 28.5% | 52.2 | 0.109 | 707 | 171 |
+    | | `"scl"` | 32.5% | 49.2 | 0.113 | 684 | 208 |
+    | | `"both"` | 34.5% | 47.8 | 0.108 | 643 | 139 |
+    | Eastern Germany | `"cs_plus"` | 68.2% | 46.1 | 0.130 | 869 | 398 |
+    | | `"scl"` | 72.1% | 40.5 | 0.152 | 806 | 715 |
+    | | `"both"` | 75.5% | 35.6 | 0.084 | 605 | 154 |
 
-    `"cs_plus"` keeps more dates than `"scl"` with a less noisy blue band. `"both"` gives the lowest variation and costs 8% of the dates in the Cerrado and 21% in Germany. There is no reference mask here, so these numbers do not say which mask is right; part of the difference in Germany can be snow, which Cloud Score+ does not separate.
-- **Overlapping granules & file naming.** Overlapping Sentinel-2 granules from the same UTC date and `SENSING_ORBIT_NUMBER` are mosaicked into a single image in every `composite_type`, so each overpass is one observation. Without this, in overlap areas of the two sites, the mean NDVI `p10` changed by 0.003 (Cerrado) and 0.021 (Germany), and the medoid chose another observation in 71% and 80% of the pixels. Annual and STM outputs are named `sentinel2_medoid_<year>.tif` and `sentinel2_stm_<year>.tif` (Landsat keeps `landsat_*` and `ccdc_dates.csv`).
+    `"cs_plus"` keeps more dates than `"scl"` with a less noisy blue band. `"both"` gives the lowest variation and costs 8% of the dates in the Cerrado and 23% in Germany. There is no reference mask here, so these numbers do not say which mask is right; part of the difference in Germany can be snow, which Cloud Score+ does not separate.
+- **Overlapping granules & file naming.** Overlapping Sentinel-2 granules from the same UTC date and `SENSING_ORBIT_NUMBER` are mosaicked into a single image, before the cloud mask, in every `composite_type`, so each overpass is one observation with the mask of one granule. Without this, in overlap areas of the two sites, the mean NDVI `p10` changed by 0.003 (Cerrado) and 0.021 (Germany), and the medoid chose another observation in 71% and 80% of the pixels. Annual and STM outputs are named `sentinel2_medoid_<year>.tif` and `sentinel2_stm_<year>.tif` (Landsat keeps `landsat_*` and `ccdc_dates.csv`).
 - **Resolution & size.** Default `scale=10` (m). At 10 m, large regions produce multi-gigabyte images per year and may automatically route to Google Drive under `method="auto"`. A warning is emitted when the estimated single-image uncompressed float32 size exceeds 1 GB.
 
 ## HLS (`sensor="hls"`)

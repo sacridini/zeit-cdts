@@ -10,7 +10,6 @@ from .harmonization import (
     _CLEAR_BAND,
     check_mask_harmonize,
     check_sensor_options,
-    deduplicate_by_date_orbit,
     get_harmonized_collection,
     get_sensor_collection,
 )
@@ -391,9 +390,6 @@ def download_gee_timeseries_drive(
         if buffer is not None:
             s_kw.update(buffer=buffer, scale=cfg["scale"])
         col = get_sensor_collection(geom, start_date, end_date, **s_kw)
-        # Where MGRS tiles overlap, an acquisition is in the collection once per tile: one observation, not two or three
-        if sensor_name == "sentinel2":
-            col = deduplicate_by_date_orbit(col)
 
     start_year = int(start_date.split('-')[0])
     end_year = int(end_date.split('-')[0])
@@ -552,9 +548,6 @@ def download_gee_timeseries(
         if use_noise:
             s_kw["keep_clear_band"] = True
         col = get_sensor_collection(geom, start_date, end_date, **s_kw)
-        # Where MGRS tiles overlap, an acquisition is in the collection once per tile: one observation, not two or three
-        if sensor_name == "sentinel2":
-            col = deduplicate_by_date_orbit(col)
 
     start_year = int(start_date.split('-')[0])
     end_year = int(end_date.split('-')[0])
