@@ -127,6 +127,7 @@
 | [`fuse_estarfm`](preprocessing.md#fuse_estarfm) | ESTARFM fusion from two pairs (Zhu et al. 2010): neighbours similar on both dates, correlation weights, a conversion coefficient from a regression, temporal weights
 | [`fusion_plan`](preprocessing.md#fusion_plan) | The pairs and the dates a fusion would use, as a table, without running it
 | [`pansharpen`](preprocessing.md#pansharpen) | Multispectral bands on the grid of a finer panchromatic band, for any sensor and any ratio above 1 (CBERS-4A WPM, Landsat 8 band 8, ...): Brovey, Gram-Schmidt adaptive (GSA), high-pass filter and principal components, written from the papers |
+| [`level2`](preprocessing.md#level2) | A Sentinel-2 Level 1C or Landsat 4-9 Level 1 scene to surface reflectance: FORCE's `force-l2ps` for one image, with Zeit's Fmask (Landsat: validated on synthetic scenes, not yet on a real one) |
 | [`level2_series`](preprocessing.md#level2_series) | `find_l1c`, `download_l1c` and `level2` over the scenes of a tile, one at a time and resumable, as one lazy `(time, band, y, x)` reflectance cube |
 | [`load_level2_series`](preprocessing.md#load_level2_series) | The scenes written by `level2_series` as that cube again: float32 reflectance x 10000, NaN for the fill and the QAI's default screening |
 | [`find_l1c`](preprocessing.md#find_l1c) | Sentinel-2 Level 1C products of a tile or a box in Earth Search, as a table by date with cloud cover and baseline |

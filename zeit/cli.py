@@ -388,7 +388,7 @@ def run_embeddings_cli(args: argparse.Namespace) -> None:
 
 
 def run_level2_cli(args: argparse.Namespace) -> None:
-    """One Sentinel-2 scene (``zeit.level2``) or a series of a tile (``run_series``), written to ``--out``."""
+    """One Sentinel-2 or Landsat scene (``zeit.level2``) or a Sentinel-2 series of a tile (``run_series``), written to ``--out``."""
     import os
 
     if (args.input is None) == (args.tile is None):
@@ -397,10 +397,17 @@ def run_level2_cli(args: argparse.Namespace) -> None:
         raise SystemExit("--tile needs --start and --end (the dates of the search)")
     if args.input is not None and (args.start or args.end or args.keep_safe or args.max_cloud is not None):
         raise SystemExit("--start, --end, --max-cloud and --keep-safe are for a series (--tile); a scene has none")
+    if args.tile is not None and args.water_vapor is not None:
+        raise SystemExit("--water-vapor is for one Landsat scene; a series (--tile) is Sentinel-2")
     dem = None if str(args.dem).lower() == "none" else args.dem
     options = {"brdf": not args.no_brdf, "topography": not args.no_topography}
     if args.merge is not None:
         options["merge"] = args.merge
+    if args.water_vapor is not None:
+        try:
+            options["water_vapor"] = float(args.water_vapor)
+        except ValueError:
+            options["water_vapor"] = args.water_vapor  # a folder of WVP tables
     try:
         if args.tile is not None:
             from ._level2_series import run_series
@@ -951,11 +958,12 @@ def build_parser() -> argparse.ArgumentParser:
                                                      "zeit.load_raster reads (the same as zeit embeddings)")
     _add_embeddings_args(fm_parser)
 
-    l2_parser = subparsers.add_parser("level2", help="Sentinel-2 Level 1C to surface reflectance (FORCE's force-l2ps): "
-                                                     "one scene, or every scene of a tile and dates; one scene needs "
-                                                     "about 22 GiB of RAM (29 with --merge)")
-    l2_parser.add_argument("input", nargs="?", default=None, help="One scene: a .SAFE folder or the name of a product "
-                           "(downloaded first). Not with --tile")
+    l2_parser = subparsers.add_parser("level2", help="Sentinel-2 Level 1C or Landsat Level 1 to surface reflectance "
+                                                     "(FORCE's force-l2ps): one scene, or every Sentinel-2 scene of a tile "
+                                                     "and dates; one Sentinel-2 scene needs about 22 GiB of RAM (29 with "
+                                                     "--merge)")
+    l2_parser.add_argument("input", nargs="?", default=None, help="One scene: a .SAFE folder, the name of a Sentinel-2 "
+                           "product (downloaded first) or the folder of a Landsat Level 1 product. Not with --tile")
     l2_parser.add_argument("--out", required=True, help="Output folder: the scene's products (boa.tif, qai.tif, ...), "
                            "or with --tile one folder per scene, dem/ and the journal level2_series.json")
     l2_parser.add_argument("--tile", default=None, help="A series: the MGRS tile to search (e.g. 23LKC); finished "
@@ -968,6 +976,8 @@ def build_parser() -> argparse.ArgumentParser:
                            "metres, or none (needs --no-topography) (default: glo30)")
     l2_parser.add_argument("--merge", choices=["improphe", "regression"], default=None, help="Merge the 20 m bands to "
                            "10 m before the correction (default: no merge)")
+    l2_parser.add_argument("--water-vapor", default=None, help="Landsat only, and required for it: the precipitable water "
+                           "in cm (0: no water vapour correction) or the folder of FORCE's WVP_*.txt tables")
     l2_parser.add_argument("--no-brdf", action="store_true", help="Do not normalise the BRDF")
     l2_parser.add_argument("--no-topography", action="store_true", help="Do not correct the illumination of the terrain "
                            "(no DEM needed)")

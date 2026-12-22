@@ -5114,6 +5114,22 @@ no core, em `rust/zeit-core/src/landsat_l1.rs`:
   não foi comparada na cadeia inteira. A 3c precisa decidir o padrão do Zeit.
 - Próximo: a 3c, o `zeit.level2` com uma pasta Landsat.
 
+**29j parte 3c: o que foi feito (2026-12-22, sem release).** O `zeit.level2` aceita a pasta de um Landsat Level 1:
+
+- `zeit/_level2_landsat.py`: a grade e o CRS vêm dos arquivos das bandas, conferidos com o MTL. O USGS distribui
+  o hemisfério sul na zona UTM norte (326xx), com `y` negativo; o `read_landsat_l1` dava 327xx, corrigido.
+- O Fmask 4.7 roda a 30 m com a temperatura de brilho (a cirrus só no OLI) e o sol do MTL.
+- `water_vapor` é obrigatório no Landsat (cm ou a pasta das tabelas `WVP_*.txt`). O 0 do FORCE só quando dado.
+  `max_tier` e `impulse_noise` são só do Landsat. Na CLI, `--water-vapor`. A série segue só Sentinel-2 e recusa os três.
+- Defeito achado na revisão, que valia também para o Sentinel-2: com um DEM sem relevo, a regressão da correção
+  topográfica do passo da sombra (`DetectPotentialCloudShadow.m`) não tem solução e o Fmask quase não achava sombra.
+  Agora as bandas não são corrigidas nesse caso; `fmask_compat=True` mantém o cálculo antigo.
+- Cenas sintéticas de 2300 x 2000, com a sombra no lugar que o sol do MTL dá. Recall da sombra em terra com DEM plano:
+  L8 de 0,000 para 0,993, L5 de 0,012 para 0,997. Com relevo, L8 0,994, igual antes e depois. A precisão fica entre
+  0,72 e 0,78 em terra; o Fmask alarga a sombra em 3 pixels.
+- Falta: uma cena real, e o tempo e a memória de uma cena inteira (cerca de 7700 x 7700).
+- Próximo: a parte 4, a cena real contra o `force-l2ps`. Precisa das credenciais da AWS do usuário.
+
 **29k, a detecção de cirrus do FORCE no `level2`** (pedida pelo usuário em 2026-12-19 para
 registro; ainda não começada). Hoje o Fmask do Zeit nunca marca cirrus (estado 3 do QAI). O
 FORCE marca, e na granule sintética da 29h foram 5,98 milhões de pixels.

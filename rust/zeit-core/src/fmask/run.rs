@@ -20,7 +20,7 @@
 //! * [`to_qai`]: the QAI flags (`qai.rs`) from the Fmask result, on the 20 m grid or on any finer grid that is a whole
 //!   multiple of it.
 //!
-//! `compat`: the .m has three behaviours that look like mistakes and that `compat = true` reproduces and `compat =
+//! `compat`: the .m has four behaviours that look like mistakes and that `compat = true` reproduces and `compat =
 //! false` (the default) does not:
 //!
 //! 1. `autoFmask.m:218-222`: when the scene has no more than 40000 clear pixels the shadow is `pshadow = ~pcloud`,
@@ -34,6 +34,10 @@
 //!    band (blue); the other bands keep NaN where any band is missing. Without `compat` all the bands are -9999 there
 //!    (what the comment of the .m, "only processing pixels where all bands have values", means). The observation mask
 //!    is made from the blue band, so it is the same; the difference is in what the other bands hold outside it.
+//! 4. `DetectPotentialCloudShadow.m:88-100`: the topographic correction fits a line of the band against `cos i`. On a
+//!    DEM with no relief `cos i` is the same everywhere, the line has no solution and the `c` that comes out is about
+//!    `-cos i`, so the corrected band is 0 / 0 (or noise) and no shadow is found; the .m only looks for a NaN `c`.
+//!    Without `compat` the bands are not corrected then, as in a scene without a DEM (there is nothing to correct).
 //!
 //! Everything else is equal in the two modes. One more difference from the .m that is in no mode: the view angles
 //! in `MatchCloudShadow.m:277` are read from the wrong grid; here [`RunInput::vza`] and `vaa` are read at the 20 m
@@ -439,7 +443,12 @@ pub fn run(inp: &RunInput, cfg: &RunConfig) -> RunOutput {
             (Some(s), Some(a)) => Some((s, a)),
             _ => None,
         };
-        let (ps, info) = shadow::detect_potential_cloud_shadow(rows, cols, t.nir, t.swir1, idused, &mask, topo, inp.sun_zenith, inp.sun_azimuth);
+        let potential = |topo| shadow::detect_potential_cloud_shadow(rows, cols, t.nir, t.swir1, idused, &mask, topo, inp.sun_zenith, inp.sun_azimuth);
+        let (mut ps, mut info) = potential(topo);
+        // no relief: the fit of the correction has no solution (the rounding of a single cosine is under 1e-6)
+        if !cfg.compat && info.as_ref().is_some_and(|i| i.cos_range < 1e-6) {
+            (ps, info) = potential(None);
+        }
         let m = shadow::match_cloud_shadow(&MatchInput {
             rows,
             cols,
@@ -857,6 +866,35 @@ mod tests {
         assert!(d.pshadow.iter().all(|&v| v == 0));
         assert_eq!(c.pcloud, d.pcloud);
         assert_eq!(c.psnow, d.psnow);
+    }
+
+    #[test]
+    fn a_dem_without_relief_finds_the_shadow_of_a_scene_without_dem() {
+        let (rows, cols) = (300usize, 300usize);
+        let (mut t, vza, vaa) = scene(rows, cols, 0.1);
+        let pit = |p: usize| (150..175).contains(&(p / cols)) && (150..180).contains(&(p % cols));
+        for p in (0..rows * cols).filter(|&p| pit(p)) {
+            t.nir[p] *= 0.4;
+            t.swir1[p] *= 0.4;
+        }
+        let potential = |slope: Option<f32>, compat: bool| {
+            let dem = vec![500f32; rows * cols];
+            let s = vec![slope.unwrap_or(0.0); rows * cols];
+            let a = vec![200f32; rows * cols];
+            let mut inp = input(&t, rows, cols, &vza, &vaa);
+            if slope.is_some() {
+                (inp.dem, inp.slope, inp.aspect) = (Some(&dem[..]), Some(&s[..]), Some(&a[..]));
+            }
+            let r = run(&inp, &RunConfig { compat, keep_steps: true, ..RunConfig::default() });
+            assert!(!r.few_clear, "clear pixels: {}", r.sum_clr);
+            r.steps.unwrap().pshadow_potential.unwrap()
+        };
+        let none = potential(None, false);
+        assert_eq!(none[160 * cols + 165], 1);
+        // flat, and a plane of one slope: cos i does not vary in either
+        assert!(potential(Some(0.0), false) == none);
+        assert!(potential(Some(10.0), false) == none);
+        assert_eq!(potential(Some(0.0), true)[160 * cols + 165], 0);
     }
 
     #[test]

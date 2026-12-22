@@ -72,7 +72,9 @@ def describe_mtl(text: str) -> Dict[str, Any]:
     ``datetime`` (UTC), ``doy``, ``wrs``, ``path``, ``row``, ``tier``, ``category``, ``correction``, ``sun_elevation``,
     ``sun_azimuth``, ``dtype_bits``, ``saturation``, the grid (``nrows``, ``ncols``, ``resolution``, ``transform``, ``epsg``)
     and ``bands``: a list, in the order of FORCE, of dicts with ``name``, ``band``, ``file``, ``lmax``, ``lmin``, ``qmax``,
-    ``qmin``, ``rmul``, ``radd`` (reflective) and ``k1``, ``k2`` (thermal)."""
+    ``qmin``, ``rmul``, ``radd`` (reflective) and ``k1``, ``k2`` (thermal). ``epsg`` is the northern UTM zone (326xx) in both
+    hemispheres, as USGS distributes Landsat (in the south ``y`` is negative); None for another projection. ``LandsatL1``
+    replaces it by the CRS of the band files."""
     pairs = parse_mtl(text)
     first: Dict[str, str] = {}
     for k, v in pairs:
@@ -138,9 +140,7 @@ def describe_mtl(text: str) -> Dict[str, Any]:
     transform = (res, 0.0, ulx - 15.0, 0.0, -res, uly + 15.0)
     epsg = None
     if first.get("MAP_PROJECTION", "").upper() == "UTM" and "UTM_ZONE" in first:
-        lat = first.get("CORNER_UL_LAT_PRODUCT")
-        south = lat is not None and float(lat) < 0
-        epsg = (32700 if south else 32600) + int(first["UTM_ZONE"])
+        epsg = 32600 + int(first["UTM_ZONE"])
     correction = first.get("DATA_TYPE") or first.get("PROCESSING_LEVEL") or first.get("PRODUCT_TYPE")
     category = first.get("COLLECTION_CATEGORY")
     return dict(
@@ -226,7 +226,9 @@ def dn_to_toa(dn: np.ndarray, desc: Dict[str, Any], cos_zenith: Any = None) -> T
 
 
 class LandsatL1:
-    """The files of a Landsat Collection 2 Level 1 folder that FORCE reads, and the scene descriptor ``desc``."""
+    """The files of a Landsat Collection 2 Level 1 folder that FORCE reads, the scene descriptor ``desc`` and ``crs``, the CRS
+    of the band files (the one FORCE takes; ``desc["epsg"]`` is its EPSG code, None if it has none). The band files must
+    have the size and the transform the MTL gives, and one CRS."""
 
     def __init__(self, folder: Any):
         self.path = Path(folder)
@@ -243,6 +245,29 @@ class LandsatL1:
             if not f.is_file():
                 raise ValueError(f"{folder}: no band file {b['file']} (band {b['band']}, {b['name']})")
             self.bands.append(f)
+        self.crs = self._check_grid()
+        self.desc["epsg"] = self.crs.to_epsg()
+
+    def _check_grid(self) -> Any:
+        """The CRS of the band files, after checking them against the grid of the MTL (the headers only)."""
+        import rasterio
+
+        d = self.desc
+        shape, want = (d["nrows"], d["ncols"]), d["transform"]
+        crs = None
+        for f in self.bands:
+            with rasterio.open(f) as src:
+                got, t, c = src.shape, tuple(src.transform)[:6], src.crs
+            if got != shape:
+                raise ValueError(f"{self.path}: {f.name} has {got[0]} x {got[1]} pixels, the MTL says {shape[0]} x {shape[1]}")
+            if any(abs(a - b) > 0.01 for a, b in zip(t, want)):
+                raise ValueError(f"{self.path}: the transform of {f.name} is {t}, the MTL gives {want}")
+            if c is None:
+                raise ValueError(f"{self.path}: {f.name} has no CRS")
+            if crs is not None and c != crs:
+                raise ValueError(f"{self.path}: the band files have different CRS ({crs} and {c} in {f.name})")
+            crs = c
+        return crs
 
     @property
     def tier(self) -> int:

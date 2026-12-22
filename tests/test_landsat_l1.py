@@ -96,7 +96,7 @@ def mtl(lid, name, category="T1", level="L1TP", k=True, extra=""):
     REFLECTIVE_SAMPLES = 4
     CORNER_UL_LAT_PRODUCT = -15.5
     CORNER_UL_PROJECTION_X_PRODUCT = 331185.000
-    CORNER_UL_PROJECTION_Y_PRODUCT = 8283615.000
+    CORNER_UL_PROJECTION_Y_PRODUCT = -1716385.000
   END_GROUP = PROJECTION_ATTRIBUTES
 {extra}END_GROUP = LANDSAT_METADATA_FILE
 END
@@ -113,7 +113,7 @@ def write_product(folder, lid, name, dn=None, **kw):
     for i, b in enumerate(desc["bands"]):
         a = np.full((3, 4), (20000 + 1000 * i) if lid >= 8 else (100 + 10 * i), dtype=dtype) if dn is None else np.asarray(dn[i], dtype=dtype)
         with rasterio.open(folder / b["file"], "w", driver="GTiff", height=3, width=4, count=1, dtype=dtype,
-                           crs="EPSG:32723", transform=from_origin(331170, 8283630, 30, 30)) as d:
+                           crs="EPSG:32623", transform=from_origin(331170, -1716370, 30, 30)) as d:
             d.write(a, 1)
     return desc
 
@@ -129,8 +129,8 @@ def test_the_mtl_of_oli_gives_the_scene_and_the_bands_in_the_order_of_force():
     assert d["sun_elevation"] == SUN_ELEVATION and d["dtype_bits"] == 16 and d["saturation"] == 65535
     assert (d["nrows"], d["ncols"], d["resolution"]) == (3, 4, 30.0)
     # the corner of the MTL is a pixel centre: 15 m to the upper left, as FORCE does
-    assert d["transform"] == (30.0, 0.0, 331170.0, 0.0, -30.0, 8283630.0)
-    assert d["epsg"] == 32723        # UTM zone 23, the corner latitude is south
+    assert d["transform"] == (30.0, 0.0, 331170.0, 0.0, -30.0, -1716370.0)
+    assert d["epsg"] == 32623        # UTM zone 23 north also south of the equator (negative y), as USGS distributes it
     assert [b["name"] for b in d["bands"]] == ["ULTRABLUE", "BLUE", "GREEN", "RED", "NIR", "CIRRUS", "SWIR1", "SWIR2", "TEMP"]
     assert [b["band"] for b in d["bands"]] == ["1", "2", "3", "4", "5", "9", "6", "7", "10"]
     cirrus, temp = d["bands"][5], d["bands"][8]

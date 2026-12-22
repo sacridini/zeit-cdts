@@ -273,6 +273,8 @@ pub struct TopoInfo {
     pub applied_nir: bool,
     pub applied_swir: bool,
     pub n_samples: usize,
+    /// The largest minus the smallest `cos i` of the clear land (NaN without clear land): 0 on a DEM with no relief.
+    pub cos_range: f32,
 }
 
 /// `getDataTopoCorrected` (SCS+C, stratified by `cos i` in 0.1 steps, 40,000 samples). `slope` and `aspect` are single
@@ -351,7 +353,7 @@ fn topo_corrected(
     };
     let (nir_c, c_nir, a_nir) = correct(nir);
     let (swir_c, c_swir, a_swir) = correct(swir);
-    (nir_c, swir_c, TopoInfo { c_nir, c_swir, applied_nir: a_nir, applied_swir: a_swir, n_samples: ids.len() })
+    (nir_c, swir_c, TopoInfo { c_nir, c_swir, applied_nir: a_nir, applied_swir: a_swir, n_samples: ids.len(), cos_range: mx - mn })
 }
 
 /// `min(a, b)` of MATLAB: a NaN is ignored.

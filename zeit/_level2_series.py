@@ -28,6 +28,7 @@ JOURNAL = "level2_series.json"
 _COLUMNS = ["product", "datetime", "tile", "baseline", "platform", "status", "path", "error", "seconds"]
 _NAME = re.compile(r"^(S2[A-Z])_MSIL1C_(\d{8}T\d{6})_N(\d{4})_R(\d{3})_T(\d{2}[A-Z]{3})_(\d{8}T\d{6})(?:\.SAFE)?$")
 _FORBIDDEN_KW = ("safe", "dem", "n_jobs")
+_LANDSAT_KW = ("water_vapor", "max_tier", "impulse_noise")  # the series is of Sentinel-2
 
 
 def parse_name(name: Any) -> Dict[str, Any]:
@@ -89,6 +90,8 @@ def _check_level2_kw(level2_kw: Dict[str, Any]) -> None:
     for key in level2_kw:
         if key in _FORBIDDEN_KW:
             raise TypeError(f"level2_kw: {key!r} is set by the series itself, not in level2_kw")
+        if key in _LANDSAT_KW:
+            raise TypeError(f"level2_kw: {key!r} is for Landsat only; the series is Sentinel-2")
         if key not in params and not open_ended:
             raise TypeError(f"level2_kw: {key!r} is not a parameter of zeit.level2")
 

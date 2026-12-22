@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The atmospheric correction of a Sentinel-2 Level 1C scene: ``zeit.level2`` (the engine, ``_level2_arrays``, gives arrays).
+A Landsat Level 1 folder given to ``zeit.level2`` goes to ``zeit._level2_landsat``.
 
 What FORCE's ``force-l2ps`` does for one image, on a local ``.SAFE`` directory (``zeit._core.l2scene``, a port of FORCE 3.11.00
 by David Frantz, GPL-3.0-or-later). This module reads what the core does not:
@@ -129,26 +130,36 @@ def dem_on_grid(dem: Any, safe: Safe, *, resampling: str = "bilinear", nodata: i
 
     ``resolution`` picks the grid of the band of that resolution (``20.0``: B11, for the Fmask) instead of the finest
     one, and ``desc`` crops it to the read window of the scene (both None: the whole 10 m file, as always)."""
+    return _warp_dem(dem, _band_grid(safe, resolution, desc), resampling, nodata)
+
+
+def _warp_dem(dem: Any, grid: Any, resampling: str, nodata: int = DEM_NODATA) -> np.ndarray:
+    """``dem`` on ``grid`` (``_warp.Grid``) as ``dem_on_grid`` does it."""
     from ._load import load_raster
     from ._warp import to_grid
 
     src = load_raster(dem, masked=False)
     if src.rio.nodata is None:
         src = src.rio.write_nodata(nodata)
-    da = to_grid(src, _band_grid(safe, resolution, desc), resampling, tolerance=0, nodata=nodata, dtype="float32")
+    da = to_grid(src, grid, resampling, tolerance=0, nodata=nodata, dtype="float32")
     return np.ascontiguousarray(da.values.reshape(da.shape[-2], da.shape[-1]), dtype=np.float32)
 
 
 def _gswo_on_grid(gswo: Any, safe: Safe, desc: Dict[str, Any]) -> np.ndarray:
     """The Global Surface Water Occurrence raster (percent) on the 20 m grid by nearest neighbour, ``uint8``, 0 where
     it has no data."""
+    return _warp_gswo(gswo, _band_grid(safe, 20.0, desc))
+
+
+def _warp_gswo(gswo: Any, grid: Any) -> np.ndarray:
+    """``gswo`` on ``grid`` (``_warp.Grid``) as ``_gswo_on_grid`` does it."""
     from ._load import load_raster
     from ._warp import to_grid
 
     src = load_raster(gswo, masked=False)
     if src.rio.nodata is None:
         src = src.rio.write_nodata(255)
-    da = to_grid(src, _band_grid(safe, 20.0, desc), "nearest", tolerance=0, nodata=0, dtype="uint8")
+    da = to_grid(src, grid, "nearest", tolerance=0, nodata=0, dtype="uint8")
     return np.ascontiguousarray(da.values.reshape(da.shape[-2], da.shape[-1]), dtype=np.uint8)
 
 
@@ -330,7 +341,8 @@ def _scene_template(desc: Dict[str, Any], plane: np.ndarray):
     nr, nc = plane.shape
     da = xr.DataArray(plane, dims=("y", "x"), coords={"y": desc["uly"] - res * (np.arange(nr) + 0.5),
                                                       "x": desc["ulx"] + res * (np.arange(nc) + 0.5)})
-    da = da.rio.write_crs(f"EPSG:{int(desc['epsg'])}")
+    # the Landsat descriptor has the CRS of the band files itself
+    da = da.rio.write_crs(desc["crs"] if "crs" in desc else f"EPSG:{int(desc['epsg'])}")
     return da.rio.write_transform(Affine(res, 0.0, desc["ulx"], 0.0, -res, desc["uly"]))
 
 
@@ -573,13 +585,16 @@ def level2(
     n_jobs: int = 8,
     merge: Optional[str] = None,
     reference: Any = None,
-    coreg_band: str = "BROADNIR",
+    coreg_band: Optional[str] = None,
     coreg_ref_band: Any = None,
     cloud_buffer: float = 300.0,
     shadow_buffer: float = 90.0,
     snow_buffer: float = 30.0,
+    water_vapor: Any = None,
+    max_tier: int = 1,
+    impulse_noise: bool = True,
 ):
-    """The atmospheric correction of a Sentinel-2 Level 1C scene to surface reflectance: FORCE's ``force-l2ps``.
+    """The atmospheric correction of a Sentinel-2 Level 1C or Landsat Level 1 scene to surface reflectance: FORCE's ``force-l2ps``.
 
     Runs on a local ``.SAFE`` directory (or on the name of a product, which ``zeit.download_l1c`` fetches first; ``zeit.find_l1c``
     lists them) the correction FORCE 3.11.00 (Frantz 2019, *Remote Sensing* 11:1124; David Frantz,
@@ -588,15 +603,22 @@ def level2(
     (10 m). The cloud, shadow, snow and water flags come from Zeit's Fmask 4.7 (Qiu, Zhu and Woodcock 2019, *Remote Sensing
     of Environment* 231:111205), run at 20 m with the DEM, unless ``flags`` gives them or ``fmask=False``. It reads the 13 band
     files (JPEG 2000 or GeoTIFF) and the two XML files. With ``reference`` it coregisters the image to a reference and with
-    ``merge`` it merges the 20 m bands to 10 m, both on the TOA reflectance before the correction, as ``force-l2ps`` does;
-    it is only for Sentinel-2.
+    ``merge`` it merges the 20 m bands to 10 m, both on the TOA reflectance before the correction, as ``force-l2ps`` does.
+
+    A folder of a Landsat 4-9 Collection 2 Level 1 product (with its ``*_MTL.txt``, what ``zeit.download_landsat_l1`` writes)
+    is corrected too, on its 30 m grid and in the CRS of its band files, with ``water_vapor``, ``max_tier`` and
+    ``impulse_noise``: Landsat has no water vapour band, so ``water_vapor`` is required. The Fmask then runs at 30 m with the
+    brightness temperature (and the cirrus band of OLI) and the sun of the MTL, there is no ``merge`` and the DEM, the flags
+    and ``gswo`` are on the 30 m grid. The Landsat route is equal to FORCE 3.11.00 in the core on synthetic scenes (with
+    FORCE's cloud flags, sun, geography and BRDF factor); it has not yet been compared with a real Landsat scene.
 
     Parameters
     ----------
     safe
         The ``.SAFE`` directory of a Level 1C product (``MTD_MSIL1C.xml`` and one ``GRANULE/<name>/`` with the ``IMG_DATA``), or
         the name of a product (a string that is not an existing directory and ends with ``.SAFE`` or starts with ``S2``, such as
-        the ``product`` column of ``zeit.find_l1c``): it is downloaded to the ``l1c`` cache by ``zeit.download_l1c``.
+        the ``product`` column of ``zeit.find_l1c``): it is downloaded to the ``l1c`` cache by ``zeit.download_l1c``. Or the
+        folder of a Landsat Level 1 product (it has a ``*_MTL.txt``), or what ``zeit.read_landsat_l1`` returns.
     dem
         The digital elevation model, in metres: a raster path, or a DataArray, of any grid and CRS (it is put on the 10 m
         grid of the scene, with ``dem_resampling``), or ``"glo30"``: the Copernicus GLO-30 DEM of the scene, made by
@@ -624,11 +646,11 @@ def level2(
     gswo
         Optional Global Surface Water Occurrence raster (percent) for the Fmask, put on the 20 m grid by nearest neighbour.
     fmask_compat
-        ``True`` reproduces three oddities of the original Fmask 4.7 code; the default corrects them.
+        ``True`` reproduces four oddities of the original Fmask 4.7 code; the default corrects them.
     cloud_buffer
         FORCE's ``CLOUD_BUFFER``, in metres (default 300, FORCE's example value): the width of the "less confident cloud" ring
         (cloud state 1 of the ``qai``) around the confident cloud (state 2). The radius in pixels is ``int(cloud_buffer / 10)``
-        on the 10 m grid and the shape is FORCE's midpoint circle (``zeit.buffer_mask(..., force=True)``). ``0`` has no ring.
+        on the 10 m grid (``/ 30`` on the 30 m one of Landsat) and the shape is FORCE's midpoint circle (``zeit.buffer_mask(..., force=True)``). ``0`` has no ring.
     shadow_buffer
         FORCE's ``SHADOW_BUFFER``, in metres (default 90, FORCE's example value; 0 for no buffer, the default before this was changed): the shadow of the Fmask is
         dilated and the dilated shadow sets the shadow bit of the ``qai``, also on cloud pixels, as FORCE does. The Fmask
@@ -661,10 +683,22 @@ def level2(
         and the sun do not move, as in FORCE. Pixels the shift uncovers, and pixels with no data in a band after the cubic,
         are off (-9999 in ``boa``, bit 0 of the ``qai``). If no shift is found the scene is left as it is (see ``attrs``).
     coreg_band
-        The band of the scene that is matched: one of ``ULTRABLUE BLUE GREEN RED REDEDGE1 REDEDGE2 REDEDGE3 BROADNIR NIR
-        VAPOR CIRRUS SWIR1 SWIR2`` (``BROADNIR`` is B08, ``NIR`` B8A); a 10 m band is best.
+        The band of the scene that is matched. None (default) is ``BROADNIR`` for Sentinel-2 and ``NIR`` for Landsat.
+        Sentinel-2: one of ``ULTRABLUE BLUE GREEN RED REDEDGE1 REDEDGE2 REDEDGE3 BROADNIR NIR VAPOR CIRRUS SWIR1 SWIR2``
+        (``BROADNIR`` is B08, ``NIR`` B8A); a 10 m band is best. Landsat: ``BLUE GREEN RED NIR SWIR1 SWIR2`` (OLI also
+        ``ULTRABLUE`` and ``CIRRUS``).
     coreg_ref_band
         The band of ``reference`` to match, by label or position (the first by default).
+    water_vapor
+        Landsat only, and required there: the precipitable water in cm (a finite number from 0 to 15, FORCE's range of
+        ``WATER_VAPOR``) or the folder with FORCE's ``WVP_*.txt`` tables (its ``DIR_WVPLUT``: the daily table or the monthly
+        climatology of the site nearest to the scene centre, within 1.5 degrees). FORCE with ``WATER_VAPOR = NULL`` uses
+        0 cm, that is, no water vapour correction: ``0`` does the same, but only when it is given. Not for Sentinel-2.
+    max_tier
+        Landsat only (ignored for Sentinel-2): FORCE's ``TIER``. 1 (default) takes L1TP in T1, 2 also T2, 3 also RT.
+    impulse_noise
+        Landsat only (ignored for Sentinel-2): FORCE's impulse noise detection, which only acts on the 8-bit data of TM and
+        ETM+.
 
     Returns
     -------
@@ -679,10 +713,14 @@ def level2(
         ``n_targets`` (valid water, shadow and vegetation dark targets), the Fmask's summary as ``fmask_*`` keys, the time of
         the core (``core_seconds``) and ``provenance``. ``.zeit.save(path)`` and ``.zeit.plot()`` work on it.
 
+        For Landsat: the 30 m grid and the CRS of the band files; ``boa`` has BLUE, GREEN, RED, NIR, SWIR1, SWIR2; ``sensor``
+        is FORCE's ``LND04`` to ``LND09``; there is no ``baseline`` and there are ``product``, ``wrs``, ``tier`` and
+        ``water_vapor_source`` (``"constant"`` or the folder of the tables).
+
     Raises
     ------
     ValueError
-        ``topography=True`` without ``dem``; a ``merge`` that is not ``"regression"``, ``"improphe"`` or ``"starfm"``; a ``coreg_band`` that is not a band; a buffer that is negative, not finite or not a number.
+        ``topography=True`` without ``dem``; a ``merge`` that is not ``"regression"``, ``"improphe"`` or ``"starfm"``; a ``coreg_band`` that is not a band; a buffer that is negative, not finite or not a number. Landsat: no ``water_vapor`` or a wrong one, a ``merge``, a product above ``max_tier``, band files that do not match the MTL. Sentinel-2: a ``water_vapor``.
 
     Notes
     -----
@@ -705,13 +743,24 @@ def level2(
     >>> product = zeit.find_l1c(tile="23LKC", start="2023-07-28", end="2023-07-28")["product"][0]
     >>> l2 = zeit.level2(product, dem="glo30")      # downloads the product and the DEM first
     """
-    import xarray as xr
-    import rioxarray  # noqa: F401  (the .rio accessor)
-    from affine import Affine
+    from ._landsat_l1 import LandsatL1
 
-    _check_merge_coreg(merge, reference, coreg_band)
     if topography and dem is None:
         raise ValueError("zeit.level2: topography=True needs the DEM: pass dem= (a raster in metres), dem=\"glo30\" or topography=False")
+    if isinstance(safe, LandsatL1) or _is_landsat_folder(safe):
+        from ._level2_landsat import landsat_level2
+
+        return landsat_level2(
+            safe, dem, merge=merge, water_vapor=water_vapor, max_tier=max_tier, impulse_noise=impulse_noise, flags=flags,
+            dobrdf=brdf, dotopo=topography, doaod=aod, doenv=adjacency, domulti=multiple_scattering, erase_cloud=erase_cloud,
+            dem_resampling=dem_resampling, n_jobs=n_jobs, fmask=fmask, gswo=gswo, fmask_compat=fmask_compat,
+            reference=reference, coreg_band=coreg_band, coreg_ref_band=coreg_ref_band, cloud_buffer=cloud_buffer,
+            shadow_buffer=shadow_buffer, snow_buffer=snow_buffer)
+    if water_vapor is not None:
+        raise ValueError("zeit.level2: water_vapor is for Landsat only: Sentinel-2 has a water vapour band, which the "
+                         "correction reads")
+    coreg_band = "BROADNIR" if coreg_band is None else coreg_band
+    _check_merge_coreg(merge, reference, coreg_band)
     # a bare name only: a local path that does not exist is a mistake to report (by Safe), not an 800 MB download
     if isinstance(safe, str) and not os.path.isdir(safe) and os.path.basename(safe) == safe and (safe.endswith(".SAFE") or safe.startswith("S2")):
         from ._s2fetch import download_l1c
@@ -727,20 +776,42 @@ def level2(
                          coreg_band=coreg_band, coreg_ref_band=coreg_ref_band,
                          cloud_buffer=cloud_buffer, shadow_buffer=shadow_buffer, snow_buffer=snow_buffer)
     desc = out["desc"]
+    head = {"sensor": str(desc["sensor"]), "baseline": str(desc["baseline"])}
+    return _dataset(out, desc, BOA_BANDS, 2, head, {}, merge, reference, _PROVENANCE)
+
+
+def _is_landsat_folder(path: Any) -> bool:
+    """A directory with a ``*MTL*.txt`` (what ``LandsatL1`` reads) and without the product XML of Sentinel-2."""
+    if not isinstance(path, (str, os.PathLike)) or not os.path.isdir(path):
+        return False
+    p = Path(path)
+    if (p / "MTD_MSIL1C.xml").is_file():
+        return False
+    return any("MTL" in f.name and f.suffix.lower() == ".txt" and f.is_file() for f in p.iterdir())
+
+
+def _dataset(out: Dict[str, Any], desc: Dict[str, Any], bands: Sequence[str], green: int, head: Dict[str, Any],
+             extra: Dict[str, Any], merge: Optional[str], reference: Any, provenance: str):
+    """The Dataset ``level2`` returns, from the dict of the core. ``bands`` are the names of ``boa``, ``green`` the place of
+    the green band in the TOA, ``head`` the attributes after ``datetime`` and ``extra`` those after the common ones."""
+    import xarray as xr
+    import rioxarray  # noqa: F401  (the .rio accessor)
+    from affine import Affine
+
     nr, nc = desc["nrows"], desc["ncols"]
     res = float(desc["res"])
     x = desc["ulx"] + res * (np.arange(nc) + 0.5)
     y = desc["uly"] - res * (np.arange(nr) + 0.5)
     coords = {"y": y, "x": x}
     boa = np.asarray(out["boa"], dtype=np.int16)
-    if boa.shape[0] != len(BOA_BANDS):
-        raise ValueError(f"the correction gave {boa.shape[0]} bands, expected {len(BOA_BANDS)}")
-    data = {"boa": xr.DataArray(boa, dims=("band", "y", "x"), coords={"band": list(BOA_BANDS), **coords})}
+    if boa.shape[0] != len(bands):
+        raise ValueError(f"the correction gave {boa.shape[0]} bands, expected {len(bands)}")
+    data = {"boa": xr.DataArray(boa, dims=("band", "y", "x"), coords={"band": list(bands), **coords})}
     for k in ("qai", "dst", "vzn", "hot", "aod", "wvp"):
         if k in out:
             data[k] = xr.DataArray(np.asarray(out[k], dtype=np.int16), dims=("y", "x"), coords=coords)
     ds = xr.Dataset(data)
-    ds = ds.rio.write_crs(f"EPSG:{int(desc['epsg'])}")
+    ds = ds.rio.write_crs(desc["crs"] if "crs" in desc else f"EPSG:{int(desc['epsg'])}")
     ds = ds.rio.write_transform(Affine(res, 0.0, desc["ulx"], 0.0, -res, desc["uly"]))
     ds["boa"] = ds["boa"].rio.write_nodata(BOA_NODATA)
     ds["boa"].attrs["long_name"] = "bottom of atmosphere reflectance x 10000"
@@ -751,11 +822,12 @@ def level2(
     yr, mo, dy, hh, mi, ss = desc["date"]
     attrs: Dict[str, Any] = dict(
         datetime=f"{int(yr):04d}-{int(mo):02d}-{int(dy):02d}T{int(hh):02d}:{int(mi):02d}:{int(ss):02d}Z",
-        sensor=str(desc["sensor"]), baseline=str(desc["baseline"]),
-        aod_green=float(aod_scene[2]) if aod_scene.size > 2 else float("nan"), aod_map=bool(out["aodmap"]),
+        **head,
+        aod_green=float(aod_scene[green]) if aod_scene.size > green else float("nan"), aod_map=bool(out["aodmap"]),
         water_vapor_cm=float(wvp.mean()) / 1000.0 if wvp.size else float("nan"),
         n_targets=[int(v) for v in out["n_targets"]], core_seconds=float(out["ms"]) / 1e3,
     )
+    attrs.update(extra)
     if merge is not None:
         attrs["merge"] = merge
     if reference is not None:
@@ -766,6 +838,6 @@ def level2(
         v = _plain(v)
         if v is not None:
             attrs[f"fmask_{k}"] = v
-    attrs["provenance"] = _PROVENANCE
+    attrs["provenance"] = provenance
     ds.attrs.update(attrs)
     return ds
