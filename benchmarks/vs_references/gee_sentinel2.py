@@ -46,7 +46,7 @@ def diff(a, b, scale=1.0):
 def collection(ee, site, **kw):
     from zeit.gee.harmonization import get_sentinel2_collection
 
-    return get_sentinel2_collection(region(ee, site), f"{YEAR}-01-01", f"{YEAR + 1}-01-01", scale=RES, **kw)
+    return get_sentinel2_collection(region(ee, site), f"{YEAR}-01-01", f"{YEAR}-12-31", scale=RES, **kw)
 
 
 def masks(ee, site):

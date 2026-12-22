@@ -1,6 +1,7 @@
 import math
 import warnings
 from collections.abc import Mapping
+from datetime import datetime, timedelta
 
 import ee
 
@@ -25,6 +26,15 @@ _HLS_S30_BANDS = ("B2", "B3", "B4", "B8A", "B11", "B12")
 
 # Temporary clear-mask band carried through dense collections for local noise screening.
 _CLEAR_BAND = "zeit_clear"  # Earth Engine refuses band names that start with "_"
+
+
+def _through(end_date):
+    """The end to give ``filterDate``, which leaves its end out, so that the day ``end_date`` (YYYY-MM-DD) is in, as in
+    the STAC builders. Anything else (a date with a time, an ``ee.Date``) is an instant and stays as it is."""
+    try:
+        return (datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+    except (TypeError, ValueError):
+        return end_date
 
 
 def _focal_buffer(mask_img, radius_px: int):
@@ -162,7 +172,7 @@ def get_harmonized_collection(roi: ee.Geometry, start_date: str, end_date: str, 
     Args:
         roi (ee.Geometry): Region of interest.
         start_date (str): Start date (YYYY-MM-DD).
-        end_date (str): End date (YYYY-MM-DD).
+        end_date (str): End date (YYYY-MM-DD), included.
         mask (optional): Classes to mask, as in `apply_cloud_mask` (None: cloud, shadow,
             cirrus and snow, not water; changed in 3.13.0).
         harmonize (str, optional): ``"oli_to_etm"`` adjusts Landsat 8/9 to ETM+ and
@@ -201,16 +211,16 @@ def get_harmonized_collection(roi: ee.Geometry, start_date: str, end_date: str, 
             return image.updateMask(fill_ok).addBands(clear.unmask(0).toFloat().rename(_CLEAR_BAND), overwrite=True)
         return apply_cloud_mask(image, mask, buffer=buffer, scale=eff_scale)
 
-    l8 = ee.ImageCollection("LANDSAT/LC08/C02/T1_L2").filterBounds(roi).filterDate(start_date, end_date)
-    l9 = ee.ImageCollection("LANDSAT/LC09/C02/T1_L2").filterBounds(roi).filterDate(start_date, end_date)
+    l8 = ee.ImageCollection("LANDSAT/LC08/C02/T1_L2").filterBounds(roi).filterDate(start_date, _through(end_date))
+    l9 = ee.ImageCollection("LANDSAT/LC09/C02/T1_L2").filterBounds(roi).filterDate(start_date, _through(end_date))
 
     selected_oli = common_bands + ([_CLEAR_BAND] if keep_clear_band else [])
     oli = l8.merge(l9).map(masked).select(selected_oli).map(lambda img: img.toFloat())
     if harmonize == "oli_to_etm":
         oli = oli.map(adjust)
 
-    l5 = ee.ImageCollection("LANDSAT/LT05/C02/T1_L2").filterBounds(roi).filterDate(start_date, end_date)
-    l7 = ee.ImageCollection("LANDSAT/LE07/C02/T1_L2").filterBounds(roi).filterDate(start_date, end_date)
+    l5 = ee.ImageCollection("LANDSAT/LT05/C02/T1_L2").filterBounds(roi).filterDate(start_date, _through(end_date))
+    l7 = ee.ImageCollection("LANDSAT/LE07/C02/T1_L2").filterBounds(roi).filterDate(start_date, _through(end_date))
     
     def rename_etm(image: ee.Image) -> ee.Image:
         etm_bands = ['SR_B1', 'SR_B2', 'SR_B3', 'SR_B4', 'SR_B5', 'SR_B7']
@@ -522,7 +532,7 @@ def get_sentinel2_collection(
             stacklevel=2,
         )
 
-    s2 = ee.ImageCollection(_S2_COLLECTION).filterBounds(roi).filterDate(start_date, end_date)
+    s2 = ee.ImageCollection(_S2_COLLECTION).filterBounds(roi).filterDate(start_date, _through(end_date))
     mask_none = mask is not None and cfg["mask"] == ()
     if effective_cloud in ("cs_plus", "both") and not mask_none:
         cs_plus = ee.ImageCollection(_CS_PLUS_COLLECTION)
@@ -653,13 +663,13 @@ def get_hls_collection(
     l30 = (
         ee.ImageCollection(_HLS_L30_COLLECTION)
         .filterBounds(roi)
-        .filterDate(start_date, end_date)
+        .filterDate(start_date, _through(end_date))
         .map(lambda img: _prepare(img, _HLS_L30_BANDS, "L30"))
     )
     s30 = (
         ee.ImageCollection(_HLS_S30_COLLECTION)
         .filterBounds(roi)
-        .filterDate(start_date, end_date)
+        .filterDate(start_date, _through(end_date))
         .map(lambda img: _prepare(img, _HLS_S30_BANDS, "S30"))
     )
     return l30.merge(s30).sort("system:time_start")

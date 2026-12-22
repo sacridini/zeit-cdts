@@ -31,7 +31,7 @@ Builds a lazy, Dask-backed `xarray.DataArray` from a STAC catalog. It searches t
 | `bbox` | `list` | `None` | `[min_lon, min_lat, max_lon, max_lat]` in EPSG:4326. |
 | `vector_path` | `str` | `None` | Vector file (Shapefile, GeoJSON) whose bounds define the area. |
 | `tiles` | `list[str]` | `None` | Sentinel-2 MGRS tiles (`"22JFQ"`) or Landsat WRS-2 path/rows (`"215065"`). |
-| `start_date`, `end_date` | `str` | `"2020-01-01"`, `"2020-12-31"` | Date range, `YYYY-MM-DD`. |
+| `start_date`, `end_date` | `str` | `"2020-01-01"`, `"2020-12-31"` | Date range, `YYYY-MM-DD`, both days included. |
 | `cloud_cover_max` | `int` | `30` | Maximum scene cloud cover, in percent (metadata filter). |
 | `bands` | `list[str]` | `None` | Assets to load, e.g. `["red", "nir"]`. For HLS, band roles (`coastal`, `blue`, `green`, `red`, `nir`, `swir1`, `swir2`) are read from each product's own asset (the NIR is L30's `B05` and S30's `B8A`) and keep the role's name; with both products, roles are required. |
 | `apply_cloud_mask` | `bool` | `None` | Load the QA band (`scl` for Sentinel-2, `qa_pixel` for Landsat, `Fmask` for HLS) and mask what `mask` says. `None` (default): masks when the collection has a known QA band; collections without one (MODIS, Sentinel-1...) are left as they are, without a warning. `False` does not load the QA band at all. `False` together with `mask` is an error. |
@@ -313,7 +313,7 @@ Builds harmonised Landsat 5/7/8/9, Sentinel-2 L2A (`COPERNICUS/S2_SR_HARMONIZED`
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `roi` | `str`, `list`, file path, GeoDataFrame or `ee.Geometry` | required | A Landsat WRS-2 path/row (`"217/076"`, Landsat only), an MGRS tile (`"23KPQ"`, Sentinel-2 and HLS only), a bbox `[min_lon, min_lat, max_lon, max_lat]`, a vector or raster file, a GeoDataFrame / shapely geometry, or an `ee.Geometry`. Local inputs are read offline; their bounding box is downloaded. |
-| `start_date`, `end_date` | `str` | required | Date range, `YYYY-MM-DD`. |
+| `start_date`, `end_date` | `str` | required | Date range, `YYYY-MM-DD`, both days included. |
 | `out_dir` | `str` | required | Output folder (for `"drive"`, used to name the exports). |
 | `method` | `str` | `"auto"` | `"auto"` (direct, Drive when needed), or force `"direct"` / `"drive"`. |
 | `composite_type` | `str` | `"annual"` | `"annual"` medoid composites (LandTrendr), `"dense"` (every observation, CCDC; writes a `Sensor` column in `hls_dates.csv` for HLS) or `"stm"` (spectral temporal metrics per year). For Sentinel-2, all three join the granules of the same date and orbit first, so an overpass counts once where MGRS tiles overlap. |
@@ -376,7 +376,7 @@ Exports annual medoid composites (Landsat 5/7/8/9, Sentinel-2 L2A with Cloud Sco
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `roi` | `str`, `tuple`, `list` or `ee.Geometry` | required | WRS-2 path/row (Landsat only), MGRS tile (Sentinel-2 and HLS only), bbox, file path, or `ee.Geometry`, as in [`download_gee_timeseries`](#download_gee_timeseries). |
-| `start_date`, `end_date` | `str` | required | Date range, `YYYY-MM-DD`. |
+| `start_date`, `end_date` | `str` | required | Date range, `YYYY-MM-DD`, both days included. |
 | `out_dir` | `str` | required | Local folder where finished GeoTIFFs are saved. |
 | `tile_label` | `str` | required | Short label used to name the exported files in Drive and `out_dir`. |
 | `indices` | `list` | `None` | Indices and SR bands to export, as in [`download_gee_timeseries`](#download_gee_timeseries). Default: the six reflective bands. |

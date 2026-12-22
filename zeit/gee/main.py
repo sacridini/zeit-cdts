@@ -317,7 +317,7 @@ def download_gee_timeseries_drive(
     Args:
         roi: Region of interest: a Landsat WRS-2 tile id ('217/076'), a
             (min_lon, min_lat, max_lon, max_lat) bbox, or an ee.Geometry.
-        start_date, end_date (str): YYYY-MM-DD.
+        start_date, end_date (str): YYYY-MM-DD, both included.
         out_dir (str): Local directory to save the downloaded GeoTIFFs.
         tile_label (str): Identifier (e.g. "214_064") used to prefix filenames
             and the Drive export description, so concurrent tiles don't collide.
@@ -458,7 +458,7 @@ def download_gee_timeseries(
             bounding box), a (min_lon, min_lat, max_lon, max_lat) bbox, or an
             ee.Geometry.
         start_date (str): Start date (YYYY-MM-DD).
-        end_date (str): End date (YYYY-MM-DD).
+        end_date (str): End date (YYYY-MM-DD), included.
         out_dir (str): Output directory to save the files.
         method (str): Download method passed to download_gee_image: 'auto' (default;
             tiled direct download, falling back to Drive export for very large or

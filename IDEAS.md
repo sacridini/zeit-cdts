@@ -5324,7 +5324,7 @@ Implementado em `zeit.gee.harmonization`: `apply_sentinel2_cs_plus_mask`, `apply
   Agora, `qualityMosaic`: 100 % iguais à observação mais próxima da mediana do próprio GEE.
 - A mediana do GEE não é a do numpy (diferença média de 50 DN do Landsat): o medoide coincide com o calculado em numpy em 77 % dos pixels.
 - `tests/test_gee_medoid.py` calcula em numpy com as regras do GEE e falha no código antigo. Os testes de antes só simulavam as chamadas.
-- Ainda exclusivo: o `end_date` do `download_gee_timeseries` (o `filterDate` do GEE). Com `"2023-12-31"`, o dia 31 fica de fora.
+- O `end_date` do GEE também era exclusivo (o `filterDate`): com `"2023-12-31"`, o dia 31 ficava de fora. Agora é inclusivo, como no STAC.
 
 ### As duas medições no Earth Engine (2026-12-22, sem release) — **Feito**
 
