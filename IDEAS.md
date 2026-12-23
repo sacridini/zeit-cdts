@@ -5494,7 +5494,7 @@ mesmo dia ou de um dia próximo (revisita do WPM: 31 dias; em um ano de cenas so
 - **32e: máscara de nuvem sem SWIR** (própria, a definir; ver se o INPE tem uma).
 - **32f: fusão** com `zeit.pansharpen` sobre as bandas corrigidas, e a documentação (tutorial e API).
 
-## Fase 33: Sentinel-1, da leitura ao mapa de mudança (pedido de 2026-12-23)
+## Fase 33: Sentinel-1, da leitura ao mapa de mudança (pedido de 2026-12-23) — 33a a 33e **Feito** (3.16.0)
 
 Objetivo: carregar uma órbita, filtrar o speckle, detectar a mudança e exportar, com as mesmas funções de
 sempre. O radar vê através das nuvens, e a série regular dele completa a óptica onde chove o ano todo.
