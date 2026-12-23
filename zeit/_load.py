@@ -19,6 +19,7 @@ import rasterio
 import rioxarray  # noqa: F401  (registers the .rio accessor)
 import xarray as xr
 
+from ._nodata import nodata_of
 from ._time import dates_from_labels, find_date, to_datetime_index
 from ._qa import normalize_mask as qa_mask_classes
 from .qc import QA_RULES, _normalize_force_flags, qa_mask
@@ -1019,7 +1020,7 @@ def _clip(da: xr.DataArray, region: Any) -> xr.DataArray:
 def _mask(da: xr.DataArray, masked: Union[bool, str]) -> xr.DataArray:
     if masked is False:
         return da
-    nodata = da.rio.nodata
+    nodata = nodata_of(da)
     is_float = np.issubdtype(da.dtype, np.floating)
     if masked == "auto" and not is_float:
         return da

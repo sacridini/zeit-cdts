@@ -36,6 +36,8 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from ._nodata import nodata_of
+
 NO_CHANGE, CHANGE = "no change", "change"
 _EARTH_RADIUS = 6371007.181   # authalic radius, metres
 ESTIMATORS = ("direct", "difference", "ratio")
@@ -72,7 +74,7 @@ def _raw_map(data: Any, nodata: Any) -> Tuple[xr.DataArray, Any]:
         raise ValueError(f"expected a map with dims (y, x), got {da.dims}")
     da = da.transpose("y", "x")
     if nodata == "auto":
-        nodata = da.rio.nodata
+        nodata = nodata_of(da)
     if nodata is not None and isinstance(nodata, float) and np.isnan(nodata):
         nodata = None
     return da, nodata

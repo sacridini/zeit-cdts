@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional, Sequence, Union
 
 import numpy as np
 
+from .._nodata import nodata_of
 from ._data import Frames, prepare
 from ._style import Style, infer_style
 
@@ -187,7 +188,7 @@ def style_for(frames: Frames, *, kind=None, cmap=None, vmin=None, vmax=None, cla
     da = frames.da
     stored = None
     try:
-        stored = da.rio.nodata
+        stored = nodata_of(da)
     except Exception:  # noqa: BLE001 - no rioxarray georeferencing on this array
         stored = None
     if isinstance(nodata, str):

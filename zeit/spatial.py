@@ -11,6 +11,7 @@ import numpy as np
 from scipy import ndimage
 from scipy.ndimage import uniform_filter
 
+from ._nodata import nodata_of
 from ._threads import resolve
 
 
@@ -116,7 +117,7 @@ def apply_mmu_filter(data: Any, mmu_pixels: int = 11, *, nodata: Any = "auto") -
     if values.ndim != 2:
         raise ValueError(f"apply_mmu_filter takes a single map (y, x), got shape {values.shape}")
     if nodata == "auto":
-        stored = da.rio.nodata if da is not None else None
+        stored = nodata_of(da) if da is not None else None
         nodata = stored if stored is not None else (np.nan if np.issubdtype(values.dtype, np.floating)
                                                     and np.isnan(values).any() else 0)
     empty = np.isnan(values) if (isinstance(nodata, float) and np.isnan(nodata)) else (values == nodata)
@@ -131,7 +132,7 @@ def apply_mmu_filter(data: Any, mmu_pixels: int = 11, *, nodata: Any = "auto") -
 def _classes_in(values: np.ndarray, da, nodata: Any):
     """(float values with NaN where missing, the NoData to put back or None)."""
     if nodata == "auto":
-        nodata = da.rio.nodata if da is not None and hasattr(da, "rio") else None
+        nodata = nodata_of(da) if da is not None and hasattr(da, "rio") else None
     out = values.astype(np.float64)
     if nodata is not None and not (isinstance(nodata, float) and np.isnan(nodata)):
         out[values == nodata] = np.nan
@@ -428,8 +429,8 @@ def apply_bayesian_filter(probs: Any, window_size: int = 3) -> Any:
 def _to_float64_map(values: np.ndarray, da) -> np.ndarray:
     """Convert array to contiguous float64, turning stored DataArray NoData into NaN."""
     arr = np.asarray(values, dtype=np.float64)
-    if da is not None and hasattr(da, "rio") and da.rio.nodata is not None:
-        nodata = da.rio.nodata
+    if da is not None and hasattr(da, "rio") and nodata_of(da) is not None:
+        nodata = nodata_of(da)
         if not (isinstance(nodata, float) and np.isnan(nodata)):
             arr = np.where(values == nodata, np.nan, arr)
     return np.ascontiguousarray(arr, dtype=np.float64)
@@ -450,8 +451,8 @@ def _prepare_sample_mask(mask: Any, shape):
         eligible = np.isfinite(m_vals) & (m_vals != 0)
     else:
         raise ValueError(f"mask must be a boolean or numeric array, got dtype {m_vals.dtype}")
-    if m_da is not None and hasattr(m_da, "rio") and m_da.rio.nodata is not None:
-        nodata = m_da.rio.nodata
+    if m_da is not None and hasattr(m_da, "rio") and nodata_of(m_da) is not None:
+        nodata = nodata_of(m_da)
         if not (isinstance(nodata, float) and np.isnan(nodata)):
             eligible = eligible & (m_vals != nodata)
     return np.ascontiguousarray(eligible, dtype=np.uint8)

@@ -18,6 +18,7 @@ from rasterio.transform import Affine
 from rasterio.windows import Window
 
 from ._load import RASTER_EXTENSIONS, TIME_TAG
+from ._nodata import nodata_of
 
 _XARRAY_EXTENSIONS = (".nc", ".nc4", ".zarr")
 
@@ -397,7 +398,7 @@ def _prepare(data: Any, path: Path, *, like: Any, crs: Any, transform: Optional[
                       "the raster is written in pixel coordinates.", UserWarning, stacklevel=4)
 
     if nodata is None and da is not None:
-        nodata = da.rio.encoded_nodata if da.rio.encoded_nodata is not None else da.rio.nodata
+        nodata = nodata_of(da, encoded=True)
     out_dtype, nodata = _out_dtype(array, dtype, nodata)
 
     path.parent.mkdir(parents=True, exist_ok=True)

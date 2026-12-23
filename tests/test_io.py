@@ -301,6 +301,23 @@ def test_a_cube_with_attributes_the_format_cannot_hold_is_written(ndvi, tmp_path
     assert cube.attrs == before and cube.attrs["spec"] is spec and cube["x"].attrs["spec"] is spec
 
 
+def test_an_integer_map_made_from_a_float_cube_is_written(tmp_path):
+    """``(cube < x).astype("uint8")`` keeps the cube's NaN nodata, which no integer can hold."""
+    cube = xr.DataArray(np.array([[1.0, np.nan], [3.0, 4.0]], "float32"), dims=("y", "x"),
+                        coords={"y": [15.0, 5.0], "x": [5.0, 15.0]}).rio.write_crs(32720)
+    for where in ("attrs", "encoding"):
+        mask = cube.rio.write_nodata(np.nan, encoded=where == "encoding")
+        attrs, encoding = dict(mask.attrs), dict(mask.encoding)
+        mask = (mask > 2).astype("uint8")
+        mask.attrs, mask.encoding = attrs, encoding
+        with rasterio.open(save_raster(mask, tmp_path / f"{where}.tif")) as src:
+            assert src.nodata is None and src.dtypes == ("uint8",)
+            np.testing.assert_array_equal(src.read(1), [[0, 0], [1, 1]])
+        np.testing.assert_array_equal(zeit.mmu_sieve(mask, 1), [[0, 0], [1, 1]])
+        polygons = zeit.polygonize(mask, min_pixels=1)
+        assert float(polygons[polygons.value == 1].area.sum()) == 200
+
+
 def test_validate_warnings(tmp_path):
     array = np.random.rand(2, 5, 5).astype(np.float32)
     path = write_stack(tmp_path / "small.tif", array)
