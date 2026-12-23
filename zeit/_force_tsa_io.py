@@ -19,10 +19,10 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from ._force_ard import FORCE_SENSORS, _CUM, _DEFINITION, _force_doy, read_datacube_definition
+from ._force_ard import FORCE_RADAR, FORCE_SENSORS, _CUM, _DEFINITION, _force_doy, read_datacube_definition
 
 _NODATA = -9999
-_SCALE = "10000.000"                  # FORCE copies the scale of the ARD into every product (brick_io: "Scale")
+_SCALE = "10000.000"                  # FORCE sets this scale on every ARD and copies it into the products (radar: left out here)
 _BLEND = "BLEND"
 
 TREND_BANDS = ("MEAN", "OFFSET", "SLOPE", "PCT_GAIN", "ABS_GAIN", "RSQ", "SIG", "RMSE", "MAE", "MAXRES", "NUM", "LENGTH")
@@ -66,7 +66,8 @@ def target_sensor(sensors: Any) -> str:
     FORCE does not derive it: ``TARGET_SENSOR`` is a parameter, a key of ``sensors.json`` whose bands are the ones the input
     sensors have in common. This is the choice for the usual cases: one sensor is its own target (``SEN2A``, ``LND08``);
     several of one family are the generic sensor of the family (``SEN2L``, ``LNDLG``, ``MODIS``); Landsat, Sentinel-2 and
-    MODIS mixed have the six Landsat bands in common, which is ``LNDLG``. Any other combination needs ``target=``.
+    MODIS mixed have the six Landsat bands in common, which is ``LNDLG``. Several radar sensors are ``FULLP`` (VV, VH, HH,
+    HV), ``VVVHP`` (VV, VH) if that one is among them. Any other combination needs ``target=``.
     """
     names: List[str] = []
     for s in ([sensors] if isinstance(sensors, str) else list(sensors)):
@@ -80,6 +81,8 @@ def target_sensor(sensors: Any) -> str:
         raise ValueError("no sensors to name the target of the files: pass target=")
     if len(names) == 1:
         return names[0]
+    if all(n in FORCE_RADAR for n in names):                # FORCE needs a target with the bands they share
+        return "VVVHP" if "VVVHP" in names else "FULLP"
     if all(n in _SEN2_NAMES for n in names):
         return "SEN2L"
     if all(n in _LANDSAT_NAMES for n in names):
@@ -720,6 +723,10 @@ def _prepare(product: Any, root: Any, *, name: Optional[str], index: Optional[st
                 units.append(_trend_unit(ds, pname, index, counter, True, s))
             else:
                 units.append(_trend_unit(ds, pname, index, counter))
+
+    if target in FORCE_RADAR:                    # FORCE writes the optical 10000 here too, but the radar ARD has no such scale
+        for band in (band for u in units for o in u.outputs for band in o.meta):
+            band.pop("Scale", None)
 
     return _Job(root=root, units=units, layout=layout, dates=dates, doy=doy, target=target, index=index, g=g, n=n, res=res,
                 counter=counter, subfolders=subfolders)

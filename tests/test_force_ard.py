@@ -11,7 +11,7 @@ import xarray as xr
 from rasterio.transform import from_origin
 
 import zeit
-from zeit._force_ard import FORCE_SENSORS, read_datacube_definition
+from zeit._force_ard import FORCE_RADAR, FORCE_SENSORS, read_datacube_definition
 
 # datacube-definition.prj as FORCE 3.11.00 writes it (write_datacube_def, cube-cl.c), here with 8 x 8 pixel tiles
 WKT = ('PROJCS["WGS 84 / UTM zone 33N",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,'
@@ -358,7 +358,103 @@ def test_sensor_table_is_forces():
     if path is None:
         pytest.skip("FORCE's source (misc/runtime-data/sensors.json) is not here; set FORCE_SRC")
     sensors = json.loads(path.read_text())
-    optical = {k: v for k, v in sensors.items() if not k.startswith(("S1", "VV", "FULL"))}
-    assert set(optical) == set(FORCE_SENSORS)
+    assert set(sensors) == set(FORCE_SENSORS)
+    assert set(FORCE_RADAR) == {k for k in sensors if k.startswith(("S1", "VV", "FULL"))}
     for key, (name, bands) in FORCE_SENSORS.items():
         assert sensors[key]["name"] == name and tuple(sensors[key]["band_names"]) == bands, key
+
+
+# ---- radar (SIG, no quality file) -------------------------------------------------------------------------------------------
+
+RADAR_DATES = ["20180105", "20180117", "20180129", "20180210"]
+
+
+@pytest.fixture(scope="module")
+def radar(tmp_path_factory):
+    """One tile of S1AID, 2 bands (VV, VH) of dB x 100: VV no data in one pixel, VH in another, on the first date."""
+    root = tmp_path_factory.mktemp("radar")
+    (root / "datacube-definition.prj").write_text(DEFINITION)
+    folder = root / "X0000_Y0000"
+    folder.mkdir()
+    rng = np.random.default_rng(3)
+    data = []
+    for i, d in enumerate(RADAR_DATES):
+        sig = np.stack([rng.integers(-2000, 200, (N, N)), rng.integers(-2800, -800, (N, N))]).astype(np.int16)
+        if i == 0:
+            sig[0, 0, 0] = -9999
+            sig[1, 1, 1] = -9999
+        _write(folder / f"{d}_LEVEL2_S1AID_SIG.tif", sig, 0, 0, -9999)
+        data.append(sig)
+    return root, np.stack(data)
+
+
+def test_radar_reads_sig_as_in_the_files(radar):
+    root, sig = radar
+    for kw in ({}, {"sensors": ["S1AID"]}, {"product": "SIG", "quality": "NULL"}):
+        c = zeit.load_force_ard(root, **kw)
+        assert list(c.band.values) == ["VV", "VH"] and c.dtype == np.float32 and c.name == "sig"
+        assert "scale" not in c.attrs and "units" not in c.attrs
+        assert c.attrs["product"] == "SIG" and c.attrs["quality"] == "NULL" and c.attrs["sensors"] == ["S1AID"]
+        both = (sig == -9999).any(axis=1, keepdims=True)                 # a no data in one band read drops both
+        np.testing.assert_array_equal(c.values, np.where(both, np.nan, sig.astype(np.float32)))
+    np.testing.assert_array_equal(zeit.load_force_ard(root, chunks=None).values, c.values)
+
+
+def test_radar_no_data_of_the_bands_read(radar):
+    root, sig = radar
+    vv = zeit.load_force_ard(root, bands=["VV"]).values[0, 0]
+    assert np.isnan(vv[0, 0]) and vv[1, 1] == sig[0, 0, 1, 1]           # VH's no data does not drop VV alone
+    both = zeit.load_force_ard(root, bands=["VV", "VH"]).values[0, 0]
+    assert np.isnan(both[1, 1])
+    open_qai = zeit.load_force_ard(root, flags=["CLOUD_OPAQUE"]).values  # NODATA not screened: per band only
+    assert open_qai[0, 0, 1, 1] == sig[0, 0, 1, 1] and np.isnan(open_qai[0, 1, 1, 1])
+
+
+def test_radar_noise_filter_and_nodata_from_the_file(radar, tmp_path):
+    root, sig = radar
+    c = zeit.load_force_ard(root, bands=["VH"], above_noise=3, below_noise=1)
+    assert c.attrs["noise_band"] == "VH"
+    (tmp_path / "datacube-definition.prj").write_text(DEFINITION)
+    folder = tmp_path / "X0000_Y0000"
+    folder.mkdir()
+    other = np.where(sig[0] == -9999, -32768, sig[0]).astype(np.int16)
+    _write(folder / "20180105_LEVEL2_S1AID_SIG.tif", other, 0, 0, -32768)
+    got = zeit.load_force_ard(tmp_path).values
+    np.testing.assert_array_equal(got[0], zeit.load_force_ard(root).values[0])
+    _write(folder / "20180105_LEVEL2_S1AID_SIG.tif", other, 0, 0, None)
+    with pytest.raises(ValueError, match="no data value"):
+        zeit.load_force_ard(tmp_path)
+
+
+def test_radar_refusals(radar, ard):
+    root, _ = radar
+    with pytest.raises(ValueError, match="not in the files"):
+        zeit.load_force_ard(root, bands=["HH"])
+    with pytest.raises(ValueError, match="no band in common"):
+        zeit.load_force_ard(root, sensors=["S1AID", "SEN2A"])
+    with pytest.raises(ValueError, match="no BOA"):
+        zeit.load_force_ard(root, sensors=["S1AID"], product="BOA", quality="QAI")
+    with pytest.raises(FileNotFoundError, match="QAI"):
+        zeit.load_force_ard(root, quality="QAI")
+
+
+def test_optical_ignores_radar_files_and_other_products(ard, tmp_path):
+    (tmp_path / "datacube-definition.prj").write_text(DEFINITION)
+    folder = tmp_path / "X0000_Y0000"
+    folder.mkdir()
+    boa = np.full((6, N, N), 100, np.int16)
+    boa[0, 0, 0] = -9999
+    boa[1, 1, 1] = -9999
+    _write(folder / "20180105_LEVEL2_LND08_BOA.tif", boa, 0, 0, -9999)
+    _write(folder / "20180105_LEVEL2_LND08_QAI.tif", np.zeros((1, N, N), np.int16), 0, 0, 1)
+    _write(folder / "20180105_LEVEL2_S1AID_SIG.tif", np.zeros((2, N, N), np.int16), 0, 0, -9999)
+    c = zeit.load_force_ard(tmp_path)
+    assert c.attrs["sensors"] == ["LND08"] and c.attrs["scale"] == 10000.0 and c.name == "boa"
+    assert "product" not in c.attrs and float(c.values[0, 1, 0, 0]) == 100         # the QAI decides, band by band
+    n = zeit.load_force_ard(tmp_path, quality="NULL")                               # no QAI: any band read
+    assert np.isnan(n.values[0, :, 0, 0]).all() and np.isnan(n.values[0, :, 1, 1]).all()
+    assert n.attrs["quality"] == "NULL" and n.attrs["scale"] == 10000.0
+    _write(folder / "20180105_LEVEL2_LND08_TOA.tif", boa, 0, 0, -9999)
+    _write(folder / "20180105_LEVEL2_LND08_INF.tif", np.zeros((2, N, N), np.int16), 0, 0, -9999)
+    t = zeit.load_force_ard(tmp_path, product="TOA", quality="INF")
+    assert t.name == "toa" and t.sizes["time"] == 1

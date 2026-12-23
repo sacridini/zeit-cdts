@@ -159,6 +159,8 @@ tsi = zeit.interpolate(ndvi, "rbf", step=16, calendar="force")
 
 The result is equal, value for value, to calling `qa_mask`, `screen_noise` and `.where(keep)` by hand on the same files. **Which band the filter reads follows `bands`**, as in FORCE: the shortest wavelength of the bands loaded (red for `bands=["RED", "NIR"]`, which is `INDEX = NDVI`; blue when `bands=None` or `EVI`); `noise_band="RED"` chooses it. Two sensors on one day (Sentinel-2A and 2B) stay two observations, as in FORCE.
 
+**Sentinel-1.** A `.prm` with radar `SENSORS` (`S1AID`, `S1BID`...), `PRODUCT_TYPE_MAIN = SIG`, `PRODUCT_TYPE_QUALITY = NULL` and `INDEX` among `VV`, `VH`, `HH`, `HV` runs with `zeit.force_tsa` too. There is no QAI: an observation is dropped where any band the indices use is no data. The values are those of the files (FORCE defines no scale for them). Without `TARGET_SENSOR`, one sensor is its own target and several are `FULLP` (`VVVHP` if it is one of them). The TSS equals `force-higher-level`'s on a synthetic cube ([the comparison](../benchmarks/vs-originals.md#force-tsa)).
+
 | `.prm` parameter | `load_force_ard` |
 | :--- | :--- |
 | `DIR_LOWER` | `root` |
@@ -274,10 +276,10 @@ cube = zeit.load_force_ard(root='ard', sensors=['SEN2A'], start='2018-01-01', en
 | `RESOLUTION` | runs | `10.0` | must be the pixel size of the ARD (checked when it runs); FORCE would resample (nearest) |
 | `REDUCE_PSF` | refused | `FALSE` | the point-spread-function degradation of finer data to RESOLUTION is not implemented |
 | `USE_L2_IMPROPHE` | refused | `FALSE` | the ImproPhe-enhanced Level 2 products are not read |
-| `SENSORS` | runs | (required) | sensors= of load_force_ard (optical sensors of FORCE's sensors.json) |
+| `SENSORS` | runs | (required) | sensors= of load_force_ard (sensors of FORCE's sensors.json, optical or radar, not both) |
 | `TARGET_SENSOR` | runs | `NULL` | target= of save_force_tsa (the <TARGET> of the file names); derived from SENSORS when missing |
-| `PRODUCT_TYPE_MAIN` | refused | `BOA` | load_force_ard reads the BOA files only |
-| `PRODUCT_TYPE_QUALITY` | refused | `QAI` | load_force_ard reads the QAI files only (no NULL, no INF) |
+| `PRODUCT_TYPE_MAIN` | runs | `BOA` | product= of load_force_ard (the files with this in their names; radar ARD is SIG) |
+| `PRODUCT_TYPE_QUALITY` | runs | `QAI` | quality= of load_force_ard (NULL: no quality file, only the no data of the files) |
 | `READ_ERROR_PRIMARY` | runs | `SKIP` | SKIP: a tile that fails is reported and the batch goes on; STOP: the batch stops |
 | `SPECTRAL_ADJUST` | runs | `FALSE` | zeit.spectral_adjust after the filters, as FORCE |
 | `SCREEN_QAI` | runs | `NODATA CLOUD_OPAQUE CLOUD_BUFFER CLOUD_CIRRUS CLOUD_SHADOW SNOW SUBZERO SATURATION` | flags= of load_force_ard (zeit.qa_mask(..., 'force', flags=)) |

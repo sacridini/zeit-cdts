@@ -5612,11 +5612,23 @@ sempre. O radar vê através das nuvens, e a série regular dele completa a ópt
   da banda. Uma pilha densa com ids diferentes abria quase toda NaN (9 datas x 18 bandas em vez de 9 x 2). Corrigido em
   `_time.py` para todos os sensores.
 
-### 33e: o Sentinel-1 no `load_force_ard`
+### 33e: o Sentinel-1 no `load_force_ard` — **Feito** (2026-12-23)
 
 - As entradas de radar do `sensors.json` do FORCE, que hoje o `_force_prm.py` recusa (`_RADAR`). Ver no código do
   FORCE como ele lê esses arquivos (nome do produto, escala, sem QAI) antes de definir a API.
 - **Aceite:** a TSS do `force-higher-level` igual à do Zeit num ARD de radar.
+
+**O que foi feito:**
+- `load_force_ard` lê o radar: arquivos `SIG`, sem arquivo de qualidade, com `product=` e `quality=` novos
+  (`PRODUCT_TYPE_MAIN` e `PRODUCT_TYPE_QUALITY`). Como no FORCE, o nodata de **qualquer banda lida** derruba a observação.
+  A leitura óptica não mudou.
+- Os `.prm` da TSA com sensores de radar rodam no `zeit.force_tsa` (INDEX = VV, VH, HH ou HV).
+- O FORCE não define a escala do ARD de radar: o cubo sai com os valores do arquivo, sem `attrs["scale"]`. Ele grava
+  `Scale = 10000` também nos produtos de radar, o que é falso ali: o Zeit deixa o campo de fora.
+- **Comparação** (`force_radar.sh` e `force_radar.py`, cubo sintético de 60x60, 122 datas, S1AID e S1BID): **TSS idêntica**
+  em todas as configurações, com e sem o filtro de ruído. Com RBF, TSI, STM e dobras diferem em 1 em poucos valores (9 e
+  13 de 162.000 na TSI), pelo float32 do FORCE: um port da aritmética dele dá a TSI exata.
+- Não foi testado com um ARD real de Sentinel-1: o FORCE não gera esses arquivos.
 
 ### 33f: GRD para RTC local — **só se pedida**
 

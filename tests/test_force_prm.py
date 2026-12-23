@@ -162,9 +162,6 @@ REFUSED = [
     ("ADAPTIVE_RANGE = TRUE\nDIR_ADAPTIVE_RANGE = /a\nBASE_ADAPTIVE_RANGE = a.tif b.tif\n", "DIR_ADAPTIVE_RANGE"),
     ("INDEX = SMA\nFILE_ENDMEM = /e.txt\n", "INDEX"),
     ("INDEX = NDVI SMA\nOUTPUT_RMS = TRUE\nFILE_ENDMEM = /e.txt\nSMA_SUM_TO_ONE = FALSE\n", "OUTPUT_RMS"),
-    ("PRODUCT_TYPE_MAIN = REF\n", "PRODUCT_TYPE_MAIN"),
-    ("PRODUCT_TYPE_QUALITY = NULL\n", "PRODUCT_TYPE_QUALITY"),
-    ("SENSORS = S1AIA\n", "SENSORS"),
     ("READ_ERROR_PRIMARY = YOLO\n", "READ_ERROR_PRIMARY"),
     ("INDEX = kNDVI\n", "INDEX"),
     ("INDEX = NDVIre1n\n", "INDEX"),
@@ -416,6 +413,52 @@ def test_force_docs_template_and_legacy_tutorial():
         assert p.legacy
         assert "CHUNK_SIZE" in p.defaulted
         assert any("older than 3.11" in n for n in p.notes)
+
+
+# ---- radar -------------------------------------------------------------------------------------------------------------------
+
+RADAR = ("SENSORS = S1AID S1BID\nINDEX = VV VH\nPRODUCT_TYPE_MAIN = SIG\nPRODUCT_TYPE_QUALITY = NULL\n"
+         "TARGET_SENSOR = S1AID\n")
+
+
+def test_radar_plan_reads_sig_without_quality():
+    plan = plan_force_tsa(_read(RADAR + "ABOVE_NOISE = 3\n"))
+    assert plan.load.args["product"] == "SIG" and plan.load.args["quality"] == "NULL"
+    assert plan.load.args["bands"] == ["VV", "VH"] and plan.load.args["noise_band"] == "VV"
+    assert [p.name for p in plan.indices] == ["VV", "VH"] and plan.write_args["target"] == "S1AID"
+    one = plan_force_tsa(_read(RADAR.replace("VV VH", "VH") + "ABOVE_NOISE = 3\n"))
+    assert one.load.args["bands"] == ["VH"] and one.load.args["noise_band"] == "VH"
+
+
+def test_radar_target_sensor_is_derived_and_checked():
+    base = BASE.replace("SENSORS = SEN2A SEN2B\n", "SENSORS = S1AID S1BID\n").replace("INDEX = NDVI", "INDEX = VV")
+    assert plan_force_tsa(_read(base=base)).write_args["target"] == "FULLP"
+    assert plan_force_tsa(_read("SENSORS = S1AID VVVHP\n", base=base)).write_args["target"] == "VVVHP"
+    with pytest.raises(ForcePrmError, match="TARGET_SENSOR"):
+        _read(RADAR.replace("= S1AID\n", "= VVVHP\n"))              # 2 bands for sensors that share 4, as FORCE
+
+
+def test_radar_with_boa_follows_force_and_warns():
+    prm = parse_force_prm(_compose("SENSORS = S1AID\nINDEX = VV\n"))
+    assert any("PRODUCT_TYPE_MAIN = BOA" in w for w in prm.warnings_())
+    args = plan_force_tsa(prm.validate(warn=False)).load.args
+    assert args["product"] == "BOA" and args["quality"] == "QAI"
+
+
+@pytest.mark.parametrize("extra,match", [
+    ("INDEX = NDVI\n", "NIR, RED"),                             # an optical index with radar sensors
+    ("SENSORS = S1AID SEN2A\n", "no band in common"),
+    ("PRODUCT_TYPE_MAIN = NULL\n", "PRODUCT_TYPE_MAIN"),
+])
+def test_radar_errors_as_force(extra, match):
+    with pytest.raises(ForcePrmError, match=match):
+        _read(extra, base=_compose(RADAR))
+
+
+def test_other_products_pass_to_the_reader():
+    args = plan_force_tsa(_read("PRODUCT_TYPE_MAIN = BAP\nPRODUCT_TYPE_QUALITY = INF\n")).load.args
+    assert args["product"] == "BAP" and args["quality"] == "INF"
+    assert "product" not in plan_force_tsa(_read()).load.args
 
 
 # ---- the tables against the FORCE source -------------------------------------------------------------------------------------

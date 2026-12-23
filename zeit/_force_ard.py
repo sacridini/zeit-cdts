@@ -4,7 +4,9 @@ The layout, the file search and the filters are those of FORCE 3.11.00 (David Fr
 https://github.com/davidfrantz/force): ``datacube-definition.prj`` (``write_datacube_def`` and
 ``read_datacube_def`` of ``cube-cl.c``), the tile allow-list (``tile_readlist`` of ``tile-cl.c``), the file listing
 (``list_ard`` of ``read-ard-hl.c``), the temporal window (``param-hl.c``) and the bands of each sensor
-(``misc/runtime-data/sensors.json``).
+(``misc/runtime-data/sensors.json``). The products of the files (``PRODUCT_TYPE_MAIN``, ``PRODUCT_TYPE_QUALITY``)
+are ``BOA`` and ``QAI`` for the optical sensors and, for Sentinel-1 and the other radar sensors, ``SIG`` with no quality
+file (``NULL``: an observation is dropped where any band read is no data, ``read-ard-hl.c``).
 
 Copyright (C) 2013-2022 David Frantz, FORCE, GPL-3.0-or-later (https://github.com/davidfrantz/force).
 """
@@ -19,19 +21,23 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-# sensors.json of FORCE 3.11.00 (the optical sensors): the key, the "name" the files carry, and the band names in
+# sensors.json of FORCE 3.11.00: the key, the "name" the files carry, and the band names in
 # the order of the file's bands. The lower-case keys are the 4-band (10 m) Sentinel-2 definitions, whose files are
 # named SEN2A and so on too. tests/test_force_ard.py compares this table with the JSON when FORCE's source is there.
 _LANDSAT = ("BLUE", "GREEN", "RED", "NIR", "SWIR1", "SWIR2")
 _MODIS = ("BLUE", "GREEN", "RED", "NIR", "SWIR0", "SWIR1", "SWIR2")
 _SEN2 = ("BLUE", "GREEN", "RED", "REDEDGE1", "REDEDGE2", "REDEDGE3", "BROADNIR", "NIR", "SWIR1", "SWIR2")
 _SEN2_10M = ("BLUE", "GREEN", "RED", "BROADNIR")
+_S1 = ("VV", "VH", "HH", "HV")
+# the radar sensors: no band in common with the optical ones; their default products are SIG and no quality file
+FORCE_RADAR: Tuple[str, ...] = ("S1AIA", "S1AID", "S1BIA", "S1BID", "S1CIA", "S1CID", "VVVHP", "FULLP")
 FORCE_SENSORS: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     **{k: (k, _LANDSAT) for k in ("LND04", "LND05", "LND07", "LND08", "LND09", "LNDLG")},
     **{k: (k, _MODIS) for k in ("MOD01", "MOD02", "MODIS")},
     "RGB": ("R-G-B", ("BLUE", "GREEN", "RED")),
     **{k: (k, _SEN2) for k in ("SEN2A", "SEN2B", "SEN2C", "SEN2D", "SEN2L")},
     **{k.lower(): (k, _SEN2_10M) for k in ("SEN2A", "SEN2B", "SEN2C", "SEN2D", "SEN2L")},
+    **{k: (k, ("VV", "VH") if k == "VVVHP" else _S1) for k in FORCE_RADAR},
 }
 
 _NODATA = -9999
@@ -45,7 +51,8 @@ _CUM = np.array([0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334])
 
 
 class NoObservationsError(ValueError):
-    """The selected tiles, sensors and dates have no BOA/QAI file (FORCE: ``FAIL_IF_EMPTY`` decides whether it is an error)."""
+    """The selected tiles, sensors and dates have no BOA/QAI (or other product) file (FORCE: ``FAIL_IF_EMPTY`` decides
+    whether it is an error)."""
 
 
 def read_datacube_definition(root: Any) -> Dict[str, Any]:
@@ -176,13 +183,15 @@ def _doy_window(doy: Optional[Sequence[int]]) -> Optional[np.ndarray]:
 
 
 def _list_tile(root: Path, tx: int, ty: int, tokens: Dict[str, str], ce_range: Tuple[int, int],
-               doys: Optional[np.ndarray], lnd07_after: Optional[int]) -> Dict[Tuple[str, str], Tuple[str, str]]:
-    """``list_ard`` for one tile: ``{(date, sensor): (BOA path, QAI path)}`` of the files that pass the filters."""
+               doys: Optional[np.ndarray], lnd07_after: Optional[int], product: str,
+               quality: Optional[str]) -> Dict[Tuple[str, str], Tuple[str, Optional[str]]]:
+    """``list_ard`` for one tile: ``{(date, sensor): (product path, quality path)}`` of the files that pass the filters
+    (the quality path is None without a quality product)."""
     folder = root / f"X{tx:04d}_Y{ty:04d}"
-    found: Dict[Tuple[str, str], Tuple[str, str]] = {}
+    found: Dict[Tuple[str, str], Tuple[str, Optional[str]]] = {}
     for entry in sorted(os.scandir(folder), key=lambda e: e.name):
         name = entry.name
-        if os.path.splitext(name)[1] not in _EXTENSIONS or "BOA" not in name:
+        if os.path.splitext(name)[1] not in _EXTENSIONS or product not in name:
             continue
         sensor = next((s for s in tokens if s in name), None)
         if sensor is None:
@@ -200,10 +209,10 @@ def _list_tile(root: Path, tx: int, ty: int, tokens: Dict[str, str], ce_range: T
             continue
         if "LND07" in name and lnd07_after is not None and ce > lnd07_after:
             continue
-        qai = os.path.join(folder, name.replace("BOA", "QAI"))
-        if not os.path.exists(qai):
-            raise FileNotFoundError(f"{qai}: the QAI of {entry.path} (FORCE reads it next to the BOA, "
-                                    f"replacing BOA by QAI in the name)")
+        qai = None if quality is None else os.path.join(folder, name.replace(product, quality))
+        if qai is not None and not os.path.exists(qai):
+            raise FileNotFoundError(f"{qai}: the {quality} of {entry.path} (FORCE reads it next to the {product}, "
+                                    f"replacing {product} by {quality} in the name)")
         found[(f"{y:04d}{m:02d}{d:02d}", tokens[sensor])] = (entry.path, qai)
     return found
 
@@ -213,13 +222,25 @@ def _ce_of(value: Any, name: str) -> int:
     return int(ts.year) * 365 + _force_doy(int(ts.year), int(ts.month), int(ts.day))
 
 
+def _int16_nodata(src: Any, band: int) -> int:
+    """The no data value of a band of the files FORCE takes it from: FORCE reads 16-bit integers and stops without one."""
+    if np.issubdtype(np.dtype(src.dtypes[band - 1]), np.floating):
+        raise ValueError(f"{src.name}: {src.dtypes[band - 1]} values; FORCE's ARD is 16-bit integers")
+    value = src.nodatavals[band - 1]
+    if value is None:
+        raise ValueError(f"{src.name}: band {band} has no no data value (FORCE stops too)")
+    return int(value)
+
+
 class _TiffBlocks:
     """A lazy view of the bands of a GeoTIFF ``(band, y, x)``, for ``dask.array.from_array``: reads the window of a
     chunk when asked (the file is opened for each read, so no handle stays open in the graph)."""
 
     ndim = 3
 
-    def __init__(self, path: str, indexes: Sequence[int], shape: Tuple[int, int, int], dtype: str = "int16"):
+    def __init__(self, path: str, indexes: Sequence[int], shape: Tuple[int, int, int], dtype: str = "int16",
+                 file_nodata: bool = False):
+        self.file_nodata = file_nodata                  # True: the file's no data value becomes _NODATA
         self.path = path
         self.indexes = [int(i) for i in indexes]        # 1-based band numbers of the file
         self.shape = shape
@@ -240,8 +261,13 @@ class _TiffBlocks:
                                  f"{self.shape[2]} x {self.shape[1]}")
             if max(bands) > src.count:
                 raise ValueError(f"{self.path}: {src.count} bands, FORCE's table of this sensor needs band {max(bands)}")
+            nodata = [_int16_nodata(src, b) for b in bands] if self.file_nodata else None
             out = src.read(bands, window=Window(x0, y0, x1 - x0, y1 - y0))
         out = out.astype(self.dtype, copy=False)
+        if nodata is not None:
+            for k, value in enumerate(nodata):
+                if value != _NODATA:
+                    out[k][out[k] == value] = _NODATA
         return out[0] if single else out
 
 
@@ -250,7 +276,8 @@ def load_force_ard(root: Any, *, tiles: Any = None, x_tiles: Optional[Sequence[i
                    start: Any = None, end: Any = None, doy: Optional[Sequence[int]] = None,
                    bands: Optional[Sequence[str]] = None, flags: Any = None, above_noise: float = 0.0,
                    below_noise: float = 0.0, noise_band: Optional[str] = None, mosaic: bool = True,
-                   chunks: Any = "auto", ignore_landsat7_after: Any = None):
+                   chunks: Any = "auto", ignore_landsat7_after: Any = None, product: Optional[str] = None,
+                   quality: Optional[str] = None):
     """FORCE's Level 2 ARD datacube, read as the higher-level modules read it, as one lazy ``(time, band, y, x)`` cube.
 
     ``root`` is the datacube FORCE's ``force-level2`` (or Zeit's ``zeit.level2``) writes: ``datacube-definition.prj``
@@ -260,7 +287,15 @@ def load_force_ard(root: Any, *, tiles: Any = None, x_tiles: Optional[Sequence[i
     name contains ``BOA`` and the sensor, and starts with the date; the QAI is the same name with ``QAI``), and the
     parameters are the ones of a FORCE higher-level ``.prm`` (see the table in the force_tsa tutorial).
 
-    The cube is reflectance times 10000 (FORCE's int16 scale) in float32, NaN where the observation is not usable:
+    **Radar** (Sentinel-1 as ``S1AIA`` ... ``S1CID``, ``VVVHP``, ``FULLP``): the files are ``..._SIG.tif`` (16-bit
+    integers, bands VV and VH) with no QAI. An observation is dropped where any band read is the no data value of the
+    file (with ``bands=["VV"]`` a no data in VH alone does not drop VV; with both bands, it does), as FORCE does. The
+    values are those of the file, in float32 with NaN: **they are not reflectance times 10000**, FORCE does not define
+    the scale of the radar ARD, and the cube has no ``attrs["scale"]``. If your files hold dB times 100, ``cube / 100``
+    is dB (``zeit.from_db`` gives linear power). Radar and optical sensors have no band in common and are not read
+    together.
+
+    An optical cube is reflectance times 10000 (FORCE's int16 scale) in float32, NaN where the observation is not usable:
     where the QAI says so (``flags``), where the noise filter says so (``above_noise``, ``below_noise``) and where
     the BOA is no data (-9999). **The order is FORCE's**: the BOA is read raw, ``zeit.qa_mask(qai, "force",
     flags=flags)`` makes the mask, ``zeit.screen_noise`` runs on the raw band (it restores observations the QAI
@@ -282,9 +317,10 @@ def load_force_ard(root: Any, *, tiles: Any = None, x_tiles: Optional[Sequence[i
     sensors
         ``SENSORS``: names as in FORCE's ``sensors.json`` (``"LND04"`` to ``"LND09"``, ``"LNDLG"``, ``"MOD01"``,
         ``"MOD02"``, ``"MODIS"``, ``"RGB"``, ``"SEN2A"`` to ``"SEN2D"``, ``"SEN2L"``; the lower-case ``"sen2a"`` and
-        so on are the 4-band 10 m definition of Sentinel-2). ``None``: every sensor of that list found in the
-        files. With sensors of different bands the cube has the bands they all have, in the order of the first one
-        (``get_band_intersection``, ``sensor-hl.c``).
+        so on are the 4-band 10 m definition of Sentinel-2) and the radar ones above. ``None``: every optical sensor
+        found in the files and, if there is none, every radar sensor (a datacube with both gives the optical ones:
+        name the radar sensors to read them). With sensors of different bands the cube has the bands they all have,
+        in the order of the first one (``get_band_intersection``, ``sensor-hl.c``).
     start, end
         ``DATE_RANGE``: the first and the last date (anything ``pandas.Timestamp`` reads), both included. They
         are compared on FORCE's calendar of 365-day years (29 February is day 60 as 1 March is).
@@ -294,8 +330,9 @@ def load_force_ard(root: Any, *, tiles: Any = None, x_tiles: Optional[Sequence[i
         and from 1 to the last. As in FORCE, a range of one day (``first == last``) is every day.
     bands
         The bands to read, by FORCE's names (``"BLUE"``, ``"GREEN"``, ``"RED"``, ``"REDEDGE1"`` ..., ``"BROADNIR"``,
-        ``"NIR"``, ``"SWIR1"``, ``"SWIR2"``): ``None`` for all the bands of the sensors. They come in FORCE's
-        order, the one of the sensor's file, whatever the order of ``bands``.
+        ``"NIR"``, ``"SWIR1"``, ``"SWIR2"``; radar: ``"VV"``, ``"VH"``, ``"HH"``, ``"HV"``): ``None`` for all the
+        bands of the sensors (radar: those the files have). They come in FORCE's order, the one of the sensor's file,
+        whatever the order of ``bands``.
     flags
         ``SCREEN_QAI``: the flags of the QAI that mask, as in ``zeit.qa_mask(..., "force", flags=)`` (``None``: the
         default of FORCE).
@@ -316,6 +353,13 @@ def load_force_ard(root: Any, *, tiles: Any = None, x_tiles: Optional[Sequence[i
         or ``None`` to read it all now.
     ignore_landsat7_after
         ``DATE_IGNORE_LANDSAT_7``: the Landsat 7 files after this date are ignored.
+    product
+        ``PRODUCT_TYPE_MAIN``: the files whose names contain it (``None``: ``"BOA"``, or ``"SIG"`` for radar;
+        e.g. ``"TOA"`` or ``"BAP"``).
+    quality
+        ``PRODUCT_TYPE_QUALITY``: the quality file is the same name with this instead of ``product``; band 1 is read
+        as the QAI (``None``: ``"QAI"``, or none for radar; e.g. ``"INF"``). ``"NULL"``: no quality file, only the
+        no data of the files (read from them), where any band read has it.
 
     Returns
     -------
@@ -338,40 +382,61 @@ def load_force_ard(root: Any, *, tiles: Any = None, x_tiles: Optional[Sequence[i
     grid = read_datacube_definition(root)
     selected = _tile_list(root, tiles, x_tiles, y_tiles)
 
-    # sensors and bands
+    # sensors, products and bands
     if sensors is not None and isinstance(sensors, str):
         sensors = [sensors]
-    if sensors is None:
-        sensors = [k for k in FORCE_SENSORS if k == k.upper() and k != "RGB"]
-    else:
+    for name, value in (("product", product), ("quality", quality)):
+        if value is not None and not (isinstance(value, str) and value):
+            raise ValueError(f"{name} is the text in the file names (e.g. 'BOA', 'SIG', 'QAI', 'NULL'), got {value!r}")
+    optical = [k for k in FORCE_SENSORS if k == k.upper() and k != "RGB" and k not in FORCE_RADAR]
+    if sensors is not None:
         unknown = [s for s in sensors if s not in FORCE_SENSORS]
         if unknown:
             raise ValueError(f"unknown sensors {unknown}; FORCE's: {', '.join(FORCE_SENSORS)}")
-    tokens = {FORCE_SENSORS[s][0]: s for s in sensors}           # the name in the files -> the sensor key
+        radar = [s for s in sensors if s in FORCE_RADAR]
+        if radar and len(radar) < len(sensors):
+            raise ValueError(f"radar ({', '.join(radar)}) and optical sensors have no band in common: read them apart")
+        attempts = [(list(sensors), bool(radar))]
+    else:
+        attempts = [(optical, False), (list(FORCE_RADAR), True)]       # radar only where there is no optical file
 
     ce_range = (_ce_of(start, "start") if start is not None else 1900 * 365,
                 _ce_of(end, "end") if end is not None else 2099 * 365 + 365)
     doys = _doy_window(doy)
     lnd07 = _ce_of(ignore_landsat7_after, "ignore_landsat7_after") if ignore_landsat7_after is not None else None
     listing = {}
-    for tx, ty in selected:
-        files = _list_tile(root, tx, ty, {n: n for n in tokens}, ce_range, doys, lnd07)
-        if files:
-            listing[(tx, ty)] = files
+    searched = []
+    for candidates, is_radar in attempts:
+        tokens = {FORCE_SENSORS[s][0]: s for s in candidates}           # the name in the files -> the sensor key
+        main = product or ("SIG" if is_radar else "BOA")
+        qual = quality or ("NULL" if is_radar else "QAI")
+        qual = None if qual == "NULL" else qual
+        searched.append(f"{main}{'/' + qual if qual else ''} files of {', '.join(tokens)}")
+        for tx, ty in selected:
+            files = _list_tile(root, tx, ty, {n: n for n in tokens}, ce_range, doys, lnd07, main, qual)
+            if files:
+                listing[(tx, ty)] = files
+        if listing:
+            break
     if not listing:
-        raise NoObservationsError(f"no BOA/QAI files of {', '.join(tokens)} in the requested tiles and dates of {root}")
+        raise NoObservationsError(f"no {' or '.join(searched)} in the requested tiles and dates of {root}")
     used_names = sorted({sen for files in listing.values() for (_, sen) in files}, key=list(tokens).index)
     keys = [tokens[n] for n in used_names]                       # the keys of the sensors in the files, in the order asked
+    is_radar = keys[0] in FORCE_RADAR                            # one attempt, one family
     common = [b for b in FORCE_SENSORS[keys[0]][1] if all(b in FORCE_SENSORS[k][1] for k in keys[1:])]
     if not common:
         raise ValueError(f"the sensors {keys} have no band in common")
+    file_nodata = is_radar or qual is None
+    if is_radar:                                                 # the ARD has fewer bands than sensors.json lists (VV, VH)
+        common = _bands_in_files(listing, used_names, common)
     if bands is None:
         wanted = list(common)
     else:
         wanted = [str(b).upper() for b in ([bands] if isinstance(bands, str) else bands)]
         bad = [b for b in wanted if b not in common]
         if bad:
-            raise ValueError(f"bands {bad} are not in all of {keys}; the common bands are {common}")
+            where = "the files and in all of" if is_radar else "all of"
+            raise ValueError(f"bands {bad} are not in {where} {keys}; the common bands are {common}")
         wanted = [b for b in common if b in wanted]
     filtering = bool(above_noise) or bool(below_noise)
     if filtering:
@@ -395,12 +460,32 @@ def load_force_ard(root: Any, *, tiles: Any = None, x_tiles: Optional[Sequence[i
         groups = {(tx, ty): [(tx, ty)] for tx, ty in listing}
     for key, members in groups.items():
         cube = _build(root, grid, listing, members, FORCE_SENSORS, tokens, read, wanted, noise_name, flags,
-                      float(above_noise), float(below_noise), chunks, lazy)
+                      float(above_noise), float(below_noise), chunks, lazy, file_nodata)
         cube.attrs["sensors"] = list(used_names)
+        cube.name = main.lower()
+        if (main, qual) != ("BOA", "QAI"):
+            cube.attrs.update({"product": main, "quality": qual or "NULL"})
+        if is_radar:
+            del cube.attrs["scale"]                              # FORCE does not define the scale of the radar ARD
         result[key] = cube
     if mosaic:
         return result[None]
     return {f"X{tx:04d}_Y{ty:04d}": cube for (tx, ty), cube in result.items()}
+
+
+def _bands_in_files(listing, names, common):
+    """The first of ``common`` that the files have (FORCE takes a band by its position in the sensor's definition), from
+    the first file of each sensor, which must be 16-bit integers with a no data value."""
+    import rasterio
+
+    count = len(common)
+    for name in names:
+        path = next(v[0] for files in listing.values() for (_, sen), v in files.items() if sen == name)
+        with rasterio.open(path) as src:
+            count = min(count, src.count)
+            for b in range(1, min(len(common), src.count) + 1):
+                _int16_nodata(src, b)
+    return common[:count]
 
 
 def _chunk_sizes(chunks: Any, nb: int) -> Tuple[Optional[int], int, int]:
@@ -416,7 +501,8 @@ def _chunk_sizes(chunks: Any, nb: int) -> Tuple[Optional[int], int, int]:
     return (None if t in (None, "auto") else int(t)), int(chunks.get("y", 256) or 256), int(chunks.get("x", 256) or 256)
 
 
-def _build(root, grid, listing, members, table, tokens, read, wanted, noise_name, flags, above, below, chunks, lazy):
+def _build(root, grid, listing, members, table, tokens, read, wanted, noise_name, flags, above, below, chunks, lazy,
+           file_nodata=False):
     import dask
     import dask.array as da
 
@@ -444,6 +530,7 @@ def _build(root, grid, listing, members, table, tokens, read, wanted, noise_name
 
     key_of = tokens
     rows_boa, rows_qai = [], []
+    null_quality = next(iter(listing[members[0]].values()))[1] is None
     for date_sensor in obs:
         boa_rows, qai_rows = [], []
         for ty in range(y_lo, y_hi + 1):
@@ -457,19 +544,27 @@ def _build(root, grid, listing, members, table, tokens, read, wanted, noise_name
                 sensor_bands = table[key_of[date_sensor[1]]][1]
                 idx = [sensor_bands.index(b) + 1 for b in read]
                 # inline_array: without it dask's fusion handed the data of one date to another (seen in 2026.7.1, hash-seed dependent)
-                boa_row.append(da.from_array(_TiffBlocks(entry[0], idx, (nb, ny, nx)), chunks=(nb, min(cy, ny), min(cx, nx)),
-                                             name=f"force-boa-{entry[0]}-{','.join(read)}", asarray=True,
-                                             inline_array=True))
+                boa_row.append(da.from_array(_TiffBlocks(entry[0], idx, (nb, ny, nx), file_nodata=file_nodata),
+                                             chunks=(nb, min(cy, ny), min(cx, nx)),
+                                             name=f"force-boa-{entry[0]}-{','.join(read)}{'-nd' if file_nodata else ''}",
+                                             asarray=True, inline_array=True))
+                if entry[1] is None:
+                    qai_row.append(None)                        # made from the bands below
+                    continue
                 qai_row.append(da.from_array(_TiffBlocks(entry[1], [1], (1, ny, nx)), chunks=(1, min(cy, ny), min(cx, nx)),
                                              name=f"force-qai-{entry[1]}", asarray=True, inline_array=True)[0])
             boa_rows.append(boa_row)
             qai_rows.append(qai_row)
         rows_boa.append(da.block(boa_rows))
-        rows_qai.append(da.block(qai_rows))
+        if not null_quality:
+            rows_qai.append(da.block(qai_rows))
     raw = da.stack(rows_boa)
-    qai = da.stack(rows_qai)
     Y, X = raw.shape[2], raw.shape[3]
     raw = raw.rechunk({0: 1, 1: nb, 2: cy, 3: cx})
+    if null_quality:                                      # read-ard-hl.c: off where any band read is no data
+        qai = (raw == _NODATA).any(axis=1).astype("int16")
+    else:
+        qai = da.stack(rows_qai)
     qai = qai.rechunk({0: 1, 1: cy, 2: cx})
 
     time = pd.DatetimeIndex([pd.Timestamp(d) for d, _ in obs])

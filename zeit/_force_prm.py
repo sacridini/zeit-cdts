@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
-from ._force_ard import FORCE_SENSORS, _CUM
+from ._force_ard import FORCE_RADAR, FORCE_SENSORS, _CUM
 
 _FLT_MAX = 3.4028234663852886e38
 _INT_MAX = 2147483647
@@ -45,7 +45,6 @@ _ENUMS: Dict[str, Tuple[str, ...]] = {
     "TAIL": ("LEFT", "TWO", "RIGHT"),
     "UDF": ("PIXEL", "CHUNK"),
 }
-_RADAR = ("S1AIA", "S1AID", "S1BIA", "S1BID", "S1CIA", "S1CID", "VVVHP", "FULLP")     # sensors.json entries Zeit does not read
 _DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
 _DEFAULT_QAI = ("NODATA", "CLOUD_OPAQUE", "CLOUD_BUFFER", "CLOUD_CIRRUS", "CLOUD_SHADOW", "SNOW", "SUBZERO", "SATURATION")
 
@@ -141,10 +140,10 @@ def _build_table() -> None:
     _row("REDUCE_PSF", "bool", False, U, "the point-spread-function degradation of finer data to RESOLUTION is not implemented")
     _row("USE_L2_IMPROPHE", "bool", False, U, "the ImproPhe-enhanced Level 2 products are not read")
     # SENSOR ALLOW-LIST
-    _row("SENSORS", "charvec", _REQUIRED, S, "sensors= of load_force_ard (optical sensors of FORCE's sensors.json)")
+    _row("SENSORS", "charvec", _REQUIRED, S, "sensors= of load_force_ard (sensors of FORCE's sensors.json, optical or radar, not both)")
     _row("TARGET_SENSOR", "char", None, S, "target= of save_force_tsa (the <TARGET> of the file names); derived from SENSORS when missing")
-    _row("PRODUCT_TYPE_MAIN", "char", "BOA", U, "load_force_ard reads the BOA files only")
-    _row("PRODUCT_TYPE_QUALITY", "char", "QAI", U, "load_force_ard reads the QAI files only (no NULL, no INF)")
+    _row("PRODUCT_TYPE_MAIN", "char", "BOA", S, "product= of load_force_ard (the files with this in their names; radar ARD is SIG)")
+    _row("PRODUCT_TYPE_QUALITY", "char", "QAI", S, "quality= of load_force_ard (NULL: no quality file, only the no data of the files)")
     _row("READ_ERROR_PRIMARY", "enum", "SKIP", S, "SKIP: a tile that fails is reported and the batch goes on; STOP: the batch stops",
          enum="READ_ERR", refuse=lambda p, v: "YOLO (go on with a failed read) is not done" if v == "YOLO" else None)
     _row("SPECTRAL_ADJUST", "bool", False, S, "zeit.spectral_adjust after the filters, as FORCE")
@@ -680,13 +679,16 @@ def _cross(prm: ForcePrm) -> Tuple[List[Tuple[str, str, str]], List[str], List[s
     warns: List[str] = []
     v = prm.values
     sensors = list(v["SENSORS"])
-    unknown = [s for s in sensors if s not in FORCE_SENSORS and s not in _RADAR]
+    unknown = [s for s in sensors if s not in FORCE_SENSORS]
     if unknown:
-        errors.append(f"SENSORS: {' '.join(unknown)} not in FORCE's sensors.json (optical: {', '.join(FORCE_SENSORS)})")
-    for s in sensors:
-        if s in _RADAR:
-            todo.append(("SENSORS", s, "Sentinel-1 and the other radar sensors are not read (load_force_ard reads optical ARD)"))
-    optical = [s for s in sensors if s in FORCE_SENSORS]
+        errors.append(f"SENSORS: {' '.join(unknown)} not in FORCE's sensors.json ({', '.join(FORCE_SENSORS)})")
+    known = [s for s in sensors if s in FORCE_SENSORS]
+    radar = [s for s in known if s in FORCE_RADAR]
+    if v["PRODUCT_TYPE_MAIN"] is None:
+        errors.append("PRODUCT_TYPE_MAIN cannot be NULL")
+    if radar and v["PRODUCT_TYPE_MAIN"] == "BOA":
+        warns.append("radar sensors with PRODUCT_TYPE_MAIN = BOA: FORCE looks for BOA files; radar ARD is usually SIG, with "
+                     "PRODUCT_TYPE_QUALITY = NULL")
     if v["DIR_MASK"] is not None and v["BASE_MASK"] is None:
         errors.append("BASE_MASK cannot be NULL if DIR_MASK is given")
     d0, d1 = v["DATE_RANGE"]
@@ -694,9 +696,9 @@ def _cross(prm: ForcePrm) -> Tuple[List[Tuple[str, str, str]], List[str], List[s
         errors.append(f"DATE_RANGE {d0} {d1}: the last date is before the first")
     target = v["TARGET_SENSOR"]
     if target is not None and target not in FORCE_SENSORS:
-        errors.append(f"TARGET_SENSOR {target}: not an optical sensor of FORCE's sensors.json ({', '.join(FORCE_SENSORS)})")
-    if optical:
-        bands = _working_bands(optical, v["SPECTRAL_ADJUST"])
+        errors.append(f"TARGET_SENSOR {target}: not a sensor of FORCE's sensors.json ({', '.join(FORCE_SENSORS)})")
+    if known:
+        bands = _working_bands(known, v["SPECTRAL_ADJUST"])
         if not bands:
             errors.append(f"SENSORS {' '.join(sensors)} have no band in common")
         elif target in FORCE_SENSORS:
@@ -705,13 +707,13 @@ def _cross(prm: ForcePrm) -> Tuple[List[Tuple[str, str, str]], List[str], List[s
                 errors.append(f"TARGET_SENSOR {target} ({len(tb)} bands) is not compatible with the sensors: FORCE needs the bands "
                               f"{' '.join(bands)}")
     # SPECTRAL_ADJUST
-    if v["SPECTRAL_ADJUST"] and optical:
-        bad = [s for s in optical if FORCE_SENSORS[s][0] not in ("SEN2A", "SEN2B", "SEN2C", "SEN2D", "LND04", "LND05", "LND07",
+    if v["SPECTRAL_ADJUST"] and known:
+        bad = [s for s in known if FORCE_SENSORS[s][0] not in ("SEN2A", "SEN2B", "SEN2C", "SEN2D", "LND04", "LND05", "LND07",
                                                                  "LND08", "LND09", "MOD01", "MOD02")]
         if bad:
             errors.append(f"SPECTRAL_ADJUST can only be used with SEN2A, SEN2B, SEN2C, SEN2D, LND04, LND05, LND07, LND08, LND09, "
                           f"MOD01 and MOD02, not {' '.join(bad)}")
-        elif len(_families(optical)) > 1:
+        elif len(_families(known)) > 1:
             todo.append(("SPECTRAL_ADJUST", "TRUE", "with Sentinel-2 and Landsat/MODIS together FORCE keeps the union of the bands; "
                                                     "load_force_ard reads the bands the sensors have in common"))
     # INDEX
@@ -760,7 +762,7 @@ def _cross(prm: ForcePrm) -> Tuple[List[Tuple[str, str, str]], List[str], List[s
     if v["STANDARDIZE_POL"] != "NONE":
         warns.append(f"STANDARDIZE_POL = {v['STANDARDIZE_POL']} does nothing: FORCE 3.11.00 never uses it (use STANDARDIZE_TSI or "
                      "zeit.standardize on the polar metrics)")
-    if v["TARGET_SENSOR"] is None and optical:
+    if v["TARGET_SENSOR"] is None and known:
         warns.append("TARGET_SENSOR is not in the file: the file names get the target Zeit derives from SENSORS")
     names = list(v["INDEX"])
     if len(set(names)) != len(names):
@@ -993,6 +995,9 @@ def plan_force_tsa(prm: Union[ForcePrm, str, Path], *, n_jobs: Optional[int] = N
     nb = _noise_band(prm, bands)
     if filtering:
         load_args["noise_band"] = nb
+    main, qual = v["PRODUCT_TYPE_MAIN"], v["PRODUCT_TYPE_QUALITY"] or "NULL"
+    if any(s in FORCE_RADAR for s in sensors) or (main, qual) != ("BOA", "QAI"):    # not the defaults of load_force_ard
+        load_args["product"], load_args["quality"] = main, qual
     if v["DATE_IGNORE_LANDSAT_7"] != _dt.date(2099, 12, 31):
         load_args["ignore_landsat7_after"] = v["DATE_IGNORE_LANDSAT_7"].isoformat()
     note = ""

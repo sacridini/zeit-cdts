@@ -15,6 +15,7 @@
 - **Mean composites and counts:** `regularize_time_series` has `method="mean"` (refuses decibels) and `count=True`, which adds `n_obs`. The other methods give the same results as before.
 - **Sentinel-1 from Earth Engine:** `download_gee_timeseries`, `download_gee_timeseries_drive` and `compute_stm` take `sensor="sentinel1"` (`COPERNICUS/S1_GRD_FLOAT`, sigma0 in linear power without radiometric terrain flattening), with `relative_orbit=` and `orbit_state=`; `"annual"` is the mean in linear power. The other sensors do not change.
 - **Dense stacks from Earth Engine in `load_raster`:** the id of the scene that Earth Engine puts in each band name is no longer read as part of the band. When the ids differ between dates, the stack opens as `(time, band, y, x)` with the bands of the sensor, instead of one band per scene and band, mostly NaN.
+- **Radar ARD in FORCE's datacube:** `load_force_ard` and `force_tsa` read Sentinel-1 (`SIG`, no quality file), with new `product=` and `quality=`; `.prm` files with radar sensors or other `PRODUCT_TYPE_*` are no longer refused. Optical reads do not change.
 
 ## Zeit 3.15
 

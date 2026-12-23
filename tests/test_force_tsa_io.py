@@ -469,3 +469,10 @@ def test_round_trip_from_load_force_ard(tmp_path):
     want = np.trunc(ndvi.values[:, :, N:])
     assert (values == want).all()
     assert read_datacube_definition(out)["origin_map"] == (500000.0, 5000000.0)
+
+
+def test_radar_products_have_no_reflectance_scale(tmp_path, tsi):
+    zeit.save_force_tsa(tsi, tmp_path, name="TSI", index="VV", target="S1AID", grid=tsi, date_range=RANGE)
+    with _open(tmp_path, "X0010_Y0020", "TSI") as ds:
+        tags = ds.tags(1, ns="FORCE")
+    assert "Scale" not in tags and tags["Domain"] == "VV_TSI"

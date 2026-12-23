@@ -98,5 +98,6 @@ The clusters are groups of similar radar behaviour, not land cover classes: name
 
 ## See also
 
+- [The FORCE time series analysis](force_tsa.md): a FORCE datacube with Sentinel-1 ARD (`..._SIG.tif`) is read by [`load_force_ard`](../api/data.md#load_force_ard) and its `.prm` files run with `zeit.force_tsa`.
 - [STAC Data Cubes](stac-downloads.md): the catalogs and options of `build_time_series`.
 - [`compute_indices`](../api/data.md#compute_indices) and [`regularize_time_series`](../api/data.md#regularize_time_series).
