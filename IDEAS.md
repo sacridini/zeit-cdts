@@ -5447,7 +5447,7 @@ qualidade mascara observações. As classes são escolhidas no painel Display, n
 MCP (`qa_mask`, `composite.mask`) e no CLI (`mask=`). Os scripts do *Copy Python* que mascaram por QA
 pedem `zeit-cdts>=3.13`.
 
-## Fase 32: correção atmosférica do CBERS-4A WPM (proposta de 2026-12-19) — **só se pedida**
+## Fase 32: correção atmosférica do CBERS-4A WPM (proposta de 2026-12-19) — **viabilidade medida (2026-12-23), implementação só se pedida**
 
 **Não começar sem pedido explícito do usuário** (2026-12-19: "registrar, mas não começar com a
 implementação agora"). A regra de seguir sozinho para a próxima fase não vale aqui.
@@ -5493,6 +5493,38 @@ mesmo dia ou de um dia próximo (revisita do WPM: 31 dias; em um ano de cenas so
 - **32d: inversão do AOD pela referência do Sentinel-2 ou do HLS** em alvos estáveis; comparação de novo.
 - **32e: máscara de nuvem sem SWIR** (própria, a definir; ver se o INPE tem uma).
 - **32f: fusão** com `zeit.pansharpen` sobre as bandas corrigidas, e a documentação (tutorial e API).
+
+### A viabilidade, medida (2026-12-23, a pedido do usuário; protótipo em Python, nada no pacote)
+
+**Vale a pena, desde que comece pela recalibração.** Amostra: 92 cenas de 2021 a 2026 com um Sentinel-2 do mesmo dia,
+quase sempre a menos de 40 minutos; janelas de 5 km, blocos homogêneos de 80 m, referência o L2A do Sentinel-2. A
+calibração de cada cena foi ajustada sem as cenas da mesma data. RMSE mediano da reflectância:
+
+| Método | azul | verde | vermelho | NIR | NDVI |
+| --- | --- | --- | --- | --- | --- |
+| TOA, coeficiente do INPE | 0,061 | 0,028 | 0,022 | 0,040 | 0,150 |
+| Transferência radiativa + CAMS, coeficiente do INPE | 0,011 | 0,008 | 0,012 | 0,021 | 0,064 |
+| Transferência radiativa + CAMS, recalibrado | 0,006 | 0,006 | 0,007 | 0,017 | 0,026 |
+| Transferência radiativa + MAIAC, recalibrado | 0,006 | 0,006 | 0,007 | 0,016 | 0,023 |
+| Transferência radiativa + AOD invertido (32d), recalibrado | 0,006 | 0,006 | 0,006 | 0,017 | 0,021 |
+| Sem física: reta por cena contra um Sentinel-2 de outra data (8 a 45 dias) | 0,006 | 0,006 | 0,009 | 0,018 | 0,031 |
+| Piso: reta contra o Sentinel-2 do mesmo dia | 0,002 | 0,003 | 0,004 | 0,011 | 0,010 |
+
+- **A convenção é L = DN x coef**, em W/m2/sr/um. O L4 casa com o Sentinel-2 a ~10 m na maioria das cenas.
+- **O coeficiente do INPE não basta.** É o mesmo desde dezembro de 2019. Ajuste contra o Sentinel-2 (azul, verde, vermelho,
+  NIR): ganho sobre o nominal em 2025,0 de 1,13 / 1,12 / 1,16 / 1,16; deslocamento de -32 / -19 / -28 / -28 DN; deriva de 2,2 /
+  2,4 / 2,8 / 1,8 % ao ano. Um ajuste só com 2025-2026 erra ~0,02 em 2021: a deriva tem de entrar.
+- **2020 fica de fora:** outros estágios e ganhos do detector (`stages` 0x51, 0x23, 0x53), e o XML da AWS não traz o coeficiente.
+- **Contra a reta sem física:** empate no azul, no verde e no NIR; melhor no vermelho (67% das cenas) e no NDVI (68%). A
+  diferença cresce onde a superfície mudou entre as datas (31 cenas): vermelho 0,007 contra 0,015.
+- **Aerossol:** com AOD acima de 0,25 (só 12 cenas) o CAMS sozinho erra 0,017 no azul; o MAIAC (1 km), 0,007. Preferir o MAIAC.
+- **Não testado:** fumaça densa, o pixel de 8 m (adjacência), a pan, a máscara de nuvem. O L2A não é verdade de campo, e a
+  recalibração foi feita contra ele: parte do acordo vem daí.
+- **Dados:** a AWS (`brazil-eosats`, pública, sem conta) tem os L4 em COG, quase tudo de 2025 em diante; o INPE tem o resto, em
+  tiras de uma linha, lento, e responde 429 a leituras paralelas. O INPE publica SR da MUX e da WFI, ainda não da WPM.
+
+**Ordem sugerida se for implementada:** 32a com a recalibração por data (ganho, deslocamento e deriva), 32b, 32c com o MAIAC e o
+CAMS de reserva; a 32d por último, pois ganha pouco sobre o MAIAC; a 32e é obrigatória antes de publicar.
 
 ## Fase 33: Sentinel-1, da leitura ao mapa de mudança (pedido de 2026-12-23) — 33a a 33e **Feito** (3.16.0)
 
