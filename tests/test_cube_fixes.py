@@ -130,6 +130,28 @@ def _stack_kwargs(monkeypatch, items, **kw):
     return got
 
 
+@pytest.mark.parametrize("align", ["resolution", "native"])
+def test_x_and_y_are_the_pixel_centres(monkeypatch, tmp_path, align):
+    """stackstac's default is the pixel's corner: every raster saved from a cube was half a pixel up and to the left."""
+    import rasterio
+    import stackstac
+
+    import zeit
+    real = stackstac.stack
+    kw = _stack_kwargs(monkeypatch, ITEMS[4:5], bbox=[-55.8, -12.6, -55.7, -12.5], epsg=32621, resolution=30, align=align)
+    item = {"id": "l8", "bbox": [-56, -13, -55, -12], "properties": {"datetime": "2019-07-24T13:51:00Z"},
+            "assets": {"red": {"href": "none.tif", "type": "image/tiff"}}}
+    kw.pop("items")
+    cube = real([item], **kw)                                       # lazy: nothing is read
+    west, south, east, north = cube.attrs["spec"].bounds
+    assert (cube.x.values[0], cube.y.values[0]) == (west + 15, north - 15)
+    assert (cube.x.values[-1], cube.y.values[-1]) == (east - 15, south + 15)
+    image = cube.isel(time=0, band=0, x=slice(0, 8), y=slice(0, 6), drop=True)
+    image = image.copy(data=np.ones(image.shape, "float32")).drop_attrs()
+    with rasterio.open(zeit.save_raster(image, tmp_path / "a.tif", crs=32621)) as src:
+        assert (src.transform.c, src.transform.f) == (west, north)
+
+
 def test_no_query_without_a_filter(monkeypatch):
     """The Planetary Computer answers an empty query with an error."""
     asked = []

@@ -1106,6 +1106,7 @@ def build_time_series(
         "epsg": epsg,
         "chunksize": chunksize,
         "dtype": np.dtype(dtype),
+        "xy_coords": "center",     # stackstac's default is the pixel's corner; rioxarray and all of zeit read centres
         "gdal_env": GDAL_ENV,
         "errors_as_nodata": ERRORS_AS_NODATA,
     }
