@@ -161,7 +161,7 @@ PyTorch models for classification and change detection, checked against their re
 
 </div>
 
-- **[Sentinel-1 Time Series](sentinel1.md)**: one orbit of radar backscatter from STAC, the omnibus change map, the speckle filter, radar indices and monthly composites.
+- **[Sentinel-1 Time Series](sentinel1.md)**: radar in three real cases, a clearing dated with the omnibus test, a year of crops with the speckle filter and monthly composites, and a flood map; and a clearing the radar misses.
 - **[Sentinel-2 Level 1C to Surface Reflectance](sentinel2-level2.md)**: `zeit.level2` on a scene on disk or downloaded by name: the atmospheric correction with Zeit's own Fmask, the products (`boa`, `qai`, `dst`, ...), how to read the QAI flags, and how it compares with FORCE and ESA's L2A.
 - **[Preparing Images](preparing-images.md)**: co-registration, NBAR, the spectral adjustment of Landsat and MODIS to Sentinel-2, the Tasseled Cap, the 20 m bands at 10 m, ImproPhe and pansharpening, each with when to use it.
 - **[Spatiotemporal Fusion](fusion.md)**: daily Landsat from MODIS with STARFM and ESTARFM, the plan of pairs and dates, and the leave-one-date-out check.

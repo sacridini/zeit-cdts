@@ -55,7 +55,7 @@ Builds a lazy, Dask-backed `xarray.DataArray` from a STAC catalog. It searches t
 
 </div>
 
-**Returns** a lazy `xarray.DataArray` `(time, band, y, x)`.
+**Returns** a lazy `xarray.DataArray` `(time, band, y, x)`. `x` and `y` are the pixel centres. Until 3.15.0 they were the upper left corners, so rasters saved from these cubes were half a pixel up and to the left: do not mix them with new ones, or shift them by half a pixel.
 
 **Sentinel-1.** Planetary Computer's `sentinel-1-rtc` is terrain-corrected gamma0 in linear power ([`to_db`](change-detection.md#to_db) converts it to dB). An integer `dtype`, which would truncate it, is an error, and the raw `sentinel-1-grd` (uncalibrated digital numbers, not terrain corrected) warns. `build_annual_composites` and `build_spectral_temporal_metrics` do not take Sentinel-1.
 

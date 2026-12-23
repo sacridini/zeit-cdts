@@ -88,6 +88,11 @@ Every image below was produced by Zeit itself. Click one to open its tutorial.
   <span class="tile-body"><span class="tile-kicker">Change detection</span><span class="tile-title">Weigh every possible change</span><span class="tile-text">BEAST averages thousands of models of the trend and the season, and says how probable each changepoint is.</span></span>
 </a>
 
+<a class="tile" href="tutorials/sentinel1/">
+  <img src="assets/figures/thumbs/sentinel1.webp" alt="" loading="lazy">
+  <span class="tile-body"><span class="tile-kicker">Radar</span><span class="tile-title">See through the clouds</span><span class="tile-text">Sentinel-1 series that date a clearing, follow a year of crops and map a flood, here Porto Alegre before and in May 2024.</span></span>
+</a>
+
 <a class="tile" href="tutorials/sccd/">
   <img src="assets/figures/thumbs/sccd.webp" alt="" loading="lazy">
   <span class="tile-body"><span class="tile-kicker">Monitoring</span><span class="tile-title">Watch every new image</span><span class="tile-text">S-CCD carries CCDC's models forward with a Kalman filter and flags changes still in progress.</span></span>
