@@ -105,7 +105,39 @@ def dates_from_labels(labels: Sequence[Any]) -> Optional[Tuple[pd.DatetimeIndex,
         return (dates, None) if dates.is_unique else None
     if any(r == "" for r in rests):
         return None
-    return dates, rests
+    return dates, _without_scene_ids(dates, rests)
+
+
+def _without_scene_ids(dates: pd.DatetimeIndex, names: List[str]) -> List[str]:
+    """The band names of a stack whose labels also carry the id of each date's scene.
+
+    Earth Engine's ``toBands`` names a band ``<scene id>_<band>`` and the id changes with the date, so the
+    bands of a date would share no name with those of the others. When every date has the same number of
+    bands, one date after the other, the name of a band is the ending its labels have in common, without
+    the parts of the id (with a digit) that all the bands share. Names that already repeat stay as they are.
+    """
+    n = len(dates.unique())
+    size = len(dates) // n
+    if n < 2 or size * n != len(dates) or len(set(names)) == size:
+        return names
+    if any(len(set(dates[i:i + size])) != 1 for i in range(0, len(dates), size)):
+        return names
+    found = []
+    for k in range(size):
+        ending: List[str] = []
+        for parts in zip(*(reversed(name.split("_")) for name in names[k::size])):
+            if len(set(parts)) != 1:
+                break
+            ending.insert(0, parts[0])
+        if not ending:
+            return names
+        found.append(ending)
+    # the empty part is what the date leaves behind when it was in the middle of the id
+    while (all(len(e) > 1 for e in found) and len({e[0] for e in found}) == 1
+           and (not found[0][0] or any(c.isdigit() for c in found[0][0]))):
+        found = [e[1:] for e in found]
+    joined = ["_".join(e) for e in found]
+    return joined * n if len(set(joined)) == size else names
 
 
 def to_datetime_index(dates: Iterable[Any]) -> pd.DatetimeIndex:

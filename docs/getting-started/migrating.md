@@ -11,8 +11,10 @@
 - **Clear errors:** an integer `dtype` or `tiles=` with Sentinel-1, and Sentinel-1 in `build_annual_composites` or `build_spectral_temporal_metrics`, are errors; the raw `sentinel-1-grd` warns.
 - **`zeit.to_db` and `zeit.from_db`:** linear power to decibels and back.
 - **`zeit.speckle_filter`:** the multitemporal filter of Quegan and Yu, Lee and refined Lee, on linear power. `zeit.omnibus` warns if its input was filtered.
-- **Radar indices:** `compute_indices` has `VHVV` (`VH / VV`) and `RVI` (`4 VH / (VV + VH)`), on linear power. Asking for them from optical sources (Earth Engine, `build_spectral_temporal_metrics`) is a `ValueError`.
+- **Radar indices:** `compute_indices` has `VHVV` (`VH / VV`) and `RVI` (`4 VH / (VV + VH)`), on linear power. Asking for them from optical sources (the optical sensors of Earth Engine, `build_spectral_temporal_metrics`) is a `ValueError`.
 - **Mean composites and counts:** `regularize_time_series` has `method="mean"` (refuses decibels) and `count=True`, which adds `n_obs`. The other methods give the same results as before.
+- **Sentinel-1 from Earth Engine:** `download_gee_timeseries`, `download_gee_timeseries_drive` and `compute_stm` take `sensor="sentinel1"` (`COPERNICUS/S1_GRD_FLOAT`, sigma0 in linear power without radiometric terrain flattening), with `relative_orbit=` and `orbit_state=`; `"annual"` is the mean in linear power. The other sensors do not change.
+- **Dense stacks from Earth Engine in `load_raster`:** the id of the scene that Earth Engine puts in each band name is no longer read as part of the band. When the ids differ between dates, the stack opens as `(time, band, y, x)` with the bands of the sensor, instead of one band per scene and band, mostly NaN.
 
 ## Zeit 3.15
 

@@ -4,11 +4,11 @@ import os
 import warnings
 import concurrent.futures
 from typing import Mapping, Optional, Sequence, Tuple, Union
-from ..indices import (DEFAULT_METRICS, INDICES, NORMALIZED_DIFFERENCES, canonical_index, parse_metrics,
-                       refuse_radar_indices)
+from ..indices import DEFAULT_METRICS, INDICES, NORMALIZED_DIFFERENCES, canonical_index, parse_metrics
 from .auth import initialize_gee
 from .harmonization import (
     _CLEAR_BAND,
+    _check_index_source,
     check_mask_harmonize,
     check_sensor_options,
     get_harmonized_collection,
@@ -19,17 +19,20 @@ from .downloader import download_gee_image
 from .roi import check_roi_for_sensor, resolve_roi, roi_bounds
 from .drive_sync import submit_drive_export, wait_and_download_task
 
-# Harmonized SR band holding each band role (see zeit.indices) per sensor.
+# Harmonized SR band (Sentinel-1: backscatter band) holding each band role (see zeit.indices) per sensor.
 _GEE_BANDS = {
     "landsat": dict(blue="SR_B2", green="SR_B3", red="SR_B4", nir="SR_B5", swir1="SR_B6", swir2="SR_B7"),
     "sentinel2": dict(blue="blue", green="green", red="red", nir="nir", swir1="swir1", swir2="swir2"),
     "hls": dict(blue="blue", green="green", red="red", nir="nir", swir1="swir1", swir2="swir2"),
+    "sentinel1": dict(vv="VV", vh="VH"),
 }
 _GEE_SCALE = {
     "landsat": (2.75e-05, -0.2),
     "sentinel2": (1e-4, 0.0),
     # Earth Engine already ingests NASA/HLS/HLSL30/v002 and HLSS30/v002 as float reflectance.
     "hls": (1.0, 0.0),
+    # COPERNICUS/S1_GRD_FLOAT is already linear power.
+    "sentinel1": (1.0, 0.0),
 }
 _SR_BANDS = list(_GEE_BANDS["landsat"].values())
 
@@ -44,10 +47,12 @@ def _compute_indices(img: "ee.Image", indices: list, sensor: str = "landsat") ->
     Indices are computed on surface reflectance using the sensor's scale and offset
     (Landsat C2 L2: x 2.75e-05, - 0.2; Sentinel-2 harmonized: x 1e-4, + 0.0;
     HLS v2.0: already float surface reflectance, scale 1.0, offset 0.0).
+    Sentinel-1 takes only its radar indices, on linear power (VHVV = VH / VV,
+    RVI = 4 VH / (VV + VH)).
     Requested SR bands stay as they come. Image properties (system:time_start...) are kept.
     """
-    refuse_radar_indices(indices, "zeit.gee")
     sensor_norm = str(sensor).lower()
+    _check_index_source(indices, sensor_norm)
     band_map = _GEE_BANDS[sensor_norm]
     band_list = list(band_map.values())
     scale, offset = _GEE_SCALE[sensor_norm]
@@ -88,6 +93,10 @@ def _compute_indices(img: "ee.Image", indices: list, sensor: str = "landsat") ->
                 index = component("brightness").subtract(component("greenness")).subtract(component("wetness"))
             else:
                 index = component({"TCB": "brightness", "TCG": "greenness", "TCW": "wetness"}[name])
+        elif name == "VHVV":
+            index = refl.expression("VH / VV", {"VH": band("vh"), "VV": band("vv")})
+        elif name == "RVI":
+            index = refl.expression("4 * VH / (VV + VH)", {"VH": band("vh"), "VV": band("vv")})
         elif name == "EVI":
             index = refl.expression(
                 "2.5 * (NIR - RED) / (NIR + 6 * RED - 7.5 * BLUE + 1)",
@@ -164,14 +173,15 @@ def compute_stm(col: "ee.ImageCollection", indices: Optional[list] = None,
     indices: Indices and SR bands, as in `download_gee_timeseries` (default: the six SR
         bands).
     metrics: as in `zeit.indices.parse_metrics`.
-    sensor: ``"landsat"`` (default), ``"sentinel2"`` or ``"hls"``.
+    sensor: ``"landsat"`` (default), ``"sentinel2"``, ``"hls"`` or ``"sentinel1"`` (VV, VH,
+        VHVV and RVI, in linear power; the default indices are VV and VH).
 
     Indices are computed on every image first, then each metric is taken over time with
     one combined reducer. Bands are named "<band>_<metric>" (e.g. "NDVI_p10"), ordered
     band by band, as in `zeit.cube.build_spectral_temporal_metrics`.
     """
     metrics = parse_metrics(metrics, extended=False)
-    refuse_radar_indices(indices, "zeit.gee")
+    _check_index_source(indices, sensor)
     names = _band_names(indices, sensor=sensor)
     pct, simple = _stm_reducer_plan(metrics)
     reducers = ([ee.Reducer.percentile(pct)] if pct else []) + [
@@ -191,6 +201,15 @@ def compute_stm(col: "ee.ImageCollection", indices: Optional[list] = None,
                 img = img.subtract(stats.select(src[1]))
             out.append(img.toFloat().rename(f"{b}_{m}"))
     return ee.Image.cat(out)
+
+
+def _s1_year(col: "ee.ImageCollection", year: int) -> Optional["ee.ImageCollection"]:
+    """The Sentinel-1 passes of a year; None, with a warning, when there is none (no file is written for it)."""
+    yearly = col.filterDate(f"{year}-01-01", f"{year + 1}-01-01")
+    if yearly.size().getInfo():
+        return yearly
+    warnings.warn(f"No Sentinel-1 pass in {year}: no file is written for that year.", UserWarning, stacklevel=3)
+    return None
 
 
 def _filter_dense_stack_noise(
@@ -308,6 +327,8 @@ def download_gee_timeseries_drive(
     nir: Optional[str] = None,
     scale: Optional[float] = None,
     buffer: Optional[Union[float, Mapping[str, float]]] = None,
+    relative_orbit: Optional[Union[int, str]] = None,
+    orbit_state: Optional[str] = None,
 ) -> list:
     """
     Downloads an annual-medoid time series via GEE batch Export.image.toDrive
@@ -350,6 +371,11 @@ def download_gee_timeseries_drive(
         fit (str): "rma" (default) or "ols", the regression of Roy et al.'s lines.
         buffer (float or Mapping, optional): Buffer distance in metres around masked classes,
             applied server-side with ``focalMax``.
+        sensor (str): "landsat" (default), "sentinel2", "hls" or "sentinel1". With "sentinel1"
+            the yearly composite is the mean in linear power, not the medoid, and indices are
+            computed from that mean; a year without a pass is skipped with a warning.
+        relative_orbit (int or str, optional): Sentinel-1 only, as in `download_gee_timeseries`.
+        orbit_state (str, optional): Sentinel-1 only, "ascending" or "descending".
 
     Returns:
         list[str]: Local file paths successfully downloaded.
@@ -367,6 +393,8 @@ def download_gee_timeseries_drive(
         indices=indices,
         scale=scale,
         buffer=buffer,
+        relative_orbit=relative_orbit,
+        orbit_state=orbit_state,
     )
     check_roi_for_sensor(roi, cfg["sensor"])
     sensor_name = cfg["sensor"]
@@ -384,6 +412,9 @@ def download_gee_timeseries_drive(
         if buffer is not None:
             ls_kw.update(buffer=buffer, scale=cfg["scale"])
         col = get_harmonized_collection(geom, start_date, end_date, **ls_kw)
+    elif sensor_name == "sentinel1":
+        col = get_sensor_collection(geom, start_date, end_date, sensor=sensor_name,
+                                    relative_orbit=cfg["relative_orbit"], orbit_state=cfg["orbit_state"])
     else:
         s_kw = dict(
             sensor=sensor_name, mask=mask,
@@ -401,7 +432,13 @@ def download_gee_timeseries_drive(
     downloaded = []
 
     def _submit(year):
-        medoid_raw = create_annual_medoid(col, year)
+        if sensor_name == "sentinel1":
+            yearly = _s1_year(col, year)
+            if yearly is None:
+                return None
+            medoid_raw = yearly.mean().toFloat()
+        else:
+            medoid_raw = create_annual_medoid(col, year)
         img_medoid = _compute_indices(medoid_raw, indices, sensor=sensor_name) if indices else medoid_raw
         prefix = f"{tile_label}_{year}"
         task = submit_drive_export(img_medoid, prefix, drive_folder, geom.bounds(), scale=cfg["scale"])
@@ -420,7 +457,7 @@ def download_gee_timeseries_drive(
         return result
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_concurrent_tasks) as executor:
-        submitted = [_submit(y) for y in years]
+        submitted = [s for s in map(_submit, years) if s is not None]
         for result in executor.map(_wait, submitted):
             if result:
                 downloaded.append(result)
@@ -451,6 +488,8 @@ def download_gee_timeseries(
     scale: Optional[float] = None,
     buffer: Optional[Union[float, Mapping[str, float]]] = None,
     noise: Optional[Tuple[float, float]] = None,
+    relative_orbit: Optional[Union[int, str]] = None,
+    orbit_state: Optional[str] = None,
 ) -> None:
     """
     Downloads time series data from Google Earth Engine.
@@ -494,6 +533,19 @@ def download_gee_timeseries(
             filter (``zeit.screen_noise``). Supported for ``composite_type="dense"``: downloads
             unmasked bands with ``"zeit_clear"``, filters locally on blue reflectance x 10000,
             and drops temporary bands. Rejected for ``"annual"`` and ``"stm"``.
+        sensor (str): "landsat" (default), "sentinel2", "hls" or "sentinel1". Sentinel-1
+            (``COPERNICUS/S1_GRD_FLOAT``: IW, VV and VH, sigma0 in linear power, without
+            radiometric terrain flattening; see `get_sentinel1_collection`) takes ``indices``
+            among VV, VH, VHVV and RVI (default VV and VH), has a default scale of 10 m and
+            refuses ``mask``, ``harmonize``, ``cloud``, ``nir``, ``buffer`` and ``noise``. Its
+            ``'annual'`` composite is the mean in linear power (``sentinel1_mean_<year>.tif``),
+            with the indices computed from that mean, and a year without a pass is skipped with
+            a warning; ``'dense'`` writes one observation per pass and an ``Orbit`` column in
+            ``sentinel1_dates.csv``.
+        relative_orbit (int or str, optional): Sentinel-1 only. A relative orbit number (1 to
+            175), or ``"auto"`` for the orbit and pass with the most passes. None keeps every
+            orbit, with a warning when there is more than one.
+        orbit_state (str, optional): Sentinel-1 only, "ascending" or "descending".
     """
     if composite_type not in ('annual', 'dense', 'stm'):
         raise NotImplementedError(f"Composite type '{composite_type}' is not currently supported.")
@@ -511,6 +563,8 @@ def download_gee_timeseries(
         scale=scale,
         buffer=buffer,
         noise=noise,
+        relative_orbit=relative_orbit,
+        orbit_state=orbit_state,
     )
     if cfg["noise"] is not None and composite_type != 'dense':
         raise ValueError(
@@ -540,6 +594,9 @@ def download_gee_timeseries(
         if use_noise:
             ls_kw["keep_clear_band"] = True
         col = get_harmonized_collection(geom, start_date, end_date, **ls_kw)
+    elif sensor_name == "sentinel1":
+        col = get_sensor_collection(geom, start_date, end_date, sensor=sensor_name,
+                                    relative_orbit=cfg["relative_orbit"], orbit_state=cfg["orbit_state"])
     else:
         s_kw = dict(
             sensor=sensor_name, mask=mask,
@@ -557,7 +614,21 @@ def download_gee_timeseries(
     file_prefix = sensor_name
     dates_filename = "ccdc_dates.csv" if sensor_name == "landsat" else f"{sensor_name}_dates.csv"
 
-    if composite_type == 'annual':
+    if composite_type == 'annual' and sensor_name == "sentinel1":
+        # Radar: the mean in linear power (speckle averages out; a medoid would keep it), and the
+        # indices from that mean.
+        print(f"Computing annual means from {start_year} to {end_year}...")
+        for year in range(start_year, end_year + 1):
+            print(f"Processing year {year}...")
+            yearly = _s1_year(col, year)
+            if yearly is None:
+                continue
+            img_mean = yearly.mean().toFloat()
+            if indices:
+                img_mean = _compute_indices(img_mean, indices, sensor=sensor_name)
+            filename = os.path.join(out_dir, f"{file_prefix}_mean_{year}.tif")
+            download_gee_image(img_mean, geom, filename, method=method, scale=cfg["scale"])
+    elif composite_type == 'annual':
         # Medoid selection runs on the raw spectral bands (matching LT-GEE's own
         # medoidMosaic); indices are derived only from the single per-year composite
         # pixel that selection picks.
@@ -570,7 +641,7 @@ def download_gee_timeseries(
             download_gee_image(img_medoid, geom, filename, method=method, scale=cfg["scale"])
     elif composite_type == 'dense':
         keep_bands = _band_names(indices, sensor=sensor_name)
-        blue_band = _GEE_BANDS[sensor_name]["blue"]
+        blue_band = _GEE_BANDS[sensor_name]["blue"] if use_noise else None
         if use_noise:
             compute_list = list(keep_bands) + ([blue_band] if blue_band not in keep_bands else [])
             per_date_bands = list(compute_list) + [_CLEAR_BAND]
@@ -612,6 +683,9 @@ def download_gee_timeseries(
         }
         if sensor_name == "hls":
             csv_data['Sensor'] = col.aggregate_array('hls_sensor').getInfo()
+        elif sensor_name == "sentinel1":
+            csv_data['Orbit'] = [f"{orbit} {state}" for orbit, state in zip(
+                col.aggregate_array('relative_orbit').getInfo(), col.aggregate_array('orbit_state').getInfo())]
         df = pd.DataFrame(csv_data)
         df.to_csv(csv_path, index=False)
         print(f"Saved dates to: {csv_path}")
@@ -652,7 +726,12 @@ def download_gee_timeseries(
         print(f"Computing spectral temporal metrics from {start_year} to {end_year}...")
         for year in range(start_year, end_year + 1):
             print(f"Processing year {year}...")
-            yearly = col.filterDate(f"{year}-01-01", f"{year + 1}-01-01")
+            if sensor_name == "sentinel1":
+                yearly = _s1_year(col, year)
+                if yearly is None:
+                    continue
+            else:
+                yearly = col.filterDate(f"{year}-01-01", f"{year + 1}-01-01")
             img_stm = compute_stm(yearly, indices, metrics, sensor=sensor_name)
             filename = os.path.join(out_dir, f"{file_prefix}_stm_{year}.tif")
             download_gee_image(img_stm, geom, filename, method=method, scale=cfg["scale"])

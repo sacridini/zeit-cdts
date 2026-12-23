@@ -5590,11 +5590,27 @@ sempre. O radar vê através das nuvens, e a série regular dele completa a ópt
   descendente, 46 datas de 2021-06 a 2022-06, 13 s). A média de julho confere com o numpy a 2e-7.
 - O `ccdc` ficou fora do tutorial: ele espera reflectância x 10000 com `valid_range`.
 
-### 33d: Earth Engine (`sensor="sentinel1"`)
+### 33d: Earth Engine (`sensor="sentinel1"`) — **Feito** (2026-12-23)
 
 - `COPERNICUS/S1_GRD_FLOAT` (linear), modo IW, com VV e VH, `relative_orbit=` e `orbit_state=` como na 33a, e a
   média em potência linear. É sigma0 sem o achatamento do terreno: dizer isso na documentação.
 - Opções que não fazem sentido para o radar (`mask`, `cloud`, `harmonize`, `noise`) são erros claros.
+
+**O que foi feito:**
+- `sensor="sentinel1"` no `download_gee_timeseries`, no `download_gee_timeseries_drive` e no `compute_stm`, com
+  `relative_orbit=` e `orbit_state=` como na 33a. As fatias de uma passagem são juntadas por join. Máscara, `noise` e as
+  outras opções ópticas dão erro. O `gee_tiles` recusa o sensor.
+- O composto anual é a **média** em potência linear, não o medoide, e o índice sai da média. Ano sem passagem: aviso, sem
+  arquivo.
+- É sigma0 sem achatamento do terreno, dito nos docs: em relevo, usar a RTC do Planetary Computer.
+- **Conferido no Earth Engine** (Rondônia, 2021-06 e 07, órbita 83 descendente, 9 datas): uma data com duas fatias é
+  igual ao `computePixels` direto (396.894 valores, 0 diferentes); média anual contra numpy, 6e-8 relativo; `RVI_mean`,
+  1e-7. O caminho do Drive só foi testado com simulação.
+- **A emenda das fatias** fica com uma linha de ~1 px sem dado (0,24% da área do teste): o Earth Engine não tem valor ali.
+  Não é preenchida.
+- **Bug antigo achado no caminho:** o `load_raster` lia o id da cena, que o Earth Engine põe no nome das bandas, como parte
+  da banda. Uma pilha densa com ids diferentes abria quase toda NaN (9 datas x 18 bandas em vez de 9 x 2). Corrigido em
+  `_time.py` para todos os sensores.
 
 ### 33e: o Sentinel-1 no `load_force_ard`
 

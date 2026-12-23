@@ -25,7 +25,7 @@ s1 = s1.load()                                      # a small area: read it once
 s1.attrs["orbit"]                                   # which orbit and pass were kept
 ```
 
-`s1` is terrain-corrected gamma0 in **linear power**, not decibels. The slices of one pass are joined into one date.
+`s1` is terrain-corrected gamma0 in **linear power**, not decibels. The slices of one pass are joined into one date. To download the series from Google Earth Engine instead, see [`sensor="sentinel1"`](gee-downloads.md#sentinel-1-sensorsentinel1) (sigma0 without terrain flattening).
 
 ## The number of looks
 

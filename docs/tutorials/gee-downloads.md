@@ -1,9 +1,9 @@
 # Google Earth Engine
 
-<p class="lead">Let Google's servers do the heavy preparation (cloud masking, mask buffering, compositing and, if asked, Landsat sensor harmonisation) and download ready-to-use Landsat 5/7/8/9, Sentinel-2 L2A (Cloud Score+/SCL) or HLS v2.0 time series as GeoTIFFs. This is the quickest way to get the annual stacks LandTrendr needs.</p>
+<p class="lead">Let Google's servers do the heavy preparation (cloud masking, mask buffering, compositing and, if asked, Landsat sensor harmonisation) and download ready-to-use Landsat 5/7/8/9, Sentinel-2 L2A (Cloud Score+/SCL), HLS v2.0 or Sentinel-1 radar time series as GeoTIFFs. This is the quickest way to get the annual stacks LandTrendr needs.</p>
 
 <div class="glance" markdown>
-<div><span class="k">Does</span><span class="v">Build Landsat 5/7/8/9, Sentinel-2 L2A (Cloud Score+/SCL) or HLS v2.0 composites, buffer masks, download</span></div>
+<div><span class="k">Does</span><span class="v">Build Landsat 5/7/8/9, Sentinel-2 L2A (Cloud Score+/SCL), HLS v2.0 or Sentinel-1 composites, buffer masks, download</span></div>
 <div><span class="k">Area</span><span class="v">WRS-2 path/row, Sentinel-2 tile, bbox, vector or raster file</span></div>
 <div><span class="k">Output</span><span class="v">One GeoTIFF per composite, on a shared pixel grid</span></div>
 <div><span class="k">Needs</span><span class="v">An Earth Engine account and a Google Cloud project</span></div>
@@ -36,7 +36,7 @@ Files in any CRS are reprojected to lon/lat. For vector and raster inputs, the d
 **Landsat WRS-2 path/rows** are looked up from a Landsat Collection 2 scene on that path/row, which takes one quick Earth Engine query.
 
 !!! note "What about Sentinel-1?"
-    Sentinel-1 has no fixed tiling grid equivalent to WRS-2 or MGRS. Its *relative orbit* (1–175) and pass direction (ascending/descending) identify a ground track, not an area. The GRD *slices* in Earth Engine are not cut at the same places from one acquisition to the next. ESA's stable *burst IDs* exist only for SLC products, which Earth Engine doesn't provide. For a Sentinel-1 area, use a Sentinel-2 tile id, a bounding box or a vector file.
+    Sentinel-1 has no fixed tiling grid equivalent to WRS-2 or MGRS. Its *relative orbit* (1–175) and pass direction (ascending/descending) identify a ground track, not an area. The GRD *slices* in Earth Engine are not cut at the same places from one acquisition to the next. ESA's stable *burst IDs* exist only for SLC products, which Earth Engine doesn't provide. For a Sentinel-1 area, use a Sentinel-2 tile id, a bounding box or a vector file, with [`sensor="sentinel1"`](#sentinel-1-sensorsentinel1).
 
 ## Downloading: `method="auto"` (default)
 
@@ -186,6 +186,38 @@ download_gee_timeseries(
 - **Per-observation sensor tag & outputs.** Each image carries the `'hls_sensor'` property (`"L30"` or `"S30"`). Dense downloads write `hls_dense_stack.tif` and `hls_dates.csv` with columns `Date,Ordinal_Day,Sensor`. Annual and STM outputs are named `hls_medoid_<year>.tif` and `hls_stm_<year>.tif`.
 - **Unsupported options.** `harmonize`, `cloud`, and `nir` are rejected before contacting Earth Engine.
 
+## Sentinel-1 (`sensor="sentinel1"`)
+
+Pass `sensor="sentinel1"` to read `COPERNICUS/S1_GRD_FLOAT`: the IW mode scenes with `VV` and `VH` at 10 m, **sigma0 in linear power** (not decibels). A value that is not positive is masked. The slices of one pass (same platform and datatake) are joined into one image.
+
+```python
+import zeit
+from zeit.gee import download_gee_timeseries
+
+download_gee_timeseries(
+    roi=[-63.02, -10.13, -62.98, -10.09],      # Rondônia; or an MGRS tile, a vector or raster file
+    start_date="2021-06-01",
+    end_date="2021-07-31",
+    out_dir="./s1_dense",
+    sensor="sentinel1",
+    composite_type="dense",
+    relative_orbit="auto",                     # the orbit and pass with the most passes
+    project="my-gcp-project",
+)
+# -> ./s1_dense/sentinel1_dense_stack.tif (VV and VH of each pass)
+#    ./s1_dense/sentinel1_dates.csv (Date,Ordinal_Day,Orbit)
+
+s1 = zeit.load_raster("./s1_dense/sentinel1_dense_stack.tif")   # (time, band, y, x), bands VV and VH
+```
+
+- **One orbit.** `relative_orbit=` takes a number (1 to 175) or `"auto"`, and `orbit_state=` takes `"ascending"` or `"descending"`. Without them every orbit is read, with a warning when there is more than one: the backscatter depends on the viewing geometry.
+- **Composites.** `"annual"` is the **mean in linear power** of the year's passes, not a medoid (`sentinel1_mean_<year>.tif`); `download_gee_timeseries_drive` exports the same mean. `"stm"` takes the statistics in linear power. A year without any pass is skipped with a warning.
+- **Indices.** `VHVV` (`VH / VV`) and `RVI` (`4 VH / (VV + VH)`), besides `VV` and `VH` (the default). For `"annual"` the index is computed from the mean, for `"dense"` and `"stm"` on every pass.
+- **Unsupported options.** `mask`, `buffer`, `noise`, `cloud`, `harmonize` and `nir` raise a `ValueError`: radar has no cloud mask. `zeit.gee_tiles` does not take Sentinel-1 either.
+- **No radiometric terrain flattening.** Earth Engine's GRD is calibrated and orthorectified, but it is sigma0 without radiometric terrain correction, unlike Planetary Computer's `sentinel-1-rtc` ([Sentinel-1 Time Series](sentinel1.md)): slopes that face the sensor look brighter. In relief, use the RTC.
+- **The grid.** The default output grid is EPSG:4326, not that of the scenes, so the values are resampled by nearest neighbour.
+- **Seams between slices.** Joining the slices of a pass can leave a line about one pixel wide without data where two of them meet: the images of Earth Engine have no values there.
+
 ## Buffers (`buffer=`) and FORCE noise screening (`noise=`)
 
 Both options match the STAC builders (`zeit.build_time_series`, `zeit.build_annual_composites`, `zeit.build_spectral_temporal_metrics`):
@@ -308,7 +340,7 @@ Every file written by the direct download has:
 
 ## What happens on the server
 
-For `sensor="landsat"` with `composite_type='annual'` (the current `zeit` default for LandTrendr integration; Sentinel-2 and HLS follow the analogous steps described in the [Sentinel-2](#sentinel-2-sensorsentinel2) and [HLS](#hls-sensorhls) sections above):
+For `sensor="landsat"` with `composite_type='annual'` (the current `zeit` default for LandTrendr integration; Sentinel-2 and HLS follow the analogous steps described in the [Sentinel-2](#sentinel-2-sensorsentinel2) and [HLS](#hls-sensorhls) sections above, and Sentinel-1 takes a mean instead, as in [its section](#sentinel-1-sensorsentinel1)):
 
 1. **Sensor Fusion:** The function fetches Landsat 5, 7, 8, and 9 collections (Surface Reflectance Collection 2).
 2. **Harmonization (optional):** By default, Collection 2 surface reflectance is used across sensors as it comes. Earth Engine's FAQ recommends this, and LT-GEE 0.2.0 does the same. `harmonize="oli_to_etm"` takes Landsat 8 and 9 (OLI) to ETM+ with the lines of Roy et al. (2016) (see [References](#references)), as LT-GEE 0.1 did with Collection 1; `harmonize="etm_to_oli"` takes Landsat 5 and 7 to OLI instead. `fit` is `"rma"` (default) or `"ols"`. The adjustment is applied to each image in reflectance, before the composite.

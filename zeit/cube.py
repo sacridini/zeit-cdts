@@ -556,13 +556,8 @@ def _datatake(item) -> Optional[str]:
     return f"{_norm_platform(props.get('platform', ''))}_{take}" if take else None
 
 
-def _check_radar(collection, relative_orbit, orbit_state, tiles, dtype):
-    """Validate the Sentinel-1 options (before anything is read); return ``relative_orbit`` and ``orbit_state``."""
-    s1 = _is_sentinel1(collection)
-    if not s1:
-        if relative_orbit is not None or orbit_state is not None:
-            raise ValueError(f"relative_orbit= and orbit_state= are for Sentinel-1, not {collection!r}")
-        return None, None
+def _check_orbit(relative_orbit, orbit_state):
+    """``relative_orbit`` (1 to 175 or "auto") and ``orbit_state`` of Sentinel-1, validated and normalized."""
     if relative_orbit is not None:
         if isinstance(relative_orbit, str) and relative_orbit.lower() == "auto":
             relative_orbit = "auto"
@@ -575,6 +570,17 @@ def _check_radar(collection, relative_orbit, orbit_state, tiles, dtype):
         if not isinstance(orbit_state, str) or orbit_state.lower() not in ("ascending", "descending"):
             raise ValueError(f"orbit_state must be 'ascending' or 'descending', not {orbit_state!r}")
         orbit_state = orbit_state.lower()
+    return relative_orbit, orbit_state
+
+
+def _check_radar(collection, relative_orbit, orbit_state, tiles, dtype):
+    """Validate the Sentinel-1 options (before anything is read); return ``relative_orbit`` and ``orbit_state``."""
+    s1 = _is_sentinel1(collection)
+    if not s1:
+        if relative_orbit is not None or orbit_state is not None:
+            raise ValueError(f"relative_orbit= and orbit_state= are for Sentinel-1, not {collection!r}")
+        return None, None
+    relative_orbit, orbit_state = _check_orbit(relative_orbit, orbit_state)
     if np.issubdtype(np.dtype(dtype), np.integer):
         raise ValueError(f"dtype={dtype!r} with Sentinel-1: the RTC backscatter is linear power in float and would be "
                          "truncated to 0; use a float dtype")

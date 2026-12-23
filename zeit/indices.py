@@ -66,14 +66,14 @@ def canonical_index(name: str) -> Optional[str]:
     return None
 
 
-def refuse_radar_indices(indices, who: str) -> None:
+def refuse_radar_indices(indices, who: str, instead: str = "") -> None:
     """A clear error for a radar index asked of an optical source."""
     for item in [indices] if isinstance(indices, str) else (indices or []):
         name = canonical_index(item)
         if name in RADAR_INDICES:
             raise ValueError(
                 f"{name} is a radar index (Sentinel-1 VV and VH) and {who} reads optical sensors: load the "
-                "series with zeit.build_time_series(collection='sentinel-1-rtc') and use zeit.compute_indices."
+                f"series with zeit.build_time_series(collection='sentinel-1-rtc') and use zeit.compute_indices{instead}."
             )
 
 

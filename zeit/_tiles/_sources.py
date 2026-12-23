@@ -156,6 +156,9 @@ def gee_tiles(tiles, *, start_year: int, end_year: int, index: Optional[str] = "
     from ..gee.harmonization import check_sensor_options
     from ..gee.roi import check_roi_for_sensor
 
+    if str(sensor).lower() == "sentinel1":
+        raise ValueError("gee_tiles builds annual medoid composites and does not take sensor='sentinel1' (radar is "
+                         "composited by the mean): use zeit.gee.download_gee_timeseries(sensor='sentinel1').")
     indices = [index] if index is not None else None
     cfg = check_sensor_options(
         sensor,

@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 
 import ee
 
-SENSORS = ("landsat", "sentinel2", "hls")
+SENSORS = ("landsat", "sentinel2", "hls", "sentinel1")
 _COMMON_BANDS = ['SR_B2', 'SR_B3', 'SR_B4', 'SR_B5', 'SR_B6', 'SR_B7']
 _ROLES = ('blue', 'green', 'red', 'nir', 'swir1', 'swir2')
 # Collection 2 Level 2 digital number -> reflectance: reflectance = _DN_SCALE * DN + _DN_OFFSET
@@ -23,6 +23,10 @@ _HLS_L30_COLLECTION = "NASA/HLS/HLSL30/v002"
 _HLS_S30_COLLECTION = "NASA/HLS/HLSS30/v002"
 _HLS_L30_BANDS = ("B2", "B3", "B4", "B5", "B6", "B7")
 _HLS_S30_BANDS = ("B2", "B3", "B4", "B8A", "B11", "B12")
+
+# Sentinel-1 GRD, IW mode: sigma0 in linear power (no radiometric terrain flattening)
+_S1_COLLECTION = "COPERNICUS/S1_GRD_FLOAT"
+_S1_BANDS = ("VV", "VH")
 
 # Temporary clear-mask band carried through dense collections for local noise screening.
 _CLEAR_BAND = "zeit_clear"  # Earth Engine refuses band names that start with "_"
@@ -356,6 +360,19 @@ def apply_sentinel2_mask(
     return image.updateMask(clear)
 
 
+def _check_index_source(indices, sensor: str) -> None:
+    """Radar indices only from Sentinel-1, and nothing but them, VV and VH from it."""
+    from ..indices import RADAR_INDICES, canonical_index, refuse_radar_indices
+
+    if str(sensor).lower() != "sentinel1":
+        refuse_radar_indices(indices, "zeit.gee", instead=", or pass sensor='sentinel1'")
+        return
+    for b in [indices] if isinstance(indices, str) else (indices or []):
+        if canonical_index(b) not in RADAR_INDICES and str(b).upper() not in _S1_BANDS:
+            raise ValueError(f"sensor='sentinel1' is radar: indices takes VV, VH, {' and '.join(RADAR_INDICES)}, "
+                             f"not {b!r}.")
+
+
 def check_sensor_options(
     sensor: str = "landsat",
     *,
@@ -370,14 +387,16 @@ def check_sensor_options(
     scale=None,
     buffer=None,
     noise=None,
+    relative_orbit=None,
+    orbit_state=None,
 ) -> dict:
     """Validate all sensor-specific options before making any Earth Engine request."""
     from .._qa import normalize_buffer, normalize_mask
-    from ..cube import _check_noise
-    from ..indices import canonical_index, refuse_radar_indices
+    from ..cube import _check_noise, _check_orbit
+    from ..indices import canonical_index
 
-    refuse_radar_indices(indices, "zeit.gee")
     sensor_norm = str(sensor).lower()
+    _check_index_source(indices, sensor_norm)
     if sensor_norm not in SENSORS:
         raise ValueError(f"sensor must be one of {SENSORS}, got {sensor!r}.")
 
@@ -389,6 +408,32 @@ def check_sensor_options(
         scale_val = float(scale)
     else:
         scale_val = None
+
+    if sensor_norm == "sentinel1":
+        for name, value in (("mask", mask), ("harmonize", harmonize), ("cloud", cloud), ("nir", nir),
+                            ("buffer", buffer), ("noise", noise)):
+            if value is not None:
+                raise ValueError(f"{name} is not supported for sensor='sentinel1': it is radar, with no cloud mask "
+                                 "and no optical bands.")
+        relative_orbit, orbit_state = _check_orbit(relative_orbit, orbit_state)
+        return dict(
+            sensor="sentinel1",
+            mask=None,
+            effective_cloud=None,
+            cs_band=cs_band,
+            cs_threshold=cs_threshold,
+            nir=None,
+            scale=10 if scale_val is None else scale_val,
+            harmonize=None,
+            fit=fit,
+            buffer=None,
+            noise=None,
+            warn_cs_scl=False,
+            relative_orbit=relative_orbit,
+            orbit_state=orbit_state,
+        )
+    if relative_orbit is not None or orbit_state is not None:
+        raise ValueError(f"relative_orbit and orbit_state are only for sensor='sentinel1', not sensor={sensor_norm!r}.")
 
     if sensor_norm == "landsat":
         if cloud is not None:
@@ -676,6 +721,114 @@ def get_hls_collection(
     return l30.merge(s30).sort("system:time_start")
 
 
+def _pick_s1_orbit(passes: dict) -> tuple:
+    """The (orbit, pass) with the most passes (then the most images, then the lowest orbit number), as
+    ``zeit.build_time_series(relative_orbit="auto")``. ``passes``: {(orbit, pass): [pass id of each image]}."""
+    return max(sorted(passes), key=lambda k: (len(set(passes[k])), len(passes[k]), -k[0]))
+
+
+def get_sentinel1_collection(
+    roi: ee.Geometry,
+    start_date: str,
+    end_date: str,
+    *,
+    relative_orbit=None,
+    orbit_state: str = None,
+    merge_slices: bool = True,
+) -> ee.ImageCollection:
+    """Sentinel-1 GRD in linear power (`COPERNICUS/S1_GRD_FLOAT`): IW mode, VV and VH at 10 m.
+
+    The values are sigma0 as Earth Engine prepares it (calibrated and terrain corrected, without
+    radiometric terrain flattening); what is not positive is masked. Each image carries
+    ``'relative_orbit'`` and ``'orbit_state'`` (``"ascending"`` or ``"descending"``), and the
+    collection is sorted by ``'system:time_start'``. It asks Earth Engine once for the orbits of
+    the images found (``getInfo``).
+
+    Args:
+        roi (ee.Geometry): Region of interest.
+        start_date (str): Start date (YYYY-MM-DD).
+        end_date (str): End date (YYYY-MM-DD), included.
+        relative_orbit (int or str, optional): A relative orbit number (1 to 175), or ``"auto"``
+            for the orbit and pass with the most passes. None keeps them all, with a warning when
+            there is more than one combination.
+        orbit_state (str, optional): ``"ascending"`` or ``"descending"``.
+        merge_slices (bool): A pass is cut into slices; join those of one pass (same platform and
+            datatake) into one image, with the time of the first (default).
+    """
+    from ..cube import _check_orbit, _orbit_label
+
+    relative_orbit, orbit_state = _check_orbit(relative_orbit, orbit_state)
+    col = (
+        ee.ImageCollection(_S1_COLLECTION)
+        .filterBounds(roi)
+        .filterDate(start_date, _through(end_date))
+        .filter(ee.Filter.eq("instrumentMode", "IW"))
+        .filter(ee.Filter.listContains("transmitterReceiverPolarisation", "VV"))
+        .filter(ee.Filter.listContains("transmitterReceiverPolarisation", "VH"))
+        .filter(ee.Filter.eq("resolution_meters", 10))
+    )
+    if relative_orbit is not None and relative_orbit != "auto":
+        col = col.filter(ee.Filter.eq("relativeOrbitNumber_start", relative_orbit))
+    if orbit_state is not None:
+        col = col.filter(ee.Filter.eq("orbitProperties_pass", orbit_state.upper()))
+
+    found = ee.Dictionary({
+        "orbit": col.aggregate_array("relativeOrbitNumber_start"),
+        "state": col.aggregate_array("orbitProperties_pass"),
+        "id": col.aggregate_array("system:index"),
+    }).getInfo()
+    if not found["id"]:
+        wanted = "" if relative_orbit in (None, "auto") else f", relative orbit {relative_orbit}"
+        wanted += "" if orbit_state is None else f", {orbit_state}"
+        raise ValueError(f"No Sentinel-1 IW VV+VH image in {_S1_COLLECTION} for this area from {start_date} to "
+                         f"{end_date}{wanted}.")
+    passes = {}
+    for orbit, state, index in zip(found["orbit"], found["state"], found["id"]):
+        # S1A_IW_GRDH_1SDV_<start>_<end>_<orbit>_<datatake>_<id>: the slices of a pass share platform and datatake
+        parts = index.split("_")
+        passes.setdefault((int(orbit), state.lower()), []).append((parts[0], parts[7]))
+
+    if relative_orbit == "auto":
+        best = _pick_s1_orbit(passes)
+        print(f"relative_orbit='auto': orbit {_orbit_label(best)} ({len(set(passes[best]))} passes, "
+              f"{len(passes[best])} of {len(found['id'])} images kept)")
+        col = (col.filter(ee.Filter.eq("relativeOrbitNumber_start", best[0]))
+               .filter(ee.Filter.eq("orbitProperties_pass", best[1].upper())))
+    elif len(passes) > 1:
+        counts = ", ".join(f"{_orbit_label(k)}: {len(set(v))} passes" for k, v in sorted(passes.items()))
+        warnings.warn(f"The series mixes Sentinel-1 orbits ({counts}). The backscatter depends on the viewing "
+                      "geometry: use relative_orbit='auto' or a relative orbit number.", stacklevel=2)
+
+    def _prepare(image: ee.Image) -> ee.Image:
+        bands = image.select(list(_S1_BANDS)).toFloat()
+        parts = ee.String(image.get("system:index")).split("_")
+        return (
+            bands.updateMask(bands.gt(0))  # before the mosaic: a zero border of a slice must not cover the other
+            .set("relative_orbit", image.get("relativeOrbitNumber_start"))
+            .set("orbit_state", ee.String(image.get("orbitProperties_pass")).toLowerCase())
+            .set("pass_id", ee.String(parts.get(0)).cat("_").cat(ee.String(parts.get(7))))
+        )
+
+    col = col.map(_prepare).sort("system:time_start")
+    if not merge_slices:
+        return col
+
+    # A join, as in deduplicate_by_date_orbit: one filter per pass exceeds Earth Engine's memory limit.
+    same = ee.Filter.equals(leftField="pass_id", rightField="pass_id")
+    groups = ee.Join.saveAll("slices", "system:time_start", True).apply(col.distinct("pass_id"), col, same)
+
+    def _mosaic(first):
+        slices = ee.ImageCollection.fromImages(ee.List(first.get("slices")))
+        return (
+            slices.mosaic()
+            .set("system:time_start", first.get("system:time_start"))
+            .set("relative_orbit", first.get("relative_orbit"))
+            .set("orbit_state", first.get("orbit_state"))
+        )
+
+    return ee.ImageCollection(groups).map(_mosaic).sort("system:time_start")
+
+
 def get_sensor_collection(
     roi: ee.Geometry,
     start_date: str,
@@ -692,6 +845,8 @@ def get_sensor_collection(
     buffer=None,
     scale=None,
     keep_clear_band: bool = False,
+    relative_orbit=None,
+    orbit_state: str = None,
 ) -> ee.ImageCollection:
     """Return the masked Earth Engine ImageCollection for the requested sensor."""
     cfg = check_sensor_options(
@@ -705,7 +860,12 @@ def get_sensor_collection(
         nir=nir,
         scale=scale,
         buffer=buffer,
+        relative_orbit=relative_orbit,
+        orbit_state=orbit_state,
     )
+    if cfg["sensor"] == "sentinel1":
+        return get_sentinel1_collection(roi, start_date, end_date, relative_orbit=cfg["relative_orbit"],
+                                        orbit_state=cfg["orbit_state"])
     if cfg["sensor"] == "landsat":
         return get_harmonized_collection(
             roi,

@@ -515,3 +515,25 @@ def test_save_raster_categories_and_colors_are_checked(tmp_path):
         save_raster(one.astype("uint8"), tmp_path / "c.tif", colors={1: "green"})
     with pytest.raises(ValueError, match="one map"):
         save_raster({"a": xr.DataArray(one, dims=("y", "x"))}, tmp_path / "d", categories={1: "x"})
+
+
+@pytest.mark.parametrize("ids, bands", [
+    (["S1B_IW_GRDH_1SDV_20210606T094849_20210606T094914_027234_0340D3_E46A",
+      "S1A_IW_GRDH_1SDV_20210612T094937_20210612T095002_038305_04853B_06D6"], ["VV", "VH"]),
+    (["1_1_LC08_217076_20200105", "1_2_LE07_217076_20200113"], ["SR_B2", "SR_B3"]),
+    (["20240101T131239_20240101T131240_T23KPQ", "20240106T131241_20240106T131242_T23KPQ"], ["blue", "red"]),
+    (["1_T23KPQ_20240101T130000", "2_T23KPQ_20240106T130001"], ["NDVI"]),
+])
+def test_scene_ids_of_an_earth_engine_stack_are_not_part_of_the_band_names(ids, bands):
+    from zeit._time import dates_from_labels
+
+    dates, names = dates_from_labels([f"{i}_{b}" for i in ids for b in bands])
+    assert names == bands * 2 and len(dates.unique()) == 2
+
+
+def test_band_names_that_repeat_or_do_not_match_stay_as_they_are():
+    from zeit._time import dates_from_labels
+
+    for labels in (["2020-01-05_S2_red", "2020-01-05_S2_nir", "2020-02-05_S2_red", "2020-02-05_S2_nir"],
+                   ["2020-01-05_red", "2020-02-05_nir"], ["2020-01-05_red", "2020-01-05_nir", "2020-02-05_red"]):
+        assert dates_from_labels(labels)[1] == [lab[11:] for lab in labels]
