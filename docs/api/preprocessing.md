@@ -205,7 +205,7 @@ mixed = zeit.bandpass_adjust([s2, landsat])      # one series: blue, green, red,
 ```python
 zeit.spectral_adjust(
     data, *, sensor=None, bands=None, scale="auto", nodata="auto",
-    chunks=None, n_jobs=-1,
+    chunks=None, n_jobs=-1, force_search=False,
 )
 ```
 
@@ -382,6 +382,7 @@ The bands rebuilt from MNF components, `mean + Σ_{i ≤ k} p_i y_i`. The compon
 | `k` | `int` | all given | Components to keep. |
 | `snr_min` | `float` | `None` | Instead of `k`: keep the components whose SNR (eigenvalue minus 1) is at least this. `k` and `snr_min` are mutually exclusive. |
 | `scale` | `"noise"` or `"unit"` | `"noise"` | The scale of `components`. |
+| `chunks`, `n_jobs` | | `None`, `-1` | As in [`mnf`](#mnf). |
 
 </div>
 
@@ -572,7 +573,7 @@ zeit.fuse_starfm(
     fine_uncertainty=0.002, coarse_uncertainty=0.005, spatial_scale=None,
     weighting="direct", filter="both", pure="epsilon", resampling="bilinear",
     coarse_shift=(0.0, 0.0), fallback="missing", bands=None, nodata="auto",
-    valid_range=(-0.01, 1.6), quality=False, chunks=None, n_jobs=-1,
+    valid_range=(-0.01, 1.6), clip=(0.0, 1.0), quality=False, chunks=None, n_jobs=-1,
 )
 ```
 
@@ -609,6 +610,8 @@ This is not [`starfm`](#starfm), which is FORCE's streamlined variant for the Se
 | `bands` | `None`, list or dict | `None` | The roles to fuse, or `{"fine": {role: band}, "coarse": {role: band}}` when the names are not the usual ones. |
 | `nodata`, `valid_range` | | `"auto"`, `(-0.01, 1.6)` | Values that mean missing besides NaN; reflectance outside the range is missing. |
 | `quality` | `bool` | `False` | Also return `n_similar` and `source` (below). |
+| `clip` | 2 numbers or `None` | `(0.0, 1.0)` | Predicted values are clipped to this range (`None`: not clipped); observed pixels are not touched. |
+| `chunks` | `dict` or `None` | `None` | Chunks of the inputs read from disk. |
 | `n_jobs` | `int` | `-1` | Threads; the result does not depend on it. |
 
 </div>
@@ -635,14 +638,15 @@ zeit.fuse_estarfm(
     keep_observed=True, exclude_dates=None, pair_tolerance="auto", min_pair_valid=0.3,
     max_gap=None, radius=750.0, classes=4, sigma="image", v_scope="window", alpha=0.05,
     single_pair="fallback", v_min_change=0.02, v_allow_negative=False,
-    resampling="bilinear", coarse_shift=(0.0, 0.0), fallback="missing", bands=None,
-    nodata="auto", valid_range=(-0.01, 1.6), quality=False, chunks=None, n_jobs=-1,
+    v_max=inf, resampling="bilinear", coarse_shift=(0.0, 0.0), fallback="missing",
+    bands=None, nodata="auto", valid_range=(-0.01, 1.6), clip=(0.0, 1.0),
+    quality=False, chunks=None, n_jobs=-1,
 )
 ```
 
 ESTARFM (Zhu, Chen, Gao, Chen and Masek 2010, Remote Sensing of Environment 114:2610-2623, [doi:10.1016/j.rse.2010.05.032](https://doi.org/10.1016/j.rse.2010.05.032)): the same task as [`fuse_starfm`](#fuse_starfm) from **two** pairs, all bands together. The neighbours of a pixel are those within `2 sigma / classes` of it in every band on both pair dates; each is weighted by the correlation of its fine and coarse spectra (a vector of both dates' bands) and by its distance; its coarse change is scaled by a conversion coefficient (the slope of a regression of fine on coarse reflectance over the similar pixels); the predictions from the two pairs are combined by how much the coarse window changed since each pair. A date outside the two pairs is extrapolated from the two nearest (`fusion_extrapolated`). A pixel clear in only one pair is predicted from that pair alone (`single_pair="fallback"`, `source` 2).
 
-The parameters are those of `fuse_starfm` that choose dates and pairs, `radius`, `classes` (default 4, as the paper and Zhu's program), `sigma`, `resampling`, `coarse_shift`, `fallback`, `bands`, `nodata`, `valid_range`, `quality`, `n_jobs`, and:
+The parameters are those of `fuse_starfm` that choose dates and pairs, `radius`, `classes` (default 4, as the paper and Zhu's program), `sigma`, `resampling`, `coarse_shift`, `fallback`, `bands`, `nodata`, `valid_range`, `clip`, `quality`, `chunks`, `n_jobs`, and:
 
 <div class="params" markdown>
 
@@ -652,6 +656,7 @@ The parameters are those of `fuse_starfm` that choose dates and pairs, `radius`,
 | `alpha` | `float` | `0.05` | A slope not significant at this level becomes 1. |
 | `v_min_change` | `float` | `0.02` | The coefficient is regressed only where the coarse reflectance of the similar pixels changed between the two pairs by more than this on average; elsewhere it is 1. |
 | `v_allow_negative` | `bool` | `False` | A negative slope is replaced by 1. |
+| `v_max` | `float` | `inf` | Upper bound of a coefficient (none by default). |
 | `single_pair` | `"fallback"` or `"missing"` | `"fallback"` | What to do at a pixel clear in one pair only. |
 
 </div>
@@ -934,7 +939,7 @@ zeit.level2_series(
     tile=None, start=None, end=None, out_dir=None, *, max_cloud=100.0,
     products=None, dem="glo30", level2_kw=None, mask="force", like=None,
     resampling="auto", chunks="auto", keep_safe=False, safe_dir=None,
-    n_jobs=8, verbose=True,
+    n_jobs=8, verbose=True, cube=None, cube_tile=None, cube_resolution=None,
 )
 ```
 
@@ -955,6 +960,7 @@ Sentinel-2 L1C scenes of a tile to surface reflectance, one scene at a time, and
 | `safe_dir` | path or `None` | `None` | Where the `.SAFE` are downloaded (`out_dir/.safe`). |
 | `n_jobs` | `int` | `8` | Threads of each correction (the downloads use at most 4). |
 | `verbose` | `bool` | `True` | One line per scene. |
+| `cube`, `cube_tile`, `cube_resolution` | | `None` | As in [`load_level2_series`](#load_level2_series). |
 
 </div>
 
@@ -974,7 +980,7 @@ metrics = zeit.temporal_metrics(cube.sel(band=["RED", "NIR"]), ...)
 ```python
 zeit.load_level2_series(
     out_dir, *, mask="force", like=None, resampling="auto", chunks="auto",
-    products=None,
+    products=None, cube=None, cube_tile=None, cube_resolution=None,
 )
 ```
 
@@ -990,6 +996,9 @@ The scenes in the folder of `level2_series` as one lazy `(time, band, y, x)` ref
 | `resampling` | `str` | `"auto"` | With `like`: nearest for `"auto"` (`boa` is an integer product), or a GDAL method. |
 | `chunks` | `"auto"` or `dict` | `"auto"` | Dask chunks (`y`, `x`); one scene is one chunk in time. |
 | `products` | names | `None` | Only these scenes (with or without `.SAFE`); one that is not in `out_dir` is a `KeyError`. |
+| `cube` | anything [`datacube_grid`](data.md#datacube_grid) takes | `None` | A FORCE datacube grid instead of `like`: every scene is put on the cells of the datacube, as one raster that covers the scenes. |
+| `cube_tile` | `str` or `(x, y)` | `None` | With `cube`: only this tile, `"X0031_Y0024"` or `(31, 24)`. |
+| `cube_resolution` | `float` | `None` | With `cube`: the cells in map units (default: the grid's `resolution`, else that of the first scene). |
 
 </div>
 

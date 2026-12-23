@@ -58,7 +58,7 @@ Every satellite pixel has a history. Stack images of the same place over time an
   <figcaption>The circled pixel was forest until 2002, then was cleared. Seen as a time series, the event is obvious. Zeit finds events like this in every pixel of an image. <em>Data: annual Landsat NDVI composites exported from <a href="https://github.com/eMapR/LT-GEE">LT-GEE</a> on Google Earth Engine.</em></figcaption>
 </figure>
 
-Zeit gives you the standard scientific methods for reading these time series, plus the plumbing around them. It can pull imagery from cloud catalogs, mask clouds, fill gaps, run the analysis in parallel, and write maps back out as GeoTIFF or Zarr.
+Zeit gives you the standard scientific methods for reading these time series, plus the plumbing around them. It can pull optical (Landsat, Sentinel-2, HLS, MODIS) and [radar (Sentinel-1)](tutorials/sentinel1.md) imagery from cloud catalogs, mask clouds, fill gaps, run the analysis in parallel, and write maps back out as GeoTIFF or Zarr.
 
 <span class="kicker">Gallery</span>
 

@@ -29,7 +29,7 @@
 
     ---
 
-    LandTrendr, CCDC, BFAST, BFAST Monitor, BFAST Lite, CODED, event extraction and agreement.
+    LandTrendr, CCDC, BFAST, BFAST Monitor, BFAST Lite, CODED, event extraction and agreement; the Sentinel-1 omnibus test and speckle filters.
 
 -   :material-chart-bell-curve-cumulative:{ .lg .middle } **[Time-Series Analysis](time-series.md)**
 
@@ -90,13 +90,15 @@
 | **Data & I/O** | |
 | [`build_time_series`](data.md#build_time_series) | Lazy cube from a STAC catalog |
 | [`build_annual_composites`](data.md#build_annual_composites) | Cloud-masked annual composites from a STAC catalog (LandTrendr input) |
-| [`download_gee_timeseries`](data.md#download_gee_timeseries) | Harmonised Landsat, Sentinel-2 (Cloud Score+/SCL) and HLS v2.0 composites from Earth Engine |
-| [`download_gee_timeseries_drive`](data.md#download_gee_timeseries_drive) | Batch-export annual medoid composites (Landsat, Sentinel-2, HLS) via Google Drive and download locally |
+| [`download_gee_timeseries`](data.md#download_gee_timeseries) | Harmonised Landsat, Sentinel-2 (Cloud Score+/SCL), HLS v2.0 and Sentinel-1 composites from Earth Engine |
+| [`download_gee_timeseries_drive`](data.md#download_gee_timeseries_drive) | Batch-export annual composites (medoid for Landsat, Sentinel-2 and HLS, mean for Sentinel-1) via Google Drive and download locally |
 | [`compute_stm`](data.md#compute_stm) | Compute spectral temporal metrics on an Earth Engine `ee.ImageCollection` |
 | [`download_gee_image`](data.md#download_gee_image) / [`resolve_roi`](data.md#resolve_roi) | Download any `ee.Image`; turn tile ids, files or boxes into an area |
 | [`regularize_time_series`](data.md#regularize_time_series) | Median, medoid or clearest-date composites at a fixed step, gaps filled |
 | [`load_raster`](data.md#load_raster) / [`save_raster`](data.md#save_raster) | Read any time series as a georeferenced cube (scale and offset, bands by role, quality band, pixel windows) / write GeoTIFFs (with class names and colours) |
 | [`load_force_ard`](data.md#load_force_ard) | FORCE's Level 2 ARD datacube as one lazy cube: tiles (list, `.til` or ranges), sensors, date and day-of-year windows, bands by FORCE's names, the QAI screening and the noise filter in FORCE's order |
+| [`build_spectral_temporal_metrics`](data.md#build_spectral_temporal_metrics) | Spectral-temporal metrics of a STAC collection for each year: percentiles, means and other statistics of bands and indices |
+| [`compute_indices`](data.md#compute_indices) | Spectral indices (NDVI, NBR, EVI and others) and radar indices (`VHVV`, `RVI`) of a cube |
 | [`datacube_grid`](data.md#datacube_grid) | The grid of a FORCE datacube: read from a folder or `datacube-definition.prj`, built from a projection, origin and tile size as `force-cube-init` does, or one of FORCE's GLANCE-7 continents (`datacube_continents` chooses them for a scene) |
 | [`to_force_cube`](data.md#to_force_cube) | A Level 2 scene reprojected to a datacube grid and cut into FORCE's tiles (`DO_REPROJ`, `DO_TILE` of `force-l2ps`), GLANCE-7 continents, `MAX_CLOUD_COVER_TILE`, merge of the same day |
 | [`save_force_tsa`](data.md#save_force_tsa) | Zeit's TSA products in FORCE's format: tiles of the datacube grid, `..._HL_TSA_<TARGET>_<INDEX>_<PRODUCT>.tif` names, int16 truncated as C, band descriptions and metadata of FORCE, ZSTD |
@@ -113,6 +115,7 @@
 | [`embedding_change`](embeddings.md#embedding_change) | How far each pixel's embedding moved from year to year (events with `extract_events`) |
 | **Pre-processing** | |
 | [`nbar`](preprocessing.md#nbar) | Nadir BRDF-adjusted reflectance by the c-factor (Roy et al. 2016, 2017), from the per-pixel sun and view angles: HLS's view-angle step, before `bandpass_adjust` |
+| [`sentinel2_angles`](preprocessing.md#sentinel2_angles) | The sun and view angles of every pixel of a Sentinel-2 cube, for `nbar` |
 | [`coregister`](preprocessing.md#coregister) | Moves each date of a cube to fit a reference image by the phase correlation of one window (AROSICS' global `COREG`, Scheffler et al. 2017), with each date's shift, reliability and similarity |
 | [`coregister_local`](preprocessing.md#coregister_local) | Warps each date of a cube to fit a reference image by the shifts of a grid of tie points, filtered by reliability, similarity and RANSAC (AROSICS' `COREG_LOCAL`), with a thin plate spline or a polynomial from GDAL, and the table of the tie points |
 | [`topographic_correction`](preprocessing.md#topographic_correction) | Takes the relief's illumination out of reflectance with a DEM and the sun: C-correction (Teillet et al. 1982) or SCS+C (Soenen et al. 2005), Horn's slope and aspect |
@@ -171,6 +174,10 @@
 | [`emerging_hotspots`](time-series.md#emerging_hotspots) | Emerging hot spot analysis: Getis-Ord Gi* of every date and its trend, ESRI's patterns |
 | [`eof`](time-series.md#eof) | Temporal EOFs (principal components) of a cube: maps, PCs, North's test, varimax, for cubes larger than the memory |
 | [`lagged_correlation`](time-series.md#lagged_correlation) / [`fdr`](time-series.md#fdr) | Correlation of every pixel with a driver at several lags, with the effective sample size, and the false discovery rate |
+| [`temporal_metrics`](time-series.md#temporal_metrics) | Spectral-temporal metrics by year, quarter, month, week or day, as FORCE's STM and folds |
+| [`linear_trend`](time-series.md#linear_trend) / [`cat`](time-series.md#cat) | FORCE's linear trend of each pixel's series, and its CAT: the greatest change and the trend around it |
+| [`clear_observations`](time-series.md#clear_observations) | FORCE's CSO: the clear-sky observations of each pixel in windows of months, and the gaps between them |
+| [`polar_metrics`](time-series.md#polar_metrics) | FORCE's polar metrics: the land surface phenology of each season |
 | [`polar_coordinates`](time-series.md#polar_coordinates) | FORCE's PCT (PCX, PCY): each step of a series as a point on the circle of the polar metrics, `value * cos` and `sin` of the day of the year |
 | [`screen_noise`](time-series.md#screen_noise) | FORCE's noise filter of the quality screening (`ABOVE_NOISE`, `BELOW_NOISE`): drops outliers of a series and restores the masked observations that fit it |
 | [`phenology`](time-series.md#phenology) | 19 phenology metrics per year or season |
@@ -219,6 +226,8 @@
 | [`run_tiles`](parallel.md#run_tiles) | A command on every tile of a folder, here and on helpers; resumes where it stopped |
 | [`run_worker`](parallel.md#run_worker) | Lend this computer to the group: wait for tiles and process them |
 | [`invite_helpers`](parallel.md#invite_helpers) | A code with which other computers join the group |
+| [`fetch_tiles`](parallel.md#fetch_tiles) / [`fetch_weights`](parallel.md#fetch_weights) | Download tiles or model weights beforehand, for compute nodes without internet |
+| [`doctor`](parallel.md#doctor) | What zeit finds on this computer: threads, batch job, caches, services and versions |
 | [`tile_urls`](parallel.md#tile_urls), [`stac_tiles`](parallel.md#stac_tiles), [`gee_tiles`](parallel.md#gee_tiles) | Tiles each computer downloads or builds for itself |
 
 </div>

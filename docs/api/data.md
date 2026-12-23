@@ -807,7 +807,10 @@ A Level 2 scene reprojected to a datacube grid and cut into tiles, as `force-l2p
 | `max_cloud_tile` | `float` | `None` | `MAX_CLOUD_COVER_TILE`, percent in [1, 100]: a tile where cloud, cloud buffer, cirrus or shadow are more than that of the valid pixels is not written. |
 | `resolution` | `float` | grid's, else 10 (Sentinel-2) or 30 (Landsat) | `RESOLUTION_SENTINEL2` / `RESOLUTION_LANDSAT`; the tile must be a multiple of it. |
 | `tiles` | `.til` file or list of `(x, y)` | `None` | `FILE_TILE`. |
+| `sensor`, `date` | `str` | `None` | When the scene does not carry them: `"SEN2B"`, `"2023-07-28T13:22:39"`. |
 | `merge` | `bool` | `True` | A file of the same sensor and day already in the tile is merged, as FORCE does (see below). |
+| `n_jobs` | `int` | `8` | Threads of the warp. |
+| `verbose` | `bool` | `False` | Print the progress. |
 
 </div>
 
@@ -959,6 +962,7 @@ Writes a map, a stack or a result so that GIS software and `load_raster` read it
 | `reference_cube` | path or `DataArray` | `None` | Deprecated name of `like`. |
 | `categories` | `dict` | `None` | The classes of a classified map, `{value: name}`, written as the first band's category names (GDAL's `SetCategoryNames`; for a GeoTIFF, in the `.aux.xml` beside it), where QGIS and Janus read them. Values are non-negative integers; a value without a name gets an empty one. One map only, not a `dict` or `Dataset`. |
 | `colors` | `dict` | `None` | The classes' colours, `{value: colour}`, with the colour as `"#RRGGBB"`, `"#RRGGBBAA"` or an `(r, g, b[, a])` tuple of 0-255, written as the first band's colour table. Needs a `uint8` or `uint16` map and a GeoTIFF or COG. A GeoTIFF palette keeps no per-class alpha. |
+| `compact` | `bool` | `False` | For a cube of [embeddings](embeddings.md#load_embeddings): write it as `int8`, a quarter of the size, in a GeoTIFF or COG. `load_raster` reads it back as float32. |
 
 </div>
 
