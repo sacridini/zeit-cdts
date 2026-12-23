@@ -628,7 +628,10 @@ def _open_one(path: str, *, band: Any, chunks: Any, date_format: Optional[str], 
         engine = "zarr" if _is_store(lower) else None
         ds = xr.open_dataset(path, engine=engine, chunks=chunks if chunks is not None else {},
                              decode_coords="all")
-        return _from_xarray(ds, band)
+        renamed = {n: c.attrs["zeit_name"] for n, c in ds.coords.items() if "zeit_name" in c.attrs}   # by save_raster
+        for name in renamed:
+            del ds[name].attrs["zeit_name"]
+        return _from_xarray(ds.rename(renamed) if renamed else ds, band)
 
     with rasterio.open(path) as src:
         descriptions = list(src.descriptions)

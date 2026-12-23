@@ -272,6 +272,35 @@ def test_zarr_and_netcdf_round_trip(ndvi, tmp_path):
     assert load_raster(nc).dims == ("time", "y", "x")
 
 
+@pytest.mark.parametrize("suffix", [".nc", ".zarr"])
+def test_a_cube_with_attributes_the_format_cannot_hold_is_written(ndvi, tmp_path, suffix):
+    """build_time_series leaves stackstac's RasterSpec in the attributes: the cube could not be saved."""
+    from collections import namedtuple
+    if suffix == ".nc" and not {"netcdf4", "h5netcdf", "scipy"} & set(xr.backends.list_engines()):
+        pytest.skip("no netCDF engine installed")
+    spec = namedtuple("RasterSpec", "epsg bounds")(32720, (0.0, 0.0, 1.0, 1.0))
+    cube = load_raster(ndvi[0])
+    cube["time"] = cube.time.values.astype("datetime64[ns]") + np.timedelta64(35_612_345_678_000, "ns")   # 09:53:32.3
+    cube.attrs.update(spec=spec, orbit="83 descending", resolution=10.0, flag=True, nothing=None, box=(1.0, 2.0),
+                      transform=cube.rio.transform())
+    cube["x"].attrs["spec"] = spec
+    lists = np.empty(cube.sizes["time"], dtype=object)
+    lists[:] = [["VV", "VH"]] * len(lists)
+    cube = cube.assign_coords({"sar:polarizations": ("time", lists), "proj:shape": ((), None),
+                               "sat:relative_orbit": ("time", np.full(len(lists), 83))})
+    before = dict(cube.attrs)
+    back = load_raster(str(save_raster(cube, tmp_path / f"cube{suffix}")))
+    np.testing.assert_array_equal(back.values, ndvi[1])
+    assert abs(back.time.values - cube.time.values).max() <= np.timedelta64(1, "us")
+    assert back.attrs["orbit"] == "83 descending" and back.attrs["resolution"] == 10.0
+    assert "32720" in back.attrs["spec"] and list(back.attrs["box"]) == [1.0, 2.0]
+    assert back["sat:relative_orbit"].values.tolist() == [83] * len(lists)
+    assert back["sat:relative_orbit"].attrs == {}
+    assert "VV" in str(back["sar:polarizations"].values[0]) and cube["sar:polarizations"].values[0] == ["VV", "VH"]
+    assert back.rio.write_crs(32720).rio.transform() == cube.rio.transform()     # what every algorithm does to a result
+    assert cube.attrs == before and cube.attrs["spec"] is spec and cube["x"].attrs["spec"] is spec
+
+
 def test_validate_warnings(tmp_path):
     array = np.random.rand(2, 5, 5).astype(np.float32)
     path = write_stack(tmp_path / "small.tif", array)

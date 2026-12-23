@@ -285,13 +285,59 @@ def _as_dataarray(data: Any) -> xr.DataArray:
     return xr.DataArray(data, dims=dims)
 
 
+NAME_ATTR = "zeit_name"     # the name of a coordinate renamed in a Zarr store
+
+
+def _plain_attrs(ds: xr.Dataset) -> xr.Dataset:
+    """The dataset with what neither NetCDF nor Zarr can hold as text: attributes (the ``RasterSpec`` that stackstac
+    leaves in the cubes of ``build_time_series``, a dict, None) and coordinates of Python objects (the lists of the STAC
+    items, such as ``sar:polarizations``). An affine transform is written as its numbers, which rioxarray reads back.
+    The input is not changed."""
+    def plain(value):
+        if isinstance(value, Affine):
+            return [float(v) for v in tuple(value)]
+        if isinstance(value, (bool, np.bool_)):
+            return int(value)
+        if isinstance(value, (str, int, float, np.integer, np.floating)):
+            return value
+        if isinstance(value, np.ndarray) and value.dtype.kind in "iuf":
+            return value
+        if type(value) in (list, tuple) and value and (all(isinstance(v, str) for v in value) or all(
+                isinstance(v, (int, float, np.number)) and not isinstance(v, bool) for v in value)):
+            return list(value)
+        return str(value)
+
+    objects = {}
+    for name, c in ds.coords.items():
+        if c.dtype.kind == "O" and name not in ds.dims and not all(isinstance(v, str) for v in c.values.ravel()):
+            text = np.array([str(v) for v in c.values.ravel()], dtype=str).reshape(c.shape)
+            objects[name] = (c.dims, text, c.attrs)
+    ds = ds.assign_coords(objects) if objects else ds.copy(deep=False)
+    ds.attrs = {k: plain(v) for k, v in ds.attrs.items()}
+    for name in ds.variables:
+        ds[name].attrs = {k: plain(v) for k, v in ds[name].attrs.items()}
+    return ds
+
+
 def _write_xarray(obj: Union[xr.DataArray, xr.Dataset], path: Path) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     ds = obj.to_dataset(name=obj.name or "data") if isinstance(obj, xr.DataArray) else obj
+    ds = _plain_attrs(ds)
     if path.suffix.lower() == ".zarr":
+        # a variable is a folder of the store, and Windows has no ":" in names: STAC's "sat:relative_orbit" is written
+        # as "sat_relative_orbit", and load_raster gives the name back
+        names = {n: str(n).replace(":", "_") for n in ds.coords if ":" in str(n)}
+        for old in names:
+            ds[old].attrs[NAME_ATTR] = old
+        ds = ds.rename(names)
         ds.to_zarr(path, mode="w")
     else:
-        ds.to_netcdf(path)
+        encoding = {}
+        if not {"netcdf4", "h5netcdf"} & set(xr.backends.list_engines()):
+            # scipy writes NetCDF-3, without the 64-bit integers of a date with a time of day: seconds as float64
+            encoding = {n: {"dtype": "float64", "units": "seconds since 1970-01-01"}
+                        for n, v in ds.variables.items() if v.dtype.kind == "M"}
+        ds.to_netcdf(path, encoding=encoding)
     return path
 
 
