@@ -20,8 +20,14 @@ The digital numbers are synthetic (random in the range of real data, with no-dat
 
     python benchmarks/vs_originals/force_l1.py [--skip-build]
 
-Prints, per scene and field, the number of values compared and how many are equal bit for bit; exits with 1 if anything
-differs.
+One difference is expected, and only one: FORCE converts the TOA reflectance to ``short`` without a limit, so that a value
+of 32767 or more (saturated pixels, DN 65535) keeps its low 16 bits and comes out negative or small, where Zeit saturates
+at 32767. A TOA value counts as expected only where ``(dn + radd) / scale * 10000``, recomputed here in single precision,
+is 32767 or more, the pixel is not off, FORCE is exactly the value with the low 16 bits and Zeit is 32767. Anything else
+is unexplained.
+
+Prints, per scene and field, the number of values compared, how many are equal bit for bit, expected and unexplained;
+exits with 1 if anything is unexplained.
 """
 import argparse
 import struct
@@ -135,7 +141,7 @@ def synthetic_dn(rng, nx, ny):
     dn[4, ny // 2 + 80, 100] = 65535  # a 0 before the saturated: off only
     dn[:, ny // 2 + 90, 100] = 65534
     dn[:, ny // 2 + 91, 100] = 1
-    dn[0, ny // 2 + 92, 100] = 32768  # beyond the short after the scaling (no offset): wraps as in the C
+    dn[0, ny // 2 + 92, 100] = 32768  # beyond the short after the scaling (no offset): the C wraps
     return np.ascontiguousarray(dn)
 
 
@@ -226,27 +232,41 @@ def run_zeit(product, tile, granule, subset, buf, dn):
 class Table:
     def __init__(self):
         self.bad = False
-        self.tv = self.te = 0
+        self.tv = self.te = self.tx = 0
 
-    def row(self, title, field, a, b, note=""):
+    def row(self, title, field, a, b, note="", expected=None):
         if isinstance(a, np.ndarray) and a.dtype == np.float32:
             a, b = np.asarray(a).view(np.uint32), np.asarray(b).view(np.uint32)
         elif isinstance(a, float):
             a, b = struct.pack("<d", a), struct.pack("<d", b)
             a, b = np.array([a == b]), np.array([True])
         a, b = np.atleast_1d(np.asarray(a)), np.atleast_1d(np.asarray(b))
+        x = 0
         if a.shape != b.shape:
             n, e = max(a.size, b.size), 0
         else:
             n, e = a.size, int((a == b).sum())
+            if expected is not None:
+                x = int(((a != b) & expected).sum())
         self.tv += n
         self.te += e
-        if e != n:
+        self.tx += x
+        if e + x != n:
             self.bad = True
-        print(f"{title:50s} {field:14s} {n:10d} {e:10d} {'' if e == n else '  <-- DIFFERENT'}{note}")
+        print(f"{title:50s} {field:14s} {n:10d} {e:10d} {x:9d} {n - e - x:6d} {'' if e + x == n else '  <-- DIFFERENT'}{note}")
 
 
-def compare(table, title, c, z):
+def saturation_expected(c, z, dn):
+    """Where the TOA may differ (see the module docstring): the reflectance recomputed in single precision is 32767 or
+    more, the pixel is not off, FORCE is that value with the low 16 bits and Zeit is 32767."""
+    f32 = np.float32
+    v = (dn.reshape(len(dn), -1).astype(f32) + c["radd"][:, None]) / c["scale"][:, None] * f32(10000)
+    wrapped = v.astype(np.int32).astype(np.int16)
+    off = (c["qai"] & 1) != 0
+    return (v >= f32(32767)) & ~off & (c["toa"] == wrapped) & (z["toa"] == 32767)
+
+
+def compare(table, title, c, z, dn):
     if c["status"] != z["status"]:
         table.bad = True
         print(f"{title:50s} STATUS FORCE {c['status']} Zeit {z['status']} {z.get('error', '')}")
@@ -273,7 +293,7 @@ def compare(table, title, c, z):
     if "qai" in c:
         q = c["qai"]
         T("QAI", q, z["qai"], f" (off {int((q & 1).sum())}, saturated {int(((q >> 9) & 1).sum())})")
-        T("TOA", c["toa"], z["toa"], f" ({int((c['toa'] == -9999).sum())} no-data, {int((c['toa'] < 0).sum() - (c['toa'] == -9999).sum())} negative)")
+        table.row(title, "TOA", c["toa"], z["toa"], f" ({int((c['toa'] == -9999).sum())} no-data)", saturation_expected(c, z, dn))
 
 
 def blank_corner(tile, rows, cols):
@@ -334,7 +354,7 @@ def main():
     nx, ny = args.size
     dn = synthetic_dn(rng, nx, ny)
     table = Table()
-    print(f"{'scene':50s} {'field':14s} {'values':>10s} {'equal':>10s}")
+    print(f"{'scene':50s} {'field':14s} {'values':>10s} {'equal':>10s} {'expected':>9s} {'other':>6s}")
     for n_, (title, product, tile, granule, epsg) in enumerate(scenes()):
         gran = lay_out(f"s{n_}", product, tile, granule, epsg)
         for subset in (False, True):
@@ -345,8 +365,9 @@ def main():
                 # the pixels once per scene and flag set (the metadata does not depend on them)
                 c = run_force(f"s{n_}_{int(subset)}{int(buf)}", gran, granule, subset, buf, dn)
                 z = run_zeit(product, tile, granule, subset, buf, dn)
-                compare(table, label, c, z)
-    print(f"{'total':50s} {'':14s} {table.tv:10d} {table.te:10d}")
+                compare(table, label, c, z, dn)
+    print(f"{'total':50s} {'':14s} {table.tv:10d} {table.te:10d} {table.tx:9d} {table.tv - table.te - table.tx:6d}")
+    print(f"compared {table.tv}, equal {table.te}, expected differences {table.tx}, unexplained {table.tv - table.te - table.tx}")
     sys.exit(1 if table.bad else 0)
 
 

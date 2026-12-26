@@ -50,7 +50,7 @@
 
 use crate::atc::{Atc, Dn, C_ZEN, FORCE_NO_DATA};
 use crate::gas::ji2p;
-use crate::l2::c_short;
+use crate::l2::short;
 use crate::meta::{Cal, Meta};
 use crate::parallax;
 use crate::parallel::for_each_row;
@@ -809,8 +809,8 @@ pub fn doy2dsun(doy: i32) -> f32 {
 /// The types of the C: `A = (lmax - lmin) / (qmax - qmin)` and `rad = A * (dn - qmin) + lmin` are floats; the temperature is
 /// `k2 / log(k1 / rad + 1) * scale` with the division inside the `log` in float and the rest in double (`log` is the
 /// double function), stored in a float, then `tmp < SHRT_MAX ? (short)tmp : SHRT_MAX`; the reflectance is a float
-/// (`(radd + rmul * dn) / sun`) and `(short)(tmp * scale)`, which Zeit clamps to `SHRT_MAX` where `tmp * scale` is
-/// 32767 or more (the C wraps there, with gcc's conversion of an out of range float, [`c_short`]); in range it truncates.
+/// (`(radd + rmul * dn) / sun`) and `(short)(tmp * scale)`, which wraps in the C when the value is out of range; Zeit
+/// saturates it at `SHRT_MAX` ([`short`]); in range it truncates.
 pub fn convert_level1(
     l1: &LandsatL1,
     dn: &[&[u16]],
@@ -869,7 +869,7 @@ pub fn convert_level1(
                         let t = ((cal.k1 / rad) + 1.0f32) as f64;
                         let tmp: f32 = (cal.k2 as f64 / t.ln() * toa_scale as f64) as f32;
                         o[0] = if tmp < i16::MAX as f32 {
-                            c_short(tmp as f64)
+                            short(tmp as f64)
                         } else {
                             i16::MAX
                         };
@@ -893,13 +893,8 @@ pub fn convert_level1(
                             }
                         } else {
                             // the C's `(short)(tmp * scale)` wraps when the value is out of range (very low sun);
-                            // Zeit clamps to SHRT_MAX, the rule FORCE uses for the temperature
-                            let v = tmp * toa_scale;
-                            o[0] = if v >= i16::MAX as f32 {
-                                i16::MAX
-                            } else {
-                                c_short(v as f64)
-                            };
+                            // Zeit saturates at SHRT_MAX, the rule FORCE uses for the temperature
+                            o[0] = short((tmp * toa_scale) as f64);
                         }
                     }
                 }
@@ -1550,7 +1545,7 @@ mod tests {
         let pd2: f32 = (std::f64::consts::PI * dsun as f64 * dsun as f64) as f32;
         let tmp: f32 = rad * pd2 / (atc.e0[b] * 0.5);
         assert!(tmp > 0.0);
-        assert_eq!(toa[b][0], c_short((tmp * 10000.0) as f64));
+        assert_eq!(toa[b][0], short((tmp * 10000.0) as f64));
     }
 
     #[test]

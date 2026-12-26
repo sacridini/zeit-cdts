@@ -338,6 +338,8 @@ fn level2<'py>(py: Python<'py>, d: &Bound<'py, PyDict>) -> PyResult<(Bound<'py, 
         ohot: i("ohot")? != 0,
         oaod: i("oaod")? != 0,
         owvp: i("owvp")? != 0,
+        // only for the comparison with FORCE (optional, false): the background reflectance wraps out of range as the C
+        wrap_short: d.get_item("wrap_short")?.map(|v| v.extract::<bool>()).transpose()?.unwrap_or(false),
     };
     let wvp_const: f32 = get(d, "wvp")?.extract()?;
     let dem_nodata = i("dem_nodata")?;

@@ -53,7 +53,9 @@ use rayon::prelude::*;
 /// the surface reflectance and the products of [`crate::l2`], the atmospheric correction (`doatmo`), the topographic
 /// correction (`dotopo`), the BRDF factor (`dobrdf`), the erasing of the clouds the cloud flag of the QAI marks as
 /// unsure (`erase_cloud`), the AOD estimation (`doaod`) and which optional products are made (`odst`, `ovzn`, `ohot`,
-/// `oaod`, `owvp`; the overview `oovv` is not ported). `Default` is all off.
+/// `oaod`, `owvp`; the overview `oovv` is not ported). `Default` is all off. `wrap_short` is not FORCE's and only for the
+/// comparison with it: the `short`s of [`crate::l2::background_reflectance`] wrap out of range as the C's do instead of
+/// saturating.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct L2Params {
     pub domulti: bool,
@@ -68,6 +70,7 @@ pub struct L2Params {
     pub ohot: bool,
     pub oaod: bool,
     pub owvp: bool,
+    pub wrap_short: bool,
 }
 
 /// The weights of the interpolation of a coarse grid at a pixel (`iweights_t`): the four cells around the pixel (upper

@@ -240,6 +240,7 @@ impl SceneParams {
                 ohot: true,
                 oaod: true,
                 owvp: true,
+                wrap_short: false,
             },
             dem_nodata: -32767,
             buffer_nodata: false,

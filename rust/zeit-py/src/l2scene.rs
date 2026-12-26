@@ -156,6 +156,7 @@ fn scene_params(params: &Bound<'_, PyDict>) -> PyResult<SceneParams> {
             ohot: b("ohot")?,
             oaod: b("oaod")?,
             owvp: b("owvp")?,
+            wrap_short: false,
         },
         dem_nodata: params.get_item("dem_nodata")?.map(|v| v.extract()).transpose()?.unwrap_or(-32767),
         buffer_nodata: b("buffer_nodata")?,

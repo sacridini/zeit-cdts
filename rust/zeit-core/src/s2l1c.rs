@@ -28,7 +28,7 @@
 //! `RADIO_ADD_OFFSET` is read, an older product has none (the offset is 0).
 
 use crate::atc::{Dn, FORCE_NO_DATA, SVGRID};
-use crate::l2::c_short;
+use crate::l2::short;
 use crate::meta::{Cal, Meta, S2Meta};
 use crate::parallax;
 use crate::qai;
@@ -866,9 +866,10 @@ pub fn bounds_level1(dn: &[&[u16]], nx: usize, ny: usize, buffer_nodata: bool) -
 }
 
 /// `convert_level1` for Sentinel-2: the TOA reflectance of each band, as `short`s scaled by [`TOA_SCALE`]: the no-data
-/// value (-9999) where the QAI is off, else `(dn + radd) / dn_scale * 10000` in single precision, converted to `short` as
-/// gcc does on x86-64 (the truncation; the low 16 bits of the 32 bit integer outside the range, see [`c_short`]). `radd`
-/// is the offset of each band (0 before baseline 04.00, -1000 since) and `dn_scale` the quantification value.
+/// value (-9999) where the QAI is off, else `(dn + radd) / dn_scale * 10000` in single precision, truncated to `short`.
+/// Out of range it saturates ([`short`]): FORCE keeps the low 16 bits there, so that a saturated pixel (DN 65535) comes
+/// out negative. `radd` is the offset of each band (0 before baseline 04.00, -1000 since) and `dn_scale` the
+/// quantification value.
 pub fn convert_level1(
     dn: &[&[u16]],
     qai: &[i16],
@@ -897,7 +898,7 @@ pub fn convert_level1(
                     *o = if qai::off(qai[p]) {
                         nodata
                     } else {
-                        c_short(((band[p] as f32 + r) / dn_scale * TOA_SCALE) as f64)
+                        short(((band[p] as f32 + r) / dn_scale * TOA_SCALE) as f64)
                     };
                 }
             },
@@ -1191,8 +1192,8 @@ mod tests {
         let toa5 = convert_level1(&view, &qai, &[-1000.0; NB], 10000.0, 2).unwrap();
         assert_eq!((toa3[0][0], toa5[0][0], toa3[1][0], toa5[1][0]), (1500, 500, 1600, 600));
         assert_eq!((toa3[0][7], toa5[3][10]), (-9999, -9999)); // off
-        assert_eq!(toa5[3][9], c_short(((65535.0f32 - 1000.0) / 10000.0 * 10000.0) as f64)); // saturated: converted, not flagged off
-                                                                                             // below the offset: negative
+        assert_eq!((toa3[3][9], toa5[3][9]), (32767, 32767)); // saturated: out of range, not flagged off
+        // below the offset: negative
         bands[0][0] = 500;
         let view: Vec<&[u16]> = bands.iter().map(|b| b.as_slice()).collect();
         assert_eq!(
@@ -1201,6 +1202,10 @@ mod tests {
         );
         // a scale of 1000 (the earliest products)
         assert_eq!(convert_level1(&view, &qai, &[0.0; NB], 1000.0, 1).unwrap()[1][0], 16000);
+        // a DN of 65535 with the offset is 32767 with either scale
+        for scale in [10000.0, 1000.0] {
+            assert_eq!(convert_level1(&view, &qai, &[-1000.0; NB], scale, 1).unwrap()[3][9], 32767);
+        }
         assert!(convert_level1(&view[..12], &qai, &[0.0; NB], 1000.0, 1).is_err());
     }
 

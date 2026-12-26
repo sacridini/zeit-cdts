@@ -26,8 +26,16 @@ oceans of ``ocean_topography``); with ``doatmo``, ``dotopo``, ``doenv``, ``domul
 ``doaod`` on and off, with and without an area of interest, and all the optional products. Prints, per scene and field,
 the number of values compared, how many are equal bit for bit, 1 ulp apart (float fields) and more apart: the atc after
 the correction (the scalars, the water vapour, the AOD, the 18 coarse bricks, 15 families of 256 elevation bricks), the
-QAI (final), the BOA of each band, and the DST, VZN, HOT, AOD and WVP. Exits with 1 if anything differs by more than 1
-float32 ulp (the integers and the products exactly).
+QAI (final), the BOA of each band, and the DST, VZN, HOT, AOD and WVP.
+
+FORCE converts the reflectance without the environmental correction and the background reflectance of the adjacency
+correction (``rf`` and ``bck`` of ``background_reflectance``) to ``short`` without a limit, so that a value out of range
+keeps its low 16 bits; Zeit saturates it at -32768 and 32767. Each scene runs twice: with the binding's ``wrap_short``
+(only for this comparison: the C's rule) it is compared with FORCE, and with the default it is compared with that run.
+The two may only differ in a scene where ``rf`` or ``bck`` do not fit a ``short``, which is only the last one (a block of
+TOA reflectance up to 3.2767, the largest ``short``). Exits with 1 if anything of the first comparison differs by more
+than 1 float32 ulp (the integers and the products exactly), if the second differs in another scene, or if it does not
+differ in the last one.
 """
 import argparse
 import subprocess
@@ -80,7 +88,7 @@ def ellipse(ny, nx, ci, cj, ri, rj, rot=0.0):
 
 
 def make_scene(rng, mission, nx, ny, res, lat0=48.0, lon0=10.0, doy=172, hh=10, mm=30, aoi=False, nodata_cells=(),
-               qai_kind=None, relief=1200.0, dem=True, aod550=0.12, wvp=2.0, lakes=True, **flags):
+               qai_kind=None, relief=1200.0, dem=True, aod550=0.12, wvp=2.0, lakes=True, bright=False, **flags):
     """The inputs of one scene as the binding and the harness take them (``flags`` override DEFAULT_FLAGS)."""
     from zeit import _core
 
@@ -220,6 +228,10 @@ def make_scene(rng, mission, nx, ny, res, lat0=48.0, lon0=10.0, doy=172, hh=10, 
     toa *= (1 + 0.01 * rng.standard_normal((1, ny, nx)))
     toa += 0.0003 * rng.standard_normal(toa.shape)
     toa = np.clip(np.round(10000 * toa), -9998, 32000).astype(np.int16)
+    if bright:  # a block of TOA reflectance from 2.0 to 3.2767 (the largest short): rf and bck do not fit a short
+        h, w = ny // 5, nx // 5
+        ramp = np.linspace(20000, 32767, w).astype(np.int16)
+        toa[:, ny // 2:ny // 2 + h, nx // 2:nx // 2 + w] = ramp[None, None, :]
     toa[:, qai & 1 != 0] = -9999
 
     # the DEM
@@ -341,11 +353,12 @@ def run_force(name, sc):
     return parse(fout.read_bytes(), sc)
 
 
-def run_zeit(sc, n_jobs=1):
+def run_zeit(sc, n_jobs=1, wrap_short=True):
     from zeit import _core
 
     d = {k: (np.ascontiguousarray(v) if isinstance(v, np.ndarray) else v) for k, v in sc.items() if k != "sun"}
     d["n_jobs"] = n_jobs
+    d["wrap_short"] = wrap_short  # True: rf and bck wrap out of range as the C's; the package's default is False
     raw, _ = _core.atmo.level2(d)
     return parse(bytes(raw), sc)
 
@@ -386,6 +399,19 @@ def compare(table, title, sc, c, z):
         E(name + " values", ac, az, note)
 
 
+def default_differences(wrap, default, npix):
+    """The values and the pixels of the products where the default (saturated) run differs from the C's rule."""
+    values, pixels, where = 0, np.zeros(npix, bool), []
+    names = ["QAI", "BOA"]
+    for k, ((_, _, a), (_, _, b)) in enumerate(zip(wrap["products"], default["products"])):
+        m = a != b
+        if m.any():
+            values += int(m.sum())
+            pixels |= m.any(axis=0)
+            where.append(f"{names[k] if k < 2 else f'product {k}'} {int(m.sum())}")
+    return values, int(pixels.sum()), where
+
+
 def scene_list(scale):
     """The scenes: a title and the arguments of make_scene."""
     k = np.sqrt(scale)
@@ -420,6 +446,8 @@ def scene_list(scale):
         ("Sentinel-2 60 m 1200x1200 tile, no optional products",
          dict(mission=1, nx=m6(1200 * k), ny=m6(1200 * k), res=60.0, odst=0, ovzn=0, ohot=0, oaod=0, owvp=0,
               nodata_cells=[(5, 5), (0, 0)])),
+        # last, so that the draws of the scenes above stay as they are
+        ("Sentinel-2 60 m 240x240, a block of TOA up to 3.2767", dict(mission=1, nx=240, ny=240, res=60.0, bright=True)),
     ]
 
 
@@ -436,6 +464,7 @@ def main():
     scenes = scene_list(args.scale)
     print(f"{'scene':44s} {'field':16s} {'values':>9s} {'equal':>9s} {'1 ulp':>6s} {'more':>6s} {'max':>5s}")
     table = Table()
+    totals = [0, 0]
     for n_, (title, kw) in enumerate(scenes):
         sc = make_scene(rng, **kw)
         if args.only and n_ not in args.only:
@@ -443,6 +472,15 @@ def main():
         c = run_force(f"scene{n_}", sc)
         z = run_zeit(sc)
         compare(table, title, sc, c, z)
+        d = run_zeit(sc, wrap_short=False)
+        values, pixels, where = default_differences(z, d, sc["nx"] * sc["ny"])
+        overflows = bool(kw.get("bright"))
+        ok = (values > 0) == overflows
+        table.bad |= not ok
+        totals[0] += values
+        totals[1] += pixels
+        print(f"{'':44s} default (saturated) vs the C's rule: {values} values differ, {pixels} pixels"
+              f"{' (' + ', '.join(where) + ')' if where else ''}{'' if ok else '  <-- UNEXPECTED'}")
         print(f"{'':44s} FORCE {c['ms']:.0f} ms, Zeit {z['ms']:.0f} ms (radiometric_correction, 1 thread)")
         if n_ == 0:
             z4 = run_zeit(sc, n_jobs=4)
@@ -450,6 +488,7 @@ def main():
             print(f"{'':44s} Zeit with 4 threads vs 1: every product equal: {same}")
             table.bad |= not same
     print(f"{'total':44s} {'':16s} {table.tv:9d} {table.te:9d} {table.t1:6d} {table.tv - table.te - table.t1:6d}")
+    print(f"default (saturated) vs the C's rule: {totals[0]} values differ, {totals[1]} pixels")
     sys.exit(1 if table.bad else 0)
 
 

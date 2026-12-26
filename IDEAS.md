@@ -5085,10 +5085,14 @@ no core, em `rust/zeit-core/src/landsat_l1.rs`:
   - 119.989 diferenças esperadas, das quais 11.460 são pixels do ruído de impulso, refeitos em
     Python com as duas regras e 0 erros, e 45.342 são valores presos em 32767;
   - 0 diferenças sem explicação.
-- **Pendente, só se o usuário pedir:** o mesmo estouro do `short` existe na conversão do S2
-  (`s2l1c.rs`) e em 12 pontos de `l2.rs` (o `c_short`). Essa cadeia já foi validada bit a bit
-  contra o `force-l2ps`, e corrigir lá exige refazer o `force_l1.py`, o `force_l2.py` e o
-  `force_l2ps_real.py` com as diferenças explicadas.
+- **O mesmo estouro no Sentinel-2 e no `l2.rs` — Feito (2026-12-26, a pedido do usuário):** fora da faixa o valor satura (`l2::short`).
+  - Só três lugares estouravam: o TOA do Sentinel-2 e, na correção de adjacência (também do Landsat), o `rf` e o `bck`, já com TOA de ~2.
+  - Um pixel saturado (DN 65535) tinha TOA -1001. Injetado na cena real de 2023, a BOA do azul ia a -0,24; agora fica em 3,2767.
+  - `force_l1.py`: 295.724.368 valores, 18.847.085 diferenças esperadas (todas no TOA), 0 sem explicação.
+  - `force_l2.py`: com a chave interna `wrap_short`, 141.954.686 valores iguais ao FORCE em 14 cenas. Sem ela (o padrão), só difere a 14ª,
+    feita para estourar: 92.825 valores.
+  - A cena real de 2023, onde nada estoura (DN máximo 17.949): 21 saídas, 2,65 bilhões de valores, 0 diferentes antes e depois. Por isso o
+    `force_l2ps_real.py` não foi rodado de novo.
 - Próximo: a 3b, o `level2_scene` genérico pelo sensor.
 
 **29j parte 3b: o que foi feito (2026-12-22, na 3.15.0).** O `level2_scene` aceita Sentinel-2 ou Landsat:

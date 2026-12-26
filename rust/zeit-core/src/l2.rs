@@ -22,10 +22,13 @@
 //!
 //! The arithmetic is the C's, as in [`crate::radtran`]: C `float` is `f32`, rounded where it is assigned; where C
 //! promotes to `double` (`/ 10000.0`, `cos`, `M_PI`, a `double` literal, `res`) the value is computed in `f64`. The
-//! products are `short`: a `double` or `float` goes to `short` as x86-64 does it (truncated to a 32 bit integer, whose
-//! low 16 bits are kept: a value out of range or NaN gives what the C gives, see [`c_short`]). Where this differs from
-//! the C or from FORCE's own behaviour:
+//! products are `short`: a `double` or `float` goes to `short` truncated, NaN as 0, and saturated at -32768 and 32767
+//! out of range ([`short`]). Where this differs from the C or from FORCE's own behaviour:
 //!
+//! * **Out of range.** The C's `(short)x` keeps the low 16 bits of the 32 bit integer (on x86-64), so a very bright
+//!   pixel comes out negative; this saturates. It matters in `background_reflectance` (the reflectance without the
+//!   environmental correction, `rf`, and the background reflectance, `bck`). [`L2Params::wrap_short`] makes those two
+//!   wrap as the C does, only for the comparison with FORCE.
 //! * **The datacube.** FORCE's products are warped to the datacube (`cube_t`: the grid of the tile system, the
 //!   resampling of `RESAMPLING`, nearest neighbour for the QAI; `warp_from_brick_to_unknown_brick`), and the VZN warps
 //!   its coarse grid of view zenith angles to the cube (the cube's resolution set to the coarse grid's for the call)
@@ -130,11 +133,18 @@ pub(crate) fn tick(t: &mut std::time::Instant, label: &str) {
     *t = std::time::Instant::now();
 }
 
+/// A `double` to a `short`: truncated, saturated at -32768 and 32767 out of range, and 0 for NaN.
+#[inline]
+pub fn short(x: f64) -> i16 {
+    x as i16
+}
+
 /// A `double` to a `short` as gcc compiles `(short)x` on x86-64: `cvttsd2si` (truncated to a 32 bit integer, the
 /// "integer indefinite" `INT_MIN` for NaN and for a value that does not fit), then the low 16 bits. For a value in range
 /// that is the truncation; this keeps the C's result out of range too (where C says it is undefined).
+/// Only for the comparison with FORCE ([`L2Params::wrap_short`]); everything else uses [`short`].
 #[inline]
-pub fn c_short(x: f64) -> i16 {
+fn c_short(x: f64) -> i16 {
     let i = if x.is_nan() || x >= 2147483648.0 || x < -2147483648.0 { i32::MIN } else { x as i32 };
     i as i16
 }
@@ -334,7 +344,7 @@ pub fn surface_reflectance(
             } else if ref_ as f64 * 10000.0 > i16::MAX as f64 {
                 brow[j] = i16::MAX;
             } else {
-                brow[j] = c_short(ref_ as f64 * 10000.0);
+                brow[j] = short(ref_ as f64 * 10000.0);
             }
         }
     });
@@ -348,7 +358,9 @@ pub fn surface_reflectance(
 /// left) and then each column (top to bottom, then bottom to top; the pixels that are off are skipped, the cloud
 /// pixels take the running value), their mean weighted by the environmental weights of the rings, and the pixel's own
 /// value weighted by the weight `F` of its elevation bin. `tg` is the gaseous transmittance of the band as in
-/// [`SurfaceInput`], `dem` the binned elevation.
+/// [`SurfaceInput`], `dem` the binned elevation. A value out of the range of `short` saturates; with `wrap_short` (only
+/// for the comparison with FORCE, see [`L2Params::wrap_short`]) it wraps as the C's does.
+#[allow(clippy::too_many_arguments)]
 pub fn background_reflectance(
     atc: &Atc,
     b: usize,
@@ -357,8 +369,10 @@ pub fn background_reflectance(
     dem: &[u8],
     grid: &SceneGrid,
     qai: &[i16],
+    wrap_short: bool,
     n_jobs: i32,
 ) -> Result<Vec<i16>, AtmoError> {
+    let to_short: fn(f64) -> i16 = if wrap_short { c_short } else { short };
     let (nx, ny, res) = (grid.nx, grid.ny, grid.res);
     let nc = nx * ny;
     shape(grid, &[("the QAI", qai.len()), ("the TOA", toa.len()), ("the DEM", dem.len())])?;
@@ -405,7 +419,7 @@ pub fn background_reflectance(
             let t = xyz_t[z][g];
             let s = xyz_s[z][g];
             let tmp = ((toa[p] as f64 / 10000.0 - rho_p as f64) / tgv as f64) as f32;
-            row[j] = c_short((tmp / (t + s * tmp) * 10000.0f32) as f64);
+            row[j] = to_short((tmp / (t + s * tmp) * 10000.0f32) as f64);
         }
     });
 
@@ -525,7 +539,7 @@ pub fn background_reflectance(
             let f_ = xyz_f[z][g];
             let a = avg[p];
             let w_avg = (df[0] * a[0] + df[1] * a[1] + df[2] * a[2]) / sf;
-            row[j] = c_short((rf[p] as f64 / 10000.0 * f_ as f64 + ((1.0f32 - f_) * w_avg) as f64) * 10000.0);
+            row[j] = to_short((rf[p] as f64 / 10000.0 * f_ as f64 + ((1.0f32 - f_) * w_avg) as f64) * 10000.0);
         }
     });
     Ok(bck)
@@ -589,7 +603,7 @@ pub fn compile_l2_boa(
             None
         };
         let bck = if par.doatmo && par.doenv {
-            Some(background_reflectance(atc, b, &toa.bands[b], tg.as_deref(), &top.dem, &grid, qai, n_jobs)?)
+            Some(background_reflectance(atc, b, &toa.bands[b], tg.as_deref(), &top.dem, &grid, qai, par.wrap_short, n_jobs)?)
         } else {
             None
         };
@@ -658,7 +672,7 @@ pub fn compile_l2_vzn(atc: &Atc, grid: &SceneGrid, qai: &[i16], n_jobs: i32) -> 
             if atc.xy_view.is_nodata(ZEN, g) {
                 nodata
             } else {
-                c_short(atc.xy_view.bands[ZEN][g] as f64 * R2D * 100.0)
+                short(atc.xy_view.bands[ZEN][g] as f64 * R2D * 100.0)
             }
         })
         .collect();
@@ -692,7 +706,7 @@ pub fn compile_l2_vzn(atc: &Atc, grid: &SceneGrid, qai: &[i16], n_jobs: i32) -> 
                 row[j] = nodata;
             } else {
                 let w = interpolation_weights(j as i32, i as i32, nf as i32, ne as i32, gres, fres, &fcoarse, nodata as f32);
-                row[j] = c_short(interpolate_coarse(&w, &fcoarse) as f64);
+                row[j] = short(interpolate_coarse(&w, &fcoarse) as f64);
             }
         }
     });
@@ -708,7 +722,7 @@ pub fn compile_l2_hot(toa: &Toa, qai: &[i16]) -> Result<Vec<i16>, L2Error> {
     let (blue_, red_) = (&toa.bands[blue], &toa.bands[red]);
     shape(&toa.grid, &[("the BLUE band", blue_.len()), ("the RED band", red_.len())])?;
     Ok((0..qai.len())
-        .map(|p| if qai::off(qai[p]) { NODATA } else { c_short(blue_[p] as f64 - 0.5 * red_[p] as f64 - 800.0) })
+        .map(|p| if qai::off(qai[p]) { NODATA } else { short(blue_[p] as f64 - 0.5 * red_[p] as f64 - 800.0) })
         .collect())
 }
 
@@ -735,7 +749,7 @@ pub fn compile_l2_aod(par: &L2Params, atc: &Atc, grid: &SceneGrid, qai: &[i16], 
                 row[j] = NODATA;
             } else {
                 let w = interpolation_weights(j as i32, i as i32, nf, ne, gres, grid.res, xy_aod[z], vnodata);
-                row[j] = c_short((interpolate_coarse(&w, xy_aod[z]) * 1000.0f32) as f64);
+                row[j] = short((interpolate_coarse(&w, xy_aod[z]) * 1000.0f32) as f64);
             }
         }
     });
@@ -750,7 +764,7 @@ pub fn compile_l2_wvp(par: &L2Params, atc: &Atc, qai: &[i16], wvp: Option<Vec<i1
         Some(w) => w,
         None => qai
             .iter()
-            .map(|&q| if qai::off(q) || !par.doatmo { NODATA } else { c_short((atc.wvp * 1000.0f32) as f64) })
+            .map(|&q| if qai::off(q) || !par.doatmo { NODATA } else { short((atc.wvp * 1000.0f32) as f64) })
             .collect(),
     }
 }
@@ -933,6 +947,47 @@ mod tests {
     }
 
     #[test]
+    fn short_saturates_and_truncates_in_range() {
+        assert_eq!((short(0.0), short(1234.9), short(-1234.9), short(32767.0), short(-32768.0)), (0, 1234, -1234, 32767, -32768));
+        assert_eq!((short(32767.5), short(40000.7), short(f64::INFINITY), short(-3.0e10)), (32767, 32767, 32767, -32768));
+        assert_eq!(short(f64::NAN), 0);
+        // in range it is the C's conversion
+        for x in [-32768.0, -9999.5, -0.5, 0.99, 12345.6, 32767.0] {
+            assert_eq!(short(x), c_short(x), "{x}");
+        }
+    }
+
+    #[test]
+    fn a_reflectance_out_of_the_short_range_saturates_in_the_background() {
+        // one bright pixel of TOA 3.2767 (rho_p 0, s 0, T 0.5): the reflectance without the adjacency is 6.5534,
+        // out of the short range; the rest is 0.1 / 0.5 = 0.2
+        let (nx, ny) = (6, 4);
+        let mut atc = Atc::zeros(1, 1, 5000.0, 1, -9999);
+        atc.aod[0] = 0.2;
+        atc.mod_[0] = 0.1;
+        atc.hr = 1.0;
+        for c in atc.xyz_t.iter_mut() {
+            c.bands[0] = vec![0.5];
+        }
+        for c in atc.xyz_f.iter_mut() {
+            c.bands[0] = vec![0.9];
+        }
+        atc.xy_tg.bands[0] = vec![1.0];
+        let dem = vec![0u8; nx * ny];
+        let qai = vec![0i16; nx * ny];
+        let mut toa = vec![1000i16; nx * ny];
+        let g = grid(nx, ny, 30.0);
+        let run = |toa: &[i16], wrap| background_reflectance(&atc, 0, toa, None, &dem, &g, &qai, wrap, 1).unwrap();
+        // in range the two rules are the same
+        assert_eq!(run(&toa, false), run(&toa, true));
+        toa[8] = i16::MAX;
+        let (a, b) = (run(&toa, false), run(&toa, true));
+        // rf saturates at 32767 (F = 0.9 keeps the pixel bright); the C's rf wraps to a small or negative number
+        assert!(a[8] > 29000, "{}", a[8]);
+        assert!(b[8] < 1000, "{}", b[8]);
+    }
+
+    #[test]
     fn c_short_is_what_the_x86_conversion_gives() {
         assert_eq!((c_short(0.0), c_short(1234.9), c_short(-1234.9), c_short(32767.0), c_short(-32768.0)), (0, 1234, -1234, 32767, -32768));
         // out of range: the low 16 bits of the 32 bit integer; NaN and the range of the integer: INT_MIN, whose low bits are 0
@@ -948,9 +1003,9 @@ mod tests {
             domain: vec!["BLUE".into(), "RED".into()],
         };
         let qai = [0i16, 1, 0, 0];
-        // blue - red / 2 - 800, truncated; the pixel that is off is the no-data value; the last wraps as the C's cast does
+        // blue - red / 2 - 800, truncated; the pixel that is off is the no-data value; the third is out of range and saturates
         let hot = compile_l2_hot(&toa, &qai).unwrap();
-        assert_eq!(hot, vec![0, NODATA, c_short(-30000.0 - 15000.0 - 800.0), 5 - 3 - 800]);
+        assert_eq!(hot, vec![0, NODATA, i16::MIN, 5 - 3 - 800]);
         assert_eq!(compile_l2_hot(&Toa { domain: vec!["BLUE".into(), "NIR".into()], ..toa.clone() }, &qai), Err(L2Error::Atmo(AtmoError::Domain("RED"))));
         // the QAI: the off pixels become 1, the other flags stay
         let mut q = [0b101i16, 0b1000, 0, 0b11];
