@@ -5697,7 +5697,7 @@ atualizar só com ela e receber o mapa de alertas. Hoje cada imagem nova exige l
 inteiro, em muitos tiles e muitas máquinas. O que custaria caro mudar depois (o tamanho do estado, o formato em disco e a
 divisão do trabalho) é decidido agora; o resto se otimiza medindo.
 
-**Situação:** o motor do EWMACD com estado (34b) está pronto no `_core`, sem API pública ainda. Os tamanhos e tempos
+**Situação (2026-12-26):** 34a, 34b e 34c prontas; 34i com a função pronta; 34f em andamento. Os tamanhos e tempos
 marcados como estimativa são contas feitas sobre o código e sobre os benchmarks que já existiam.
 
 ### O que já existe
@@ -6063,8 +6063,10 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
 
 **34f: muitos tiles**
 
-- `zeit monitor update` em vários tiles pelo caminho do `run_tiles`, com retomada, `--shard` e `zeit slurm`. Ver antes o que
-  muda: hoje um tile é um arquivo de entrada e uma saída, e aqui a saída é um estado que evolui.
+- **Desenho decidido (2026-12-26): não passa pelo `run_tiles`.** Ele marca cada tile como terminado, e um monitor nunca termina.
+  O estado já sabe as datas que usou e ignora as repetidas, então é ele o registro: rodar de novo retoma e põe em dia. Uma camada
+  fina (`zeit monitor start | update --tiles`) percorre os tiles e reaproveita do `run_tiles` só a divisão (`--shard`, arrays do
+  Slurm). Várias máquinas, por um disco comum, cada uma com a sua parte; a trava da pasta impede dois processos no mesmo tile.
 - Um tile que falha não segura os outros, e a próxima rodada o põe em dia com as datas que faltaram.
 - `zeit monitor status pasta/`: por tile, a última data, as falhas, o tamanho em disco e os atrasados.
 - Os alertas saem em um COG por tile, só com os blocos tocados preenchidos, e um VRT junta todos.
