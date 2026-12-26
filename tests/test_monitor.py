@@ -379,17 +379,31 @@ def test_late_images():
 
 
 def test_two_images_of_a_day():
+    """One observation: the mean of the clear ones, after ``low``."""
     cube = _cube()
-    twice = cube.isel(time=[*range(50), 49])
-    with pytest.raises(ValueError, match="merge_granules"):
-        zeit.monitor(twice, train_end=2008)
-    hours = cube.isel(time=slice(50, 52)).assign_coords(
-        time=cube.time.values[[50, 50]] + np.array([0, 3], "timedelta64[h]"))
-    mon = zeit.monitor(cube.isel(time=slice(0, 50)), train_end=2008)
-    state = _state(mon)
-    with pytest.raises(ValueError, match="merge_granules"):
-        mon.update(hours)
-    assert _state(mon) == state
+    kw = dict(train_end=2008, sigmas=1.0, low=0.0, precision="float64")
+    want = zeit.monitor(cube, **kw)
+    again, other, cloudy = [30, 49, 60, 70, 100], [31, 80], [32, 90]
+    hours = np.timedelta64(3, "h")
+    a = cube.isel(time=again).assign_coords(time=cube.time.values[again] + hours)
+    up = cube.copy()  # two images whose mean is the one, and one that is a cloud or below low
+    up[other] = cube[other] + 8
+    down = cube.isel(time=other).assign_coords(time=cube.time.values[other] + hours) - 8
+    c = xr.full_like(cube.isel(time=cloudy), np.nan).assign_coords(time=cube.time.values[cloudy] + hours)
+    c[1] = -5.0
+    twice = xr.concat([up, a, down, c], "time").sortby("time")
+    assert twice.sizes["time"] == cube.sizes["time"] + 9
+    mon = zeit.monitor(twice, **kw)
+    assert mon.dates.equals(want.dates)
+    for name in want.alerts.data_vars:
+        x, y = mon.alerts[name].values, want.alerts[name].values
+        same = np.isclose(x, y, equal_nan=True) if name == "magnitude" else (x == y) | (pd.isna(x) & pd.isna(y))
+        assert same.mean() > 0.99, name  # (v + 8 + v - 8) / 2 is v but for the last bit
+    # in updates: a day in one update is one observation, and a day used takes no more
+    part = _split(twice, [int((twice.time < cube.time[50]).sum()), int((twice.time < cube.time[72]).sum())], **kw)
+    assert _state(part) == _state(mon)
+    part.update(a)
+    assert _state(part) == _state(mon)
 
 
 def test_another_grid_is_an_error_and_changes_nothing():

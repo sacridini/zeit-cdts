@@ -661,7 +661,7 @@ zeit.monitor(
 )
 ```
 
-Trains EWMACD on the history and returns a [`Monitor`](#monitor-class). The history must be one image per day: join the scenes of one overpass first (`build_time_series(..., merge_granules=True)`).
+Trains EWMACD on the history and returns a [`Monitor`](#monitor-class). The images of one day count as one observation, the mean of the clear ones: HLS has Landsat and Sentinel-2 on some days. They must arrive in the same update, since a day already used takes no more.
 
 <div class="params" markdown>
 

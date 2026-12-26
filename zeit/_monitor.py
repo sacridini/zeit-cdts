@@ -90,8 +90,9 @@ def monitor(
     the dates at once, and the events are those of ``zeit.ewmacd`` with the same
     ``xbar_sustained`` (with ``precision="float64"``, exactly).
 
-    The dates must be of different days: join the scenes of one overpass first
-    (``build_time_series`` does it, ``merge_granules=True``). The state is kept in memory, or in
+    The images of one day count as one observation, the mean of the clear ones (HLS has Landsat
+    and Sentinel-2 on some days), and must arrive together: a day already used takes no more.
+    The state is kept in memory, or in
     a folder (``path=``, or :meth:`Monitor.save`) that :func:`zeit.open_monitor` opens again.
 
     Parameters
@@ -190,7 +191,7 @@ def monitor(
         store = Folder(path, compression, keep)
 
     cube, pixel, names = _read(data, dates=dates, band=band, nodata=nodata, chunks=chunks)
-    times, days = _days(cube)
+    times, days, images = _days(cube)
     if not len(days):
         raise ValueError("no date in the data")
     years, doys = _date_columns(times)
@@ -208,10 +209,10 @@ def monitor(
 
     def train(task: tuple, threads: int) -> Tuple[Columns, Columns]:
         key, ys, xs = task
-        values = _prepare(_values(cube, ys, xs, mask_values[ys, xs]), params)
+        values = _prepare(_values(cube, ys, xs, mask_values[ys, xs]), images, params)
         return _train(values, years, doys, days, params, threads)
 
-    mon._fill(store, overwrite, train, len(days))
+    mon._fill(store, overwrite, train, len(images))
     return mon
 
 
@@ -400,7 +401,7 @@ class Monitor:
         if late not in ("error", "skip"):
             raise ValueError(f"late must be 'error' or 'skip', got {late!r}")
         cube, pixel, names = _read(data, dates=dates, band=band, nodata=nodata, chunks=chunks)
-        _, days = _days(cube)
+        times, days, images = _days(cube)
         _check_grid(self._grid, _grid_of(cube, pixel))
         for label, trained, new in zip(("band", "scale_factor", "add_offset"), self._names, names):
             if trained is not None and new is not None and trained != new:
@@ -424,8 +425,9 @@ class Monitor:
             alerts = self.alerts
             alerts["new"] = xr.zeros_like(alerts["new"])
             return alerts
-        cube, days = cube.isel(time=take), days[take]
-        years, doys = _date_columns(pd.DatetimeIndex(cube.time.values))
+        cube = cube.isel(time=np.flatnonzero(np.isin(images, take)))
+        times, days, images = _days(cube)
+        years, doys = _date_columns(times)
         params, mask, store = self._params, self._mask, self._store
         # as the core says it; here too because a block without data does not reach the core
         early = years[years < params["train_end"]]
@@ -443,7 +445,7 @@ class Monitor:
                 entry, inside = self._blocks[key], mask[ys, xs]
                 if not entry["modelled"]:
                     return None
-                values = _prepare(_values(cube, ys, xs, inside), params)
+                values = _prepare(_values(cube, ys, xs, inside), images, params)
                 if not np.isfinite(values).any():  # a date left out of the chart writes nothing
                     return None
                 part = _advance(store.load(entry["model"]), store.load(entry["state"]), self._monitor_start,
@@ -451,7 +453,7 @@ class Monitor:
                 return dict(entry, state=store.put(key, "state", part, _positions(inside), generation))
 
             tasks = _layout(mask, self._size)
-            results = _each(tasks, advance, self._n_jobs, self._size, len(days))
+            results = _each(tasks, advance, self._n_jobs, self._size, len(images))
             blocks = dict(self._blocks)
             blocks.update({task[0]: entry for task, entry in zip(tasks, results) if entry is not None})
             every = np.concatenate([self._used, days])
@@ -536,11 +538,22 @@ def _keywords(params: Dict[str, Any], threads: int) -> Dict[str, Any]:
                 persistence=max(params["persistence"], 1), n_jobs=threads)
 
 
-def _prepare(values: np.ndarray, params: Dict[str, Any]) -> np.ndarray:
-    """(pixels, dates) as the core takes them: values not above ``low`` missing, then the sign of
-    ``direction``."""
+def _prepare(values: np.ndarray, images: np.ndarray, params: Dict[str, Any]) -> np.ndarray:
+    """(pixels, days) as the core takes them, from (pixels, images): values not above ``low``
+    missing, the mean of the clear images of a day (``images``: the day of each), then the sign
+    of ``direction``."""
     if params["low"] is not None:
         values = np.where(values > params["low"], values, np.nan)
+    first = np.flatnonzero(np.diff(images, prepend=-1))
+    if len(first) < len(images):
+        joined = values[:, first]
+        for day in np.flatnonzero(np.bincount(images) > 1):
+            same = values[:, images == day]
+            clear = np.isfinite(same)
+            count = clear.sum(axis=1)
+            total = np.where(clear, same, 0.0).sum(axis=1)
+            joined[:, day] = np.divide(total, count, out=np.full(len(same), np.nan), where=count > 0)
+        values = joined
     return -values if params["direction"] == "gain" else values
 
 
@@ -720,18 +733,15 @@ def _read(data: Any, *, dates: Any, band: Any, nodata: Any, chunks: Any) -> Tupl
     return sorted_by_time(cube), pixel, (None if name is None else str(name), scale, offset)
 
 
-def _days(cube: xr.DataArray) -> Tuple[pd.DatetimeIndex, np.ndarray]:
-    """The dates of the cube and their days since 1970-01-01, one image per day."""
+def _days(cube: xr.DataArray) -> Tuple[pd.DatetimeIndex, np.ndarray, np.ndarray]:
+    """Of the cube, sorted by time: the first time of each of its days, the days since
+    1970-01-01, and the position among them of the day of every image."""
     times = pd.DatetimeIndex(cube.time.values)
     if times.isna().any():
         raise ValueError("the dates have missing values (NaT)")
-    days = times.values.astype("datetime64[D]").astype(np.int64)
-    repeated = np.unique(days[1:][np.diff(days) == 0])
-    if repeated.size:
-        listed = ", ".join(str(d) for d in repeated.astype("datetime64[D]"))
-        raise ValueError(f"more than one image on {listed}: join the scenes of one overpass first "
-                         "(merge_granules, as build_time_series does with merge_granules=True)")
-    return times, days
+    days, first, images = np.unique(times.values.astype("datetime64[D]").astype(np.int64), return_index=True,
+                                    return_inverse=True)
+    return times[first], days, images
 
 
 def _grid_of(cube: xr.DataArray, pixel: bool) -> _Grid:
