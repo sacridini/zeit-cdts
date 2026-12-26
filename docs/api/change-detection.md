@@ -135,7 +135,7 @@ Turns the result of any change detection algorithm into maps of one event per pi
 | `min_duration` | `int` | `1` | Ignore events shorter than this many years. |
 | `pre_val_threshold` | `float` | `0.0` | For losses, ignore events starting below this value (for gains, above). `0` disables. Needs the value before the change: LandTrendr, or CCDC with `band`. |
 | `rmse_map` | `np.ndarray` | `None` | Numpy stacks only: `(rows, cols)` RMSE of each pixel's fit, which adds the `dsnr` output. A LandTrendr Dataset brings its own (`rmse`). |
-| `band` | `str` | `None` | CCDC only: the band whose change is measured, e.g. `"nir"`. Without it (and with several bands), the magnitude is the length of the change vector over the run's detection bands, with no direction (`event_type="any"`). |
+| `band` | `str` | `None` | CCDC and the S-CCD alerts of [`monitor`](#monitor): the band whose change is measured, e.g. `"nir"`. Without it (and with several bands), the magnitude is the length of the change vector: over the run's detection bands and with no direction (`event_type="any"`) for CCDC, over all the bands and still a loss for the S-CCD alerts. |
 
 </div>
 
@@ -654,25 +654,35 @@ Two things to plan for:
 <!-- sig: zeit.monitor -->
 ```python
 zeit.monitor(
-    data, *, method="ewmacd", train_end, train_start=None, order=2,
+    data, *, method="ewmacd", train_end=None, train_start=None, order=2,
     lmbda=0.3, sigmas=None, persistence=3, xbar_train=1.5,
     xbar_monitor=20.0, xbar_sustained=True, rounding=True, low=None,
     direction="loss",
     mask=None, precision="float32", dates=None, band=None,
     nodata="auto", chunks=None, n_jobs=-1, path=None, keep=2,
     compression="lz4", overwrite=False,
+    qa=None, bands=None, conse=None, prob_threshold=None,
+    outlier_prob=None, max_angle=None, detection_bands=None,
+    tmask_bands=None, valid_range=None, scale=None, max_queue=None,
 )
 ```
 
-Trains EWMACD on the history and returns a [`Monitor`](#monitor-class). The images of one day count as one observation, the mean of the clear ones: HLS has Landsat and Sentinel-2 on some days. They must arrive in the same update, since a day already used takes no more.
+Takes the history and returns a [`Monitor`](#monitor-class), which goes on with each new image. Two methods, both on every pixel of the mask:
+
+- `"ewmacd"` ([`ewmacd`](#ewmacd)): one index, a model of the training years and a control chart. Light: about 40 bytes of state per pixel on disk, two generations included.
+- `"sccd"` ([`sccd`](#sccd) with `causal=True`): several bands together and no training period, since the model follows the series. Its state is much larger, about 1 KB per pixel in memory and 0.9 KB on disk per generation. After a break a pixel waits about a year for a new model, and is not watched meanwhile: the map `mode` says where.
+
+To have S-CCD check only the pixels that another monitor alerted, see [`confirm_alerts`](#confirm_alerts).
+
+The images of one day count as one observation, the mean of the clear ones: HLS has Landsat and Sentinel-2 on some days. They must arrive in the same update, since a day already used takes no more.
 
 <div class="params" markdown>
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `data` | `DataArray`, `Dataset`, path, `pd.Series`, `DataFrame`, `ndarray` or list | required | The history of one index, as for [`ewmacd`](#ewmacd) (a `DataFrame` with `band=`). It may end before `train_end`. |
-| `method` | `str` | `"ewmacd"` | Only `"ewmacd"` for now. |
-| `train_end` | `int` | required | The first year after the training period, exclusive. Updates bring dates of this year on. |
+| `data` | `DataArray`, `Dataset`, path, `pd.Series`, `DataFrame`, `ndarray` or list | required | `"ewmacd"`: the history of one index, as for [`ewmacd`](#ewmacd) (a `DataFrame` with `band=`); it may end before `train_end`. `"sccd"`: the bands, as for [`sccd`](#sccd). |
+| `method` | `str` | `"ewmacd"` | `"ewmacd"` or `"sccd"`. A parameter of the other method is refused. |
+| `train_end` | `int` | `None` | `"ewmacd"`: required, the first year after the training period, exclusive; updates bring dates of this year on. `"sccd"`: optional, the breaks before this year are no alerts. |
 | `train_start` | `int` | `None` | The first year of the training. Default: the first year. |
 | `order` | `int` | `2` | As in `ewmacd`. |
 | `lmbda` | `float` | `0.3` | As in `ewmacd`. |
@@ -683,7 +693,7 @@ Trains EWMACD on the history and returns a [`Monitor`](#monitor-class). The imag
 | `xbar_sustained` | `bool` | `True` | As in `ewmacd`, but on by default here (the only default that differs): a clear-cut of a stable forest is often beyond `xbar_monitor` standard deviations and, screened out, would never be alerted. With it, such a loss is provisional from its first observation and confirmed at the `persistence`-th; an isolated cloud the mask missed is provisional until the next clear observation, then gone. Not in Brooks' script nor in Earth Engine. |
 | `rounding` | `bool` | `True` | As in `ewmacd`. |
 | `low` | `float` | `None` | Values not above it are missing, on the data as given (before `direction`). |
-| `direction` | `str` | `"loss"` | `"loss"`: a loss of vegetation lowers the index (NDVI, NBR). `"gain"`: it raises it (a disturbance index): the sign is changed before the model and `magnitude` comes out positive. |
+| `direction` | `str` | `"loss"` | `"loss"`: a loss of vegetation is watched; `"gain"`: the opposite. `"ewmacd"`: a loss lowers the index (NDVI, NBR); with `"gain"` it raises it (a disturbance index), the sign is changed before the model and `magnitude` comes out positive. `"sccd"`: a break with red < 0, NIR > 0 and SWIR1 < 0 is a gain, any other a loss; the bands are known by their names or, with 6 bands, by the order Blue, Green, Red, NIR, SWIR1, SWIR2. |
 | `mask` | `DataArray` or array | `None` | Boolean or 0/1 `(y, x)` on the grid of the data: the pixels to monitor. The others have no state and are not computed. |
 | `precision` | `str` | `"float32"` | `"float32"` (compact state) or `"float64"`. |
 | `dates` | list | `None` | The dates of a series that has none. |
@@ -695,6 +705,12 @@ Trains EWMACD on the history and returns a [`Monitor`](#monitor-class). The imag
 | `keep` | `int` | `2` | With `path`: the generations of the state kept, as in [`save`](#monitor-save). |
 | `compression` | `str` | `"lz4"` | With `path`: `"lz4"`, `"zstd"` or `None`. |
 | `overwrite` | `bool` | `False` | With `path`: replace the monitor already in the folder. |
+| `qa`, `bands`, `scale` | | `None` | `"sccd"` only, as in [`sccd`](#sccd): the Fmask codes, the bands and their units. |
+| `conse` | `int` | `None` | `"sccd"` only: `6`, the observations that confirm a break. |
+| `prob_threshold` | `float` | `None` | `"sccd"` only: `0.999999`, not the `0.99` of `sccd`: on dense series the paper's value gives most forest pixels a false break ([measured](../tutorials/sccd.md#good-practice)). |
+| `outlier_prob` | `float` | `None` | `"sccd"` only: `1 - (1 - prob_threshold) / 10`, at least `0.99999`. |
+| `max_angle`, `detection_bands`, `tmask_bands`, `valid_range` | | `None` | `"sccd"` only, with the defaults of `sccd`. |
+| `max_queue` | `int` | `None` | `"sccd"` only: `300`, the most observations a pixel keeps while it waits for a model (`0`: no limit). |
 
 </div>
 
@@ -704,13 +720,16 @@ Trains EWMACD on the history and returns a [`Monitor`](#monitor-class). The imag
 
 | Variable | Meaning |
 | :--- | :--- |
-| `alert` | `0` none. `1` provisional: a loss too short to count yet (fewer than `persistence` dates), held anomalies of `xbar_sustained` included. `2` confirmed: a loss that lasted and is still on. `3` recovered: the latest loss was confirmed and is over. `255` no model or outside the mask (NoData). |
+| `alert` | `0` none. `1` provisional: a loss too short to count yet (fewer than `persistence` or `conse` dates), held anomalies of `xbar_sustained` included. `2` confirmed: a loss that lasted and is still on (S-CCD: the latest one). `3` recovered: the latest loss was confirmed and is over (S-CCD: a gain came after it). `255` no model or outside the mask (NoData). |
 | `alert_date` | The first observation of the latest loss (of the pending one, when provisional). `NaT` without one. |
 | `confirm_date` | The observation that confirmed it. `NaT` while provisional. |
 | `last_observation` | The last clear observation used (`NaT` without a model): tells "nothing" from "cloudy for three months". |
 | `new` | A loss was confirmed in this update (the creation counts as the first one). With `alert` 1, that loss is already over and another one is pending. |
 | `n_anomalies` | Observations of the provisional loss so far, `0` otherwise. With `xbar_sustained`, those in the chart and those held, which can add up to more than `persistence`. |
-| `magnitude` | The most extreme flag of the loss, in multiples of the control limit (negative, positive with `direction="gain"`). `NaN` for a provisional loss still pending, and without a loss. |
+| `magnitude` | The most extreme flag of the loss, in multiples of the control limit (negative, positive with `direction="gain"`). `NaN` for a provisional loss still pending, and without a loss. S-CCD: `(band, y, x)`, the median difference from the model in reflectance × 10,000, of the provisional loss too. |
+| `mode` | S-CCD only. `0` waiting for the observations to start a model (the pixel is not watched), `1` monitoring, `255` outside the mask. |
+
+Whatever the split of the dates into updates, the maps are those of one run (`new` aside, which is of the latest update). With `precision="float64"`, one image a day and no pixel past `max_queue`, the breaks of `"sccd"` are those of `sccd(causal=True)` with the same parameters.
 
 [`extract_events`](#extract_events) takes these maps: every confirmed loss (`alert` 2 or 3) is one event, so they can be compared with other algorithms in [`agreement`](#agreement).
 
@@ -724,6 +743,9 @@ confirmed_now = alerts.alert.where(alerts.new)
 zeit.monitor(ndvi, train_end=2025, path="state/20LKP")     # on disk, once
 mon = zeit.open_monitor("state/20LKP")                     # every time
 alerts = mon.update(new_images)                            # lazy (dask), one chunk per block
+
+mon = zeit.monitor(cube, method="sccd", qa="fmask", train_end=2025, mask=forest)   # S-CCD, every pixel
+alerts = mon.update(new_cube, qa="fmask")
 ```
 
 The command line has the same three steps: [`zeit monitor start`, `update` and `status`](../cli.md#27-continuous-monitoring-zeit-monitor).
@@ -762,7 +784,7 @@ The saved state, from `monitor` or `open_monitor`.
 | `dates` | The dates already used, cloudy ones included (`pd.DatetimeIndex`). |
 | `last_date` | The last of them. |
 | `params` | The parameters of the model (a copy). |
-| `method` | `"ewmacd"`. |
+| `method` | `"ewmacd"` or `"sccd"`. |
 | `path` | The folder of the state, `None` in memory. |
 
 The `alerts` of a monitor in a folder are lazy (dask, one chunk per block), read from the files of its generation: compute or save them before later updates remove that generation (with `keep=2`, the second update after), or they can no longer be read. Those of a monitor in memory are computed at once.
@@ -773,22 +795,23 @@ The `alerts` of a monitor in a folder are lazy (dask, one chunk per block), read
 ```python
 zeit.Monitor.update(
     data, *, late="error", dates=None, band=None, nodata="auto",
-    chunks=None,
+    chunks=None, qa=None, bands=None, scale=None,
 )
 ```
 
-Takes new dates and returns the alerts. Dates already used are left out, so running a routine twice changes nothing. The data must be on the grid of the training, with its band and scale where both are known; on any error the state is left as it was. In a folder, a block without a clear observation in the new dates is neither read nor written, and the new generation counts only once it is complete. **Only one process writes a folder at a time**, and a monitor opened before another one updated it must be opened again.
+Takes new dates and returns the alerts. Dates already used are left out, so running a routine twice changes nothing. The data must be on the grid of the training, with its band and scale where both are known; on any error the state is left as it was. In a folder, a block without a clear observation in the new dates is neither read nor written (S-CCD counts the cloudy ones, a small file), and the new generation counts only once it is complete. **Only one process writes a folder at a time**, and a monitor opened before another one updated it must be opened again.
 
 <div class="params" markdown>
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `data` | as for `monitor` | required | One or more new dates of the same index, of years from `train_end` on. |
+| `data` | as for `monitor` | required | One or more new dates of the same index (of years from `train_end` on) or bands. |
 | `late` | `str` | `"error"` | A date older than `last_date` cannot enter the state: `"error"` raises, `"skip"` leaves it out with a warning. |
 | `dates` | list | `None` | The dates of data that has none. |
 | `band` | `str` or `int` | `None` | The index in data with several bands. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. |
 | `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory. |
+| `qa`, `bands`, `scale` | | `None` | `"sccd"` only, as in `monitor`. The `qa` of the new images is required if the monitor was created with one. |
 
 </div>
 
@@ -835,7 +858,7 @@ One [`monitor`](#monitor) per tile, in `root/<tile>/`. **Experimental.** A tile 
 | `shard` | `str` | `None` | `"i/n"`: only part `i` (from 0) of `n` of the tiles. Automatic in a Slurm job array. |
 | `n_jobs` | `int` | `-1` | Threads, as in `ewmacd`. |
 | `verbose` | `bool` | `True` | One line per tile and a summary. |
-| `**monitor_options` | | | The options of [`monitor`](#monitor) (`train_end` required), the same for every tile. |
+| `**monitor_options` | | | The options of [`monitor`](#monitor) (`train_end` required by `"ewmacd"`), the same for every tile. With `method="sccd"`, `qa` is the name of a band of the files. |
 
 </div>
 
@@ -847,7 +870,7 @@ One [`monitor`](#monitor) per tile, in `root/<tile>/`. **Experimental.** A tile 
 ```python
 zeit.update_monitors(
     root, images, *, alerts=None, late="error", band=None, shard=None,
-    n_jobs=-1, verbose=True,
+    n_jobs=-1, verbose=True, qa=None, bands=None, scale=None,
 )
 ```
 
@@ -865,6 +888,7 @@ Gives the new images of each tile to its monitor. **Experimental.** The state of
 | `shard` | `str` | `None` | `"i/n"`: part of the monitors in `root`, or the task's in a Slurm job array. Adding tiles changes the split, which is harmless. |
 | `n_jobs` | `int` | `-1` | Threads, as in `ewmacd`. |
 | `verbose` | `bool` | `True` | One line per tile and a summary. |
+| `qa`, `bands`, `scale` | | `None` | `"sccd"` only, as in `Monitor.update`; `qa` is the name of a band of the files. |
 
 </div>
 
@@ -875,6 +899,49 @@ res.failed                                                                # {til
 ```
 
 The tiles share no state: several machines can work on one `root` on a common disk, each with its `shard`, and only one process writes a tile at a time. From the command line, [`zeit monitor ... --tiles`](../cli.md#27-continuous-monitoring-zeit-monitor).
+
+### `confirm_alerts` { .api #confirm_alerts }
+
+<!-- sig: zeit.confirm_alerts -->
+```python
+zeit.confirm_alerts(
+    alerts, data, *, qa=None, codes=(2,), window=90, chunks=None,
+    n_jobs=-1, **sccd_options,
+)
+```
+
+A second opinion on the alerts of a cheaper monitor: S-CCD over the whole series of the alerted pixels, and only of those. **Experimental, and optional**: to watch every pixel with S-CCD, use [`monitor`](#monitor) with `method="sccd"`. It keeps no state, and it does not look for what the first monitor missed.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `alerts` | `Dataset` | required | The maps of `Monitor.update` or `Monitor.alerts` (`alert` and `alert_date`). |
+| `data` | as for `monitor` | required | The bands, history included, on the grid of the alerts. Of a lazy cube only the blocks of 512 x 512 pixels with an alert are read. |
+| `qa` | `str`, `DataArray` or `ndarray` | `None` | The Fmask codes, as in [`sccd`](#sccd). |
+| `codes` | sequence of `int` | `(2,)` | The values of `alert` to check. `(1, 2)`: the provisional ones too. |
+| `window` | `int` | `90` | Days between the dates of the alert and of the S-CCD change for both to be the same event. |
+| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory. |
+| `n_jobs` | `int` | `-1` | Threads, as in `ewmacd`. |
+| `**sccd_options` | | | `bands`, `conse`, `prob_threshold`, `outlier_prob`, `max_angle`, `detection_bands`, `tmask_bands`, `valid_range`, `scale`, `max_queue`, `direction`, `precision`, `nodata`, `dates`, as in [`monitor`](#monitor) with `method="sccd"`. |
+
+</div>
+
+**Returns** `alerts` with three variables more:
+
+| Variable | Meaning |
+| :--- | :--- |
+| `agreement` | `0` no: S-CCD watched the pixel and found no change within `window` days of the alert. `1` provisional: its latest observations depart from the model since then, fewer than `conse`. `2` confirmed: it found the change. `3` unknown: it had no model of the pixel at the alert. `255` not checked. |
+| `sccd_date` | The first observation of the S-CCD change. |
+| `sccd_magnitude` | `(band, y, x)`: its median difference from the model. |
+
+```python
+alerts = zeit.open_monitor("state/20LKP").update(new_ndvi)
+checked = zeit.confirm_alerts(alerts, cube, qa="fmask")
+sure = checked.alert.where(checked.agreement == 2)
+```
+
+A "no" is not proof of a false alert. In two windows of the Chaco the check removed almost every false alert, and with them 2 to 33 percentage points of the simulated clearings ([the numbers](../tutorials/monitoring.md#s-ccd-on-every-pixel-or-only-on-the-alerts)). Use it to rank the alerts rather than to delete them.
 
 ### `spatial_normalize` { .api #spatial_normalize }
 

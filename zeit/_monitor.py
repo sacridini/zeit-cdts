@@ -16,7 +16,7 @@ import json
 import logging
 import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -237,34 +237,10 @@ def monitor(
     >>> mon = zeit.monitor(cube, method="sccd", qa="fmask", train_end=2025)
     >>> alerts = mon.update(new_cube, qa="fmask")
     """
+    of_ewmacd, of_sccd = _check_options(dict(locals()))  # first: the arguments alone
     from ._embeddings import refuse
 
     refuse(data, "zeit.monitor")
-    if method not in ("ewmacd", "sccd"):
-        raise ValueError(f"method must be 'ewmacd' or 'sccd', got {method!r}")
-    if direction not in DIRECTIONS:
-        raise ValueError(f"direction must be 'loss' or 'gain', got {direction!r}")
-    if precision not in ("float32", "float64"):
-        raise ValueError(f"precision must be 'float32' or 'float64', got {precision!r}")
-    of_ewmacd = dict(train_start=(train_start, None), order=(order, 2), lmbda=(lmbda, 0.3), sigmas=(sigmas, None),
-                     persistence=(persistence, 3), xbar_train=(xbar_train, 1.5), xbar_monitor=(xbar_monitor, 20.0),
-                     xbar_sustained=(xbar_sustained, True), rounding=(rounding, True), low=(low, None),
-                     band=(band, None))
-    of_sccd = dict(qa=qa, bands=bands, conse=conse, prob_threshold=prob_threshold, outlier_prob=outlier_prob,
-                   max_angle=max_angle, detection_bands=detection_bands, tmask_bands=tmask_bands,
-                   valid_range=valid_range, scale=scale, max_queue=max_queue)
-    if method == "sccd":
-        wrong = [name for name, (value, default) in of_ewmacd.items()
-                 if not (value is default or (np.isscalar(value) and value == default))]
-    else:
-        wrong = [name for name, value in of_sccd.items() if value is not None]
-    if wrong:
-        other = "ewmacd" if method == "sccd" else "sccd"
-        raise ValueError(f"{', '.join(wrong)}: only with method={other!r}, not with method={method!r}")
-    if method == "ewmacd":
-        if train_end is None:
-            raise TypeError("zeit.monitor: method='ewmacd' needs train_end=, the first year monitored")
-        _check_model(lmbda, order)
     if path is None:
         given = [name for name, differs in (("keep", keep != 2), ("compression", compression != "lz4"),
                                             ("overwrite", overwrite is not False)) if differs]
@@ -299,6 +275,36 @@ def monitor(
 
     mon._fill(store, overwrite, train, how.items(len(images), params))
     return mon
+
+
+def _check_options(given: Mapping[str, Any]) -> Tuple[Dict[str, tuple], Dict[str, Any]]:
+    """What :func:`monitor` refuses without the data, from its arguments by name: here so that
+    ``start_monitors`` can refuse it before any tile. Returns the parameters of each method."""
+    method, direction, precision = given["method"], given["direction"], given["precision"]
+    if method not in ("ewmacd", "sccd"):
+        raise ValueError(f"method must be 'ewmacd' or 'sccd', got {method!r}")
+    if direction not in DIRECTIONS:
+        raise ValueError(f"direction must be 'loss' or 'gain', got {direction!r}")
+    if precision not in ("float32", "float64"):
+        raise ValueError(f"precision must be 'float32' or 'float64', got {precision!r}")
+    defaults = dict(train_start=None, order=2, lmbda=0.3, sigmas=None, persistence=3, xbar_train=1.5,
+                    xbar_monitor=20.0, xbar_sustained=True, rounding=True, low=None, band=None)
+    of_ewmacd = {name: (given[name], default) for name, default in defaults.items()}
+    of_sccd = {name: given[name] for name in ("qa", "bands", "conse", "prob_threshold", "outlier_prob", "max_angle",
+                                              "detection_bands", "tmask_bands", "valid_range", "scale", "max_queue")}
+    if method == "sccd":
+        wrong = [name for name, (value, default) in of_ewmacd.items()
+                 if not (value is default or (np.isscalar(value) and value == default))]
+    else:
+        wrong = [name for name, value in of_sccd.items() if value is not None]
+    if wrong:
+        other = "ewmacd" if method == "sccd" else "sccd"
+        raise ValueError(f"{', '.join(wrong)}: only with method={other!r}, not with method={method!r}")
+    if method == "ewmacd":
+        if given["train_end"] is None:
+            raise TypeError("zeit.monitor: method='ewmacd' needs train_end=, the first year monitored")
+        _check_model(given["lmbda"], given["order"])
+    return of_ewmacd, of_sccd
 
 
 def _normalization(cube: xr.DataArray) -> Optional[Dict[str, Any]]:

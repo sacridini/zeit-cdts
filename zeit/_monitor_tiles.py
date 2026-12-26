@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from ._monitor import _MAPS, _check_grid, _grid_of, _to_dates, monitor, open_monitor
+from ._monitor import _MAPS, _check_grid, _check_options, _grid_of, _to_dates, monitor, open_monitor
 from ._monitor_store import Folder
 from ._time import find_date
 from ._tiles._journal import _now, _write_json
@@ -68,6 +68,13 @@ def start_monitors(images: Any, root: Any, *, mask: Any = None, alerts: Any = No
         The history: a folder where tile ``<name>`` is ``<name>.tif`` (the dates in the band
         names) or a subfolder ``<name>/`` of ``.tif`` files, joined in time; or a dict
         ``{name: anything zeit.monitor takes}``. Files are read lazily, in chunks of 512 x 512.
+        The files of a subfolder have one band or several (``2020-01-15_red``, or the date in the
+        file name and the bands named ``red``, ...), the same bands in the same order in all. In
+        files of several bands, each file's NoData is NaN in every band but ``qa``; in ``qa`` too,
+        unless the NoData is an Fmask code (0 to 4: with NoData 0, the 0 of clear land stays).
+        A single ``<name>.tif`` is read as ``zeit.load_raster`` reads it: in a floating-point file
+        whose NoData is 0, the 0 of its Fmask band is NaN too (no observation), so give such a
+        file another NoData.
     root
         The folder of the monitors.
     mask
@@ -85,7 +92,9 @@ def start_monitors(images: Any, root: Any, *, mask: Any = None, alerts: Any = No
     verbose
         Print one line per tile and a summary.
     **monitor_options
-        The options of :func:`zeit.monitor` (``train_end`` is required), the same for every tile.
+        The options of :func:`zeit.monitor`, the same for every tile: ``method="ewmacd"`` (default;
+        ``train_end`` is required) or ``"sccd"``. ``qa`` is the name of a band of the tiles'
+        images (``"fmask"``): an array would not serve every tile.
 
     Returns
     -------
@@ -103,7 +112,8 @@ def start_monitors(images: Any, root: Any, *, mask: Any = None, alerts: Any = No
 
 
 def update_monitors(root: Any, images: Any, *, alerts: Any = None, late: str = "error", band: Any = None,
-                    shard: Optional[str] = None, n_jobs: int = -1, verbose: bool = True) -> TilesResult:
+                    shard: Optional[str] = None, n_jobs: int = -1, verbose: bool = True, qa: Optional[str] = None,
+                    bands: Any = None, scale: Any = None) -> TilesResult:
     """Gives the new images of each tile to its monitor in ``root/<tile>/``. **Experimental.**
 
     Dates already used are ignored, so ``images`` may keep every image since the training: a run
@@ -122,6 +132,11 @@ def update_monitors(root: Any, images: Any, *, alerts: Any = None, late: str = "
         As for :func:`zeit.start_monitors`, written for the tiles with new dates.
     late, band
         As for :meth:`zeit.Monitor.update`.
+    qa, bands, scale
+        Monitors of ``method="sccd"`` only, as for :meth:`zeit.Monitor.update`; ``qa`` is the name
+        of a band of the images, to be given if the monitors were created with one. The options
+        are the same for every tile, so a folder is best of one method (a monitor of the other
+        fails, with its message).
     shard
         ``"i/n"``: only part ``i`` of ``n`` of the monitors, sorted by name (in a Slurm job array,
         the task's). Adding tiles changes who takes which, which is harmless: only one process
@@ -140,7 +155,7 @@ def update_monitors(root: Any, images: Any, *, alerts: Any = None, late: str = "
     >>> res.done, res.failed
     """
     return _update(root, images, alerts=alerts, late=late, band=band, shard=shard, n_jobs=n_jobs, verbose=verbose,
-                   chunk=CHUNK)
+                   chunk=CHUNK, qa=qa, bands=bands, scale=scale)
 
 
 def _start(images: Any, root: Any, *, mask: Any, alerts: Any, shard: Optional[str], n_jobs: int, verbose: bool,
@@ -148,7 +163,12 @@ def _start(images: Any, root: Any, *, mask: Any, alerts: Any, shard: Optional[st
     options = dict(options)
     if "path" in options:
         raise TypeError("start_monitors: the folder of each tile is root/<tile>, path= is not taken")
-    inspect.signature(monitor).bind(None, path=None, n_jobs=n_jobs, **options)  # a wrong option: before any tile
+    # a wrong option: before any tile
+    given = inspect.signature(monitor).bind(None, path=None, n_jobs=n_jobs, **options)
+    given.apply_defaults()
+    _check_options(given.arguments)
+    qa = options.get("qa")
+    _check_qa(qa)
     overwrite = options.get("overwrite", False)
     sources = _sources(images)
     if not sources:
@@ -167,7 +187,7 @@ def _start(images: Any, root: Any, *, mask: Any, alerts: Any, shard: Optional[st
                 _save_alerts(open_monitor(folder, n_jobs=n_jobs).alerts.compute(), alerts, name, n_jobs)
             return None
         tile_mask = _mask(mask, name)
-        mon = monitor(_open(sources[name], chunk), path=folder, mask=tile_mask, n_jobs=n_jobs, **options)
+        mon = monitor(_open(sources[name], chunk, qa), path=folder, mask=tile_mask, n_jobs=n_jobs, **options)
         result.last_dates[name] = mon.last_date
         maps = mon.alerts.compute()
         if alerts is not None:
@@ -180,9 +200,10 @@ def _start(images: Any, root: Any, *, mask: Any, alerts: Any, shard: Optional[st
 
 
 def _update(root: Any, images: Any, *, alerts: Any, late: str, band: Any, shard: Optional[str], n_jobs: int,
-            verbose: bool, chunk: int) -> TilesResult:
+            verbose: bool, chunk: int, qa: Optional[str] = None, bands: Any = None, scale: Any = None) -> TilesResult:
     if late not in ("error", "skip"):
         raise ValueError(f"late must be 'error' or 'skip', got {late!r}")
+    _check_qa(qa)
     root = _folder(root)
     monitors = _monitors(root)
     if not monitors:
@@ -204,7 +225,7 @@ def _update(root: Any, images: Any, *, alerts: Any, late: str, band: Any, shard:
         before = len(mon.dates)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            mon.update(_open(sources[name], chunk), late=late, band=band)
+            mon.update(_open(sources[name], chunk, qa), late=late, band=band, qa=qa, bands=bands, scale=scale)
         for w in caught:  # with the tile's name
             warnings.warn(f"{name}: {w.message}", w.category, stacklevel=2)
         used = len(mon.dates) - before
@@ -291,7 +312,7 @@ def _run(action: str, root: Path, names: List[str], shard: Optional[str], one: A
 # ---------------------------------------------------------------------------
 
 def monitors_status(root: Any) -> pd.DataFrame:
-    """One row per tile of ``root``: ``tile``, ``last_date``, ``dates``, ``monitored`` pixels,
+    """One row per tile of ``root``: ``tile``, ``method``, ``last_date``, ``dates``, ``monitored`` pixels,
     ``days_behind`` the newest ``last_date``, ``size_mb``, ``generation`` and ``error`` (of the
     last attempt if it failed, or of reading the monitor). Only the manifests are read."""
     root = _folder(root)
@@ -304,7 +325,7 @@ def monitors_status(root: Any) -> pd.DataFrame:
         names |= {f.stem for f in records.glob("*.json") if _record(root, f.stem).get("ok") is False}
     rows = []
     for name in sorted(names):
-        row: Dict[str, Any] = dict(tile=name, last_date=pd.NaT, dates=None, monitored=None, days_behind=None,
+        row: Dict[str, Any] = dict(tile=name, method=None, last_date=pd.NaT, dates=None, monitored=None, days_behind=None,
                                    size_mb=_size(root / name) / 1e6, generation=None, error=None)
         record = _record(root, name)
         if record.get("ok") is False:
@@ -314,13 +335,13 @@ def monitors_status(root: Any) -> pd.DataFrame:
                 folder = Folder(root / name)
                 generation = folder.current()
                 manifest = folder.manifest(generation)
-                row.update(last_date=pd.Timestamp(_to_dates(np.array(manifest["dates"][-1:]))[0]),
+                row.update(method=manifest["method"], last_date=pd.Timestamp(_to_dates(np.array(manifest["dates"][-1:]))[0]),
                            dates=len(manifest["dates"]), generation=generation,
                            monitored=sum(b["modelled"] for b in manifest["blocks"].values()))
             except Exception as e:  # a damaged tile is a row, not the end of the table
                 row["error"] = f"{type(e).__name__}: {e}"[-4000:]
         rows.append(row)
-    table = pd.DataFrame(rows, columns=["tile", "last_date", "dates", "monitored", "days_behind", "size_mb",
+    table = pd.DataFrame(rows, columns=["tile", "method", "last_date", "dates", "monitored", "days_behind", "size_mb",
                                         "generation", "error"])
     table["last_date"] = pd.to_datetime(table["last_date"])
     table["days_behind"] = (table["last_date"].max() - table["last_date"]).dt.days
@@ -402,8 +423,14 @@ def _sources(images: Any) -> Dict[str, Any]:
     return found
 
 
-def _open(source: Any, chunk: int) -> Any:
-    """The images of one tile, lazy."""
+def _check_qa(qa: Any) -> None:
+    if qa is not None and not isinstance(qa, str):
+        raise ValueError(f"qa= with many tiles is the name of a band of their images (such as 'fmask'), one for all, "
+                         f"not {type(qa).__name__}")
+
+
+def _open(source: Any, chunk: int, qa: Optional[str] = None) -> Any:
+    """The images of one tile, lazy. ``qa``: the name of the Fmask band."""
     from ._load import load_raster
 
     if not isinstance(source, (str, os.PathLike)):
@@ -415,12 +442,17 @@ def _open(source: Any, chunk: int) -> Any:
     files = _tifs(path)
     if not files:
         raise FileNotFoundError(f"no .tif file in {path}")
-    cubes = []
+    cubes: List[xr.DataArray] = []
     for file in files:
-        cube = load_raster(file, chunks=chunks, masked=True)  # NaN: the files may differ in their NoData
+        cube = load_raster(file, chunks=chunks, masked=False)
+        if "band" in cube.dims:
+            cube = _masked_bands(cube, qa)
+        else:
+            cube = load_raster(file, chunks=chunks, masked=True)  # NaN: the files may differ in their NoData
+        several = "band" in cube.dims
         if "time" not in cube.coords:
             found = find_date(os.path.splitext(os.path.basename(file))[0])
-            if found is None or "time" in cube.dims or cube.ndim != 2:
+            if found is None or "time" in cube.dims or cube.ndim != (3 if several else 2):
                 raise ValueError(f"{file}: no date in its bands or its name")
             cube = cube.assign_coords(time=found[0])
         if "time" not in cube.dims:
@@ -428,6 +460,10 @@ def _open(source: Any, chunk: int) -> Any:
         if "band" in cube.coords and cube.coords["band"].ndim == 0 and not isinstance(cube.band.values.item(), str):
             cube = cube.drop_vars("band")
         if cubes:
+            labels, first = (_band_names(c) for c in (cube, cubes[0]))
+            if labels != first:
+                raise ValueError(f"{file} has {_said(labels)} and {files[0]} {_said(first)}: give the same bands, "
+                                 "in the same order")
             for key in ("scale_factor", "add_offset", "spatial_normalize"):
                 if cube.attrs.get(key) != cubes[0].attrs.get(key):
                     raise ValueError(f"{file} and {files[0]} differ in {key}")
@@ -438,6 +474,28 @@ def _open(source: Any, chunk: int) -> Any:
         cubes.append(cube)
     return xr.concat(cubes, dim="time", coords="minimal", compat="override", join="override",
                      combine_attrs="override")
+
+
+def _masked_bands(cube: xr.DataArray, qa: Optional[str]) -> xr.DataArray:
+    """A file of several bands with its NoData as NaN, so that files with different ones can be
+    joined. Not in the ``qa`` band when the NoData is an Fmask code: with NoData 0, the 0 of clear
+    land is a value (a pixel without data is NaN in the other bands, which is no observation)."""
+    nodata = cube.rio.nodata
+    if nodata is None or np.isnan(nodata):
+        return cube
+    keep = cube != nodata
+    if qa is not None and nodata in (0, 1, 2, 3, 4) and "band" in cube.coords:
+        keep = keep | (cube.band.astype(str) == qa)
+    return cube.where(keep).transpose(*cube.dims).rio.write_nodata(np.nan)
+
+
+def _band_names(cube: xr.DataArray) -> Optional[List[str]]:
+    """The names of the bands of a file of several, None of one."""
+    return [str(b) for b in cube.band.values] if "band" in cube.dims else None
+
+
+def _said(names: Optional[List[str]]) -> str:
+    return "one band" if names is None else f"the bands {names}"
 
 
 def _mask(mask: Any, name: str) -> Any:
@@ -482,9 +540,9 @@ def _keep_record(root: Path, name: str, action: str, seconds: float, *, last_dat
 
 
 def _size(folder: Path) -> int:
-    """The bytes of a state: the files of the folder and of its model/ and state/."""
+    """The bytes of a state: the files of the folder and of its model/, state/ and queue/."""
     total = 0
-    for place in (folder, folder / "model", folder / "state"):
+    for place in (folder, folder / "model", folder / "state", folder / "queue"):
         try:
             with os.scandir(place) as entries:
                 total += sum(e.stat().st_size for e in entries if e.is_file())
@@ -545,7 +603,7 @@ def _mosaics(alerts: Path) -> None:
     with os.scandir(alerts) as entries:
         tiles = sorted(e.name for e in entries if not e.name.startswith(".") and e.is_dir())
     found: List[Tuple[str, Dict[Any, List[Path]]]] = []
-    for variable in _MAPS:
+    for variable in (*_MAPS, "mode"):  # mode: of S-CCD alone
         groups: Dict[Any, List[Path]] = {}
         for tile in tiles:
             file = alerts / tile / f"{variable}.tif"
@@ -570,7 +628,10 @@ def _mosaics(alerts: Path) -> None:
                 code = rasterio.crs.CRS.from_wkt(wkt).to_epsg()
                 suffix = f"_CRS{i}" if code is None else f"_EPSG{code}"
             written.add(f"{variable}{suffix}.vrt")
-            _vrt(files, alerts / f"{variable}{suffix}.vrt")
+            try:
+                _vrt(files, alerts / f"{variable}{suffix}.vrt")
+            except ValueError as e:  # e.g. magnitude of one band in some tiles and of six in others
+                warnings.warn(f"the mosaic {variable}{suffix}.vrt was not built: {e}", UserWarning, stacklevel=2)
         for old in alerts.glob(f"{variable}*.vrt"):  # of another number of CRS
             rest = old.stem[len(variable):]
             if old.name not in written and (not rest or rest.startswith(("_EPSG", "_CRS"))):

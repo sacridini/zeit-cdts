@@ -5697,7 +5697,7 @@ atualizar só com ela e receber o mapa de alertas. Hoje cada imagem nova exige l
 inteiro, em muitos tiles e muitas máquinas. O que custaria caro mudar depois (o tamanho do estado, o formato em disco e a
 divisão do trabalho) é decidido agora; o resto se otimiza medindo.
 
-**Situação (2026-12-26):** 34a, 34b, 34c e 34d prontas; 34i com a função pronta; 34f pronta, menos a rede; 34e em andamento. Os tamanhos e tempos
+**Situação (2026-12-26):** 34a a 34e prontas; 34i com a função pronta; 34f pronta, menos a rede; falta a 34g. Os tamanhos e tempos
 marcados como estimativa são contas feitas sobre o código e sobre os benchmarks que já existiam.
 
 ### O que já existe
@@ -6072,7 +6072,7 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
   Os padrões do `sccd` ficam (são os do artigo); a tabela está no tutorial. A 34e precisa de padrões próprios no `zeit.monitor`.
   A janela de 80 dias do artigo equivale aqui a `conse` 14.
 
-**34e: o S-CCD com estado** (`sccd.rs` e `method="sccd"`): **aprovada pelo usuário em 2026-12-26**, com as medidas abaixo à vista
+**34e: o S-CCD com estado** (`sccd.rs` e `method="sccd"`) — **Feito** (2026-12-26); aprovada pelo usuário com as medidas abaixo à vista
 
 - Os dois métodos nos mesmos 2000 pixels de floresta do Chaco, corte simulado de 40% do pixel em 2025-06; falsos de 2025-01 a
   2026-05. S-CCD causal com 6 bandas, EWMACD com NDVI, normalizados na janela de 3 km:
@@ -6102,6 +6102,30 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
   usada, rodá-la em caixa-preta como o `sccd_detect`, sem ler o código.
 - **Aceite:** igual, bit a bit, ao `sccd(causal=True)` da série inteira em qualquer divisão das datas, enquanto a fila
   não passar do `max_queue`.
+
+- **O que foi feito:** o motor (`rust/zeit-core/src/sccd/monitor.rs`; o lote e o monitor usam o mesmo laço), `zeit.monitor(method="sccd")`
+  em todos os pixels, na memória, em pasta, em muitos tiles e na CLI, e `zeit.confirm_alerts`, a conferência opcional só dos alertados.
+  O `extract_events` lê os alertas do S-CCD (uma banda, ou o comprimento da mudança em todas).
+- **Aceite conferido** em Rondônia e nas duas janelas do Chaco: qualquer divisão das datas dá os mesmos bytes; em `float64`, as
+  quebras, os coeficientes e o RMSE são os do `sccd(causal=True)`, bit a bit; em `float32`, nenhum pixel com quebra diferente. Daí o
+  `float32` por padrão. A série de 35 anos em `float32` **não foi testada**. A maior fila foi de 206 observações (`max_queue` 300).
+- **Padrões do monitor:** `conse` 6, `prob_threshold` 0,999999, `outlier_prob` 0,9999999, os que deram melhor resultado na 34d.
+- **Custo:** 2,6 µs por pixel e data com 1 thread, 0,74 µs com 8; por pixel em disco, 788 bytes de modelo, 31 de contagens e 106 de
+  fila, por geração. No Chaco úmido real, 24.317 pixels e 141 atualizações: 0,14 s cada, e os mapas iguais aos de uma vez só.
+- **A conferência ajuda a ordenar os alertas, não a apagá-los.** Cortes simulados de 40% em alerta no fim do ano / outros pixels
+  de floresta em alerta, em séries HLS reais:
+
+  | | úmido 2024 | úmido 2026 | seco 2024 | seco 2026 |
+  |---|---|---|---|---|
+  | EWMACD normalizado, `sigmas` 11 | 86 / 0,3% | 93 / 0,0% | 76 / 0,1% | 69 / 7,9% |
+  | idem, confirmado pelo S-CCD | 57 / 0,0% | 88 / 0,0% | 43 / 0,0% | 65 / 7,5% |
+  | EWMACD com NDVI, `sigmas` 3 | 100 / 0,9% | 100 / 0,1% | 82 / 1,6% | 75 / 8,2% |
+  | idem, confirmado pelo S-CCD | 75 / 0,0% | 92 / 0,0% | 72 / 0,0% | 58 / 7,6% |
+  | S-CCD em todos os pixels | 76 / 6,6% | 93 / 0,4% | 77 / 1,9% | 73 / 8,3% |
+
+  No seco de 2026, uns 8% dos outros são o corte real do tutorial. Parte do que se perde é "não sei" (`agreement` 3): o S-CCD não
+  tinha modelo na data do alerta, de 1 a 29% dos cortes conforme o caso.
+- O `sccd_update` do pyxccd **não foi conferido**.
 
 **34f: muitos tiles** — **Feito** (2026-12-26), menos a medida com 2 máquinas
 

@@ -160,11 +160,12 @@
 | [`bfast`](change-detection.md#bfast) | Trend and seasonal breaks |
 | [`coded`](change-detection.md#coded) | Forest degradation and deforestation from the NDFI (CODED) |
 | [`ewmacd`](change-detection.md#ewmacd) | Monitoring of irregular series with EWMA control charts (EWMACD): disturbance, recovery, gain |
-| [`monitor`](change-detection.md#monitor) | Continuous monitoring from a saved state: EWMACD trained once, each new image gives the map of alerts (experimental) |
+| [`monitor`](change-detection.md#monitor) | Continuous monitoring from a saved state, with EWMACD or S-CCD on every pixel: each new image gives the map of alerts (experimental) |
 | [`open_monitor`](change-detection.md#open_monitor) | The monitor saved in a folder, at its last state or an earlier one |
 | [`Monitor`](change-detection.md#monitor-class) | The saved state: `update`, `save`, `alerts` |
 | [`start_monitors`](change-detection.md#start_monitors) | One monitor per tile, over a folder of tiles (experimental) |
 | [`update_monitors`](change-detection.md#update_monitors) | The new images of many tiles given to their monitors, catching up what was missed (experimental) |
+| [`confirm_alerts`](change-detection.md#confirm_alerts) | S-CCD on the alerted pixels alone, a second opinion on the alerts of a cheaper monitor (experimental) |
 | [`spatial_normalize`](change-detection.md#spatial_normalize) | Each date compared with the forest around each pixel, to run before a detector: a common drought or season disappears, a clearing stays |
 | [`beast`](change-detection.md#beast) | Bayesian changepoints, season and trend (BEAST): their probabilities and credible intervals |
 | [`cva`](change-detection.md#cva) | Change vector analysis of two dates: magnitude and direction (compressed, polar or sign sectors), fixed, Otsu or EM threshold |

@@ -15,6 +15,7 @@ from zeit import cli
 from zeit._monitor_tiles import monitors_status
 
 from test_monitor import _cube, _same
+from test_monitor_sccd import _cube as _sccd_cube
 
 TILES = ("a", "b", "c")
 TILES_SORTED = sorted(TILES)
@@ -287,3 +288,152 @@ def test_the_commands(data, tmp_path, monkeypatch, capsys):
     assert "b: FAILED" in out and "c: no images" in out
     out = run("status", root, code=3)
     assert "Behind the newest date: 2" in out and "Failed: 1" in out and "    b: " in out
+
+
+# ---------------------------------------------------------------------------
+# S-CCD: tiles of several bands
+# ---------------------------------------------------------------------------
+
+SCCD = dict(method="sccd", qa="fmask", train_end=2003)
+FIRST, SECOND = 100, 125  # the dates of the history, and of the first update
+MAPS = ("alert", "alert_date", "confirm_date", "last_observation", "n_anomalies", "magnitude", "mode")
+
+
+def _bands(i):
+    """Tile i of six bands and the Fmask codes as a band, whole numbers, side by side eastwards."""
+    cube, qa = _sccd_cube(seed=1 + i)
+    cube = cube.round()
+    codes = xr.DataArray(qa[:, None].astype(float), dims=cube.dims,
+                         coords={"time": cube.time, "band": ["fmask"], "y": cube.y, "x": cube.x})
+    full = xr.concat([cube, codes], dim="band").assign_coords(x=cube.x + 330.0 * i)
+    return full.rio.write_crs("EPSG:32720")
+
+
+def _save_bands(cube, path, a=None, b=None):
+    """NoData 0: the value of clear land in the Fmask band."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    zeit.save_raster(cube.isel(time=slice(a, b)).fillna(0).astype(np.int16), path, nodata=0)
+
+
+def _save_dates(cube, folder, a, b):
+    """A file of two dates, named ``date_band`` in its bands, then one file per date, the date in
+    its name alone and the bands named ``blue``, ...: all of a folder."""
+    _save_bands(cube, folder / "first.tif", a, min(a + 2, b))
+    for t in range(a + 2, b):
+        day = str(cube.time.values[t])[:10]
+        one = cube.isel(time=t, drop=True).fillna(0).astype(np.int16)
+        zeit.save_raster(one, folder / f"sr_{day}.tif", nodata=0)
+
+
+@pytest.fixture(scope="module")
+def sccd_data(tmp_path_factory):
+    """history/a.tif and history/b/ (a file per date); the two updates likewise."""
+    base = tmp_path_factory.mktemp("sccd_tiles")
+    for part, (a, b) in dict(history=(0, FIRST), new1=(FIRST, SECOND), new2=(SECOND, 150)).items():
+        _save_bands(_bands(0), base / part / "a.tif", a, b)
+        _save_dates(_bands(1), base / part / "b", a, b)
+    return base
+
+
+def _direct(i):
+    mon = zeit.monitor(_bands(i).isel(time=slice(0, FIRST)), **SCCD)
+    mon.update(_bands(i).isel(time=slice(FIRST, SECOND)), qa="fmask")
+    mon.update(_bands(i).isel(time=slice(SECOND, None)), qa="fmask")
+    return mon
+
+
+def _same_maps(got, want):
+    for name in MAPS:
+        np.testing.assert_array_equal(got[name].values, want[name].values, err_msg=name)
+
+
+def test_sccd_tiles_are_each_tile_alone(sccd_data, tmp_path, capsys):
+    root, alerts = tmp_path / "states", tmp_path / "alerts"
+    res = zeit.start_monitors(sccd_data / "history", root, alerts=alerts, n_jobs=2, **SCCD)
+    assert res.ok and res.done == ["a", "b"], res.failed
+    for part in ("new1", "new2"):
+        res = zeit.update_monitors(root, sccd_data / part, alerts=alerts, qa="fmask", n_jobs=2)
+        assert res.ok and res.done == ["a", "b"], res.failed
+    want = {name: _direct(i) for i, name in enumerate(("a", "b"))}
+    for name, mon in want.items():
+        got = zeit.open_monitor(root / name)
+        assert got.dates.equals(mon.dates)
+        _same_maps(got.alerts.compute(), mon.alerts)
+    assert want["a"].alerts.alert.isin([1, 2, 3]).any()
+
+    # the files of the alerts and their mosaics: six bands of magnitude, and mode
+    for name in MAPS:
+        with rasterio.open(alerts / f"{name}.vrt") as src:
+            assert src.count == (6 if name == "magnitude" else 1)
+            if name == "magnitude":
+                assert list(src.descriptions) == ["blue", "green", "red", "nir", "swir1", "swir2"]
+            mosaic = src.read()
+        parts = []
+        for tile in ("a", "b"):
+            with rasterio.open(alerts / tile / f"{name}.tif") as src:
+                parts.append(src.read())
+        np.testing.assert_array_equal(mosaic, np.concatenate(parts, axis=2), err_msg=name)
+    np.testing.assert_array_equal(
+        zeit.load_raster(alerts / "mode.vrt", masked=False).values.squeeze(),
+        np.hstack([want[n].alerts["mode"].values for n in ("a", "b")]))
+
+    table = monitors_status(root)
+    assert table.method.tolist() == ["sccd", "sccd"] and (table.dates == 150).all()
+    size = sum(f.stat().st_size for f in (root / "a").rglob("*") if f.is_file()) / 1e6
+    assert list((root / "a" / "queue").iterdir()) and table.size_mb[0] == pytest.approx(size)
+
+    before = {n: (root / n / "current.json").read_text() for n in ("a", "b")}
+    res = zeit.update_monitors(root, sccd_data / "new2", alerts=alerts, qa="fmask", verbose=False)
+    assert res.unchanged == ["a", "b"] and zeit.start_monitors(sccd_data / "history", root, **SCCD).kept == ["a", "b"]
+    assert before == {n: (root / n / "current.json").read_text() for n in ("a", "b")}
+
+
+def test_sccd_tiles_that_fail(sccd_data, tmp_path):
+    root = tmp_path / "states"
+    zeit.start_monitors(sccd_data / "history", root, verbose=False, **SCCD)
+    new = tmp_path / "new"
+    _save_bands(_bands(0), new / "a.tif", FIRST, SECOND)
+    _save_dates(_bands(1), new / "b", FIRST, FIRST + 3)
+    other = _bands(1).isel(band=[1, 0, 2, 3, 4, 5, 6])
+    _save_bands(other, new / "b" / "other.tif", FIRST + 3, FIRST + 4)
+    res = zeit.update_monitors(root, new, qa="fmask", verbose=False)
+    assert res.done == ["a"] and list(res.failed) == ["b"]
+    assert "in the same order" in res.failed["b"] and ".tif has the bands" in res.failed["b"]
+    res = zeit.update_monitors(root, sccd_data / "new1", verbose=False)  # without qa: an error per tile
+    assert list(res.failed) == ["a", "b"] and "the Fmask codes with qa=" in res.failed["a"]
+    res = zeit.update_monitors(root, sccd_data / "new1", band="red", qa="fmask", verbose=False)
+    assert list(res.failed) == ["a", "b"] and "only with method='ewmacd'" in res.failed["a"]
+
+
+@pytest.mark.parametrize("options, error, message", [
+    (dict(method="sccd", qa=np.zeros(3)), ValueError, "name of a band"),
+    (dict(method="sccd", order=3), ValueError, "order: only with method='ewmacd'"),
+    (dict(train_end=2008, qa="fmask"), ValueError, "qa: only with method='sccd'"),
+    (dict(), TypeError, "needs train_end"),
+    (dict(method="ccdc"), ValueError, "method must be"),
+    (dict(train_end=2008, lmbda=2.0), ValueError, "lambda|lmbda"),
+])
+def test_wrong_options_before_any_tile(data, tmp_path, options, error, message):
+    with pytest.raises(error, match=message):
+        zeit.start_monitors(data / "history", tmp_path / "states", **options)
+    assert not (tmp_path / "states").exists()
+
+
+def test_the_qa_of_an_update_is_a_name(data, tmp_path):
+    with pytest.raises(ValueError, match="name of a band"):
+        zeit.update_monitors(tmp_path, data / "new", qa=np.zeros(3))
+
+
+@pytest.mark.parametrize("nodata", [0, -9999])
+def test_the_nodata_of_a_folder_of_bands(tmp_path, nodata):
+    from zeit._monitor_tiles import _open
+
+    cube = _bands(0).isel(time=slice(0, 3)).fillna(nodata)
+    for t in range(3):
+        day = str(cube.time.values[t])[:10]
+        zeit.save_raster(cube.isel(time=t, drop=True).astype(np.int16), tmp_path / f"{day}.tif", nodata=nodata)
+    got = _open(tmp_path, 512, "fmask")
+    codes = got.sel(band="fmask").values
+    want = _bands(0).isel(time=slice(0, 3)).sel(band="fmask").values
+    np.testing.assert_array_equal(codes, want)  # the 0 of clear land is not NoData
+    np.testing.assert_array_equal(np.isnan(got.values[:, :6]), np.isnan(_bands(0).values[:3, :6]))

@@ -706,7 +706,7 @@ zeit force-tsa tsa.prm --tiles X0069_Y0042 --overwrite
 !!! warning "Experimental"
     The commands and the format of the folder may still change.
 
-[`zeit.monitor`](api/change-detection.md#monitor) from the command line, for a scheduler to call: EWMACD is trained once on the history, its state is kept in a folder, and each run takes the new images alone.
+[`zeit.monitor`](api/change-detection.md#monitor) from the command line, for a scheduler to call: the history is read once, the state is kept in a folder, and each run takes the new images alone. `--method` is `ewmacd` (one index, the default) or `sccd` (several bands together, on every pixel).
 
 ```bash
 # once: train on the years before 2025 (stable years) and write the state
@@ -721,20 +721,28 @@ zeit monitor update state/20LKP ndvi_since.tif --at 2026-09-20
 zeit monitor status state/20LKP      # parameters, grid, last date, generations kept
 ```
 
-The inputs are rasters with one band per date, the dates in the band names (as `save_raster` writes them). The images of one day count as one observation. Dates already used are ignored, so running the same command twice changes nothing. The alerts written with `--alerts` are the variables of [`monitor`](api/change-detection.md#monitor) (`alert`: 0 none, 1 provisional, 2 confirmed, 3 recovered, 255 no model), one GeoTIFF per variable in a folder, or one `.tif` of all. The summary counts the pixels with a new, provisional, confirmed or recovered alert, in hectares too when the CRS is projected in metres. Only one process writes a folder at a time. Images are often published days after the overpass (HLS usually about 1.5 days), so leave some slack, or keep more generations.
+With S-CCD, the input has the spectral bands and, with `--qa`, a band of Fmask codes:
+
+```bash
+zeit monitor start bands_history.tif state/sccd --method sccd --qa fmask --train-end 2025 --mask forest.tif
+zeit monitor update state/sccd bands_new.tif --qa fmask --alerts alerts_2026-10-01
+```
+
+The inputs are rasters with one band per date, or per date and spectral band (`2026-10-01_red`), the dates in the band names (as `save_raster` writes them). The images of one day count as one observation. Dates already used are ignored, so running the same command twice changes nothing. The alerts written with `--alerts` are the variables of [`monitor`](api/change-detection.md#monitor) (`alert`: 0 none, 1 provisional, 2 confirmed, 3 recovered, 255 no model), one GeoTIFF per variable in a folder, or one `.tif` of all. The summary counts the pixels with a new, provisional, confirmed or recovered alert, in hectares too when the CRS is projected in metres; with S-CCD also those waiting for a model, which are not watched. Only one process writes a folder at a time. Images are often published days after the overpass (HLS usually about 1.5 days), so leave some slack, or keep more generations.
 
 `start` takes:
 
 | Option | Type | Default | Description |
 | :--- | :---: | :---: | :--- |
 | `input`, `folder` | path | required | The history, and the folder of the state (new or empty). |
-| `--train-end` | `int` | required | First year after the training period. |
+| `--method` | `str` | `ewmacd` | `ewmacd` or `sccd`. An option of the other method is an error. |
+| `--train-end` | `int` | | `ewmacd`: required, the first year after the training period. `sccd`: optional, only breaks from this year on are alerts. |
 | `--train-start` | `int` | first year | First year of the training. |
 | `--order`, `--lmbda`, `--sigmas`, `--persistence` | | `2`, `0.3`, `3`, `3` | As in [`zeit.ewmacd`](api/change-detection.md#ewmacd). `--sigmas` is `11` by default for an input saved from [`zeit.spatial_normalize`](api/change-detection.md#spatial_normalize). |
 | `--xbar-train`, `--xbar-monitor` | `float` | `1.5`, `20` | As in `zeit.ewmacd`. |
 | `--xbar-sustained`, `--no-xbar-sustained` | `flag` | on | An anomaly beyond `--xbar-monitor` that lasts `--persistence` observations is taken, as a clear-cut; an isolated one is still left out. On by default, as in [`zeit.monitor`](api/change-detection.md#monitor). |
 | `--low` | `float` | | Values not above it are missing. |
-| `--direction` | `str` | `loss` | `gain` for an index that rises with a loss of vegetation. |
+| `--direction` | `str` | `loss` | `gain`: with `ewmacd`, for an index that rises with a loss of vegetation; with `sccd`, to watch gains. |
 | `--mask` | path | | Raster of 0/1 on the input's grid: the pixels to monitor (NoData counts as 0). |
 | `--band` | `str` | | The index in an input with several bands per date. |
 | `--keep` | `int` | `2` | Generations of the state kept. |
@@ -742,19 +750,37 @@ The inputs are rasters with one band per date, the dates in the band names (as `
 | `--overwrite` | `flag` | `False` | Replace the monitor already in the folder. |
 | `--precision` | `str` | `float32` | `float32` or `float64`. |
 
+`--train-start` to `--low` and `--band` are of `ewmacd`. Those of `sccd`:
+
+| Option | Type | Default | Description |
+| :--- | :---: | :---: | :--- |
+| `--qa` | `str` | | The name of the Fmask band of the input. Without it every date is taken as clear. |
+| `--bands` | names | all but `--qa` | The spectral bands to use, by name or 0-based position. |
+| `--scale` | | reflectance × 10,000 | The units of the values: `10000`, `1` or `auto`. |
+| `--conse` | `int` | `6` | Observations in a row that confirm a break. |
+| `--prob-threshold`, `--outlier-prob` | `float` | `0.999999`, from it | The probabilities of an anomaly and of an outlier. |
+| `--max-angle` | `float` | `30` | The largest angle between the anomalies of a break, in degrees. |
+| `--detection-bands`, `--tmask-bands` | names | as [`zeit.sccd`](api/change-detection.md#sccd) | The bands that find breaks, and those of the cloud screen. |
+| `--valid-range` | 2 `float` | `0 10000` | Values outside it are missing. |
+| `--max-queue` | `int` | `300` | The most observations a pixel keeps while it waits for a model (`0`: no limit). |
+
 `update` takes `folder` and `input`, and:
 
 | Option | Type | Default | Description |
 | :--- | :---: | :---: | :--- |
 | `--late` | `str` | `error` | Images older than the last date used: stop, or `skip` them with a warning. |
 | `--at` | date | | Go on from the latest generation kept that ends on this date or before. |
-| `--band` | `str` | | The index in an input with several bands per date. |
+| `--band` | `str` | | `ewmacd`: the index in an input with several bands per date. |
+| `--qa`, `--bands`, `--scale` | | | `sccd`, as in `start`. `--qa` is required if `start` had it. |
 
 `start` and `update` also take `--alerts PATH`, `--chunk-size` (default 512) and `--jobs` (default `-1`, as in the other commands). `status` takes the folder alone. Errors (a folder already taken, a late image, another grid) are printed and the exit code is 1.
 
 #### Many tiles
 
-With `--tiles`, the input is a folder of tiles and the state folder holds one monitor per tile, `states/<tile>/` ([`start_monitors` and `update_monitors`](api/change-detection.md#start_monitors)). Tile `<name>` is `<name>.tif` or a subfolder `<name>/` of `.tif` files, joined in time. Experimental.
+With `--tiles`, the input is a folder of tiles and the state folder holds one monitor per tile, `states/<tile>/` ([`start_monitors` and `update_monitors`](api/change-detection.md#start_monitors)). Tile `<name>` is `<name>.tif` or a subfolder `<name>/` of `.tif` files, joined in time. For S-CCD the files hold several bands: `2026-10-01_red`, ... or, with the date in the file name, `red`, ...; the same bands in the same order in all of a tile. Experimental.
+
+!!! note "NoData 0 and the Fmask band"
+    In Fmask, 0 is clear land. A single `<name>.tif` of floating-point values with NoData 0 loses it (every clear pixel becomes missing): use another NoData. Integer files, and the files of a subfolder, are safe.
 
 ```bash
 # once: one monitor per tile; --mask is a folder with <tile>.tif

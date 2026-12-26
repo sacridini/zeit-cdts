@@ -12,6 +12,8 @@ from rasterio.transform import from_origin
 import zeit
 from zeit import cli
 
+from test_monitor_sccd import _cube as sccd_cube
+
 # joblib (the saved classifier) sets array shapes, which NumPy 2.5 deprecates
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning:joblib")
 
@@ -302,3 +304,78 @@ def test_monitor_keeps_dask_within_jobs(monkeypatch, tmp_path, capsys):
     assert seen == [3]
     run(monkeypatch, "monitor")
     assert "start" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("tiles", [False, True])
+def test_monitor_commands_of_sccd(monkeypatch, tmp_path, capsys, tiles):
+    cube, qa = sccd_cube(seed=1)
+    codes = xr.DataArray(qa[:, None].astype(float), dims=cube.dims,
+                         coords={"time": cube.time, "band": ["fmask"], "y": cube.y, "x": cube.x})
+    full = xr.concat([cube.round(), codes], dim="band").rio.write_crs("EPSG:32720")
+    history, new = tmp_path / "history.tif", tmp_path / "new.tif"
+    state, images, updates = tmp_path / "state", history, new
+    if tiles:
+        images, updates = tmp_path / "history", tmp_path / "new"
+        images.mkdir()
+        updates.mkdir()
+        history, new = images / "t1.tif", updates / "t1.tif"
+    zeit.save_raster(full.isel(time=slice(0, 100)), history)
+    zeit.save_raster(full.isel(time=slice(100, None)), new)
+    many = ["--tiles"] if tiles else []
+    monitor = state / "t1" if tiles else state
+
+    start = ["monitor", "start", images, state, "--method", "sccd", "--qa", "fmask", "--jobs", 2, *many]
+    for wrong, message in ((["--order", 3], "--order: only with --method ewmacd"),
+                           (["--no-xbar-sustained"], "--xbar-sustained: only with --method ewmacd")):
+        with pytest.raises(SystemExit) as stop:
+            run(monkeypatch, *start, *wrong)
+        assert stop.value.code == 1 and message in capsys.readouterr().out
+    with pytest.raises(SystemExit) as stop:
+        run(monkeypatch, "monitor", "start", images, state, "--qa", "fmask", "--train-end", 2003, *many)
+    assert stop.value.code == 1 and "--qa: only with --method sccd" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as stop:
+        run(monkeypatch, "monitor", "start", images, state, *many)
+    assert stop.value.code == 1 and "needs train_end" in capsys.readouterr().out
+    assert not state.exists()
+
+    run(monkeypatch, *start, "--train-end", 2003, "--conse", 5, "--bands", "blue", "green", "red", "nir", "swir1",
+        "swir2", "--valid-range", 0, 10000, "--prob-threshold", 0.999999)
+    out = capsys.readouterr().out
+    options = dict(method="sccd", qa="fmask", train_end=2003, conse=5)
+    want = zeit.monitor(full.isel(time=slice(0, 100)), **options)
+    if not tiles:
+        waiting = int((want.alerts["mode"] == 0).sum())
+        assert "with 100 dates" in out and f"Waiting:     {waiting} pixels" in out
+    params = zeit.open_monitor(monitor).params
+    assert params["conse"] == 5 and params["n_bands"] == 6 and params["prob_threshold"] == 0.999999
+
+    run(monkeypatch, "monitor", "update", state, updates, "--qa", "fmask", "--jobs", 2, "--alerts",
+        tmp_path / "alerts", *many)
+    out = capsys.readouterr().out
+    alerts = want.update(full.isel(time=slice(100, None)), qa="fmask")
+    got = zeit.open_monitor(monitor).alerts.compute()
+    np.testing.assert_array_equal(got.alert.values, alerts.alert.values)
+    np.testing.assert_array_equal(got.magnitude.values, alerts.magnitude.values)
+    if not tiles:
+        assert "50 new dates used, of 50 given" in out and "Waiting:" in out
+        # one image, and every map in one file
+        one = full.isel(time=[-1]).assign_coords(time=[full.time.values[-1] + np.timedelta64(16, "D")])
+        zeit.save_raster(one.rio.write_crs("EPSG:32720"), tmp_path / "one.tif")
+        run(monkeypatch, "monitor", "update", state, tmp_path / "one.tif", "--qa", "fmask", "--jobs", 2, "--alerts",
+            tmp_path / "all.tif")
+        assert "1 new dates used, of 1 given" in capsys.readouterr().out
+        alerts = want.update(one, qa="fmask")
+        assert zeit.load_raster(tmp_path / "all.tif").sizes["band"] == len(alerts.data_vars) + 5
+
+    run(monkeypatch, "monitor", "status", monitor)
+    out = capsys.readouterr().out
+    waiting = int((alerts["mode"] == 0).sum())
+    assert "Method:     sccd, direction loss, float32" in out and "prob_threshold 0.999999," in out
+    assert "conse 5," in out and "max_queue 300, alerts from 2003" in out
+    assert "Bands:      blue, green, red, nir, swir1, swir2, masked by qa" in out
+    assert f"Waiting:    {waiting} pixels" in out and f"({150 if tiles else 151} dates)" in out
+    if tiles:
+        run_status = ["monitor", "status", state]
+        with pytest.raises(SystemExit) as stop:
+            run(monkeypatch, *run_status)
+        assert stop.value.code == 0 and "1 tiles" in capsys.readouterr().out

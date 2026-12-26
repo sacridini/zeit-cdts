@@ -230,9 +230,43 @@ The real block of this tutorial is still found: 99.5% of its core with `sigmas=1
 
 Give the history and every update the same `spatial_normalize`: the monitor keeps its parameters and refuses images normalized in another way. A clearing larger than the window lowers its own reference; then use a larger `window`, or `region`.
 
+## S-CCD: on every pixel, or only on the alerts
+
+The steps above use EWMACD on one index. [`monitor`](../api/change-detection.md#monitor) also runs **S-CCD**, on every pixel, with several bands together and no training period:
+
+```python
+mon = zeit.monitor(bands, method="sccd", qa="fmask", train_end=2026, mask=forest, path="state_sccd")
+alerts = zeit.open_monitor("state_sccd").update(new_bands, qa="fmask")
+```
+
+`bands` is reflectance × 10,000 with Blue, Green, Red, NIR, SWIR1 and SWIR2 and a band of Fmask codes ([`qa_to_fmask`](../api/data.md#qa_to_fmask) makes them). The maps are the same, with two differences: `magnitude` has one map per band, and `mode` says which pixels are being watched. After a break, S-CCD waits about a year for a new model, and sees nothing there meanwhile (`mode` 0).
+
+A third way is optional: EWMACD on every pixel, and S-CCD only on the pixels it alerted, as a second opinion.
+
+```python
+checked = zeit.confirm_alerts(alerts, bands, qa="fmask")
+checked.agreement          # 2 S-CCD found the change too, 0 it did not, 3 it could not tell
+```
+
+We compared them on real HLS series of forest pixels, with simulated clearings of 40% of a pixel on 1 June. The first number is the clearings in alert at the end of the year, the second the other forest pixels in alert:
+
+| | Humid Chaco 2024 | Humid Chaco 2026 | Dry Chaco 2024 | Dry Chaco 2026 |
+| :--- | ---: | ---: | ---: | ---: |
+| EWMACD, normalized NDVI, `sigmas=11` | 86% / 0.3% | 93% / 0.0% | 76% / 0.1% | 69% / 7.9% |
+| the same, confirmed by S-CCD | 57% / 0.0% | 88% / 0.0% | 43% / 0.0% | 65% / 7.5% |
+| EWMACD, plain NDVI, `sigmas=3` | 100% / 0.9% | 100% / 0.1% | 82% / 1.6% | 75% / 8.2% |
+| the same, confirmed by S-CCD | 75% / 0.0% | 92% / 0.0% | 72% / 0.0% | 58% / 7.6% |
+| S-CCD on every pixel | 76% / 6.6% | 93% / 0.4% | 77% / 1.9% | 73% / 8.3% |
+
+In the dry Chaco of 2026 some 8% of the other pixels are the real clearing of this tutorial, which all of them find. The figures are of the last date: the alerts that came and went during the year, many with the plain NDVI, are in the section above.
+
+- **EWMACD on a normalized index** is the lightest (one band, about 40 bytes per pixel against 900) and had the fewest false alerts.
+- **S-CCD on every pixel** needs no normalization and says how each band changed.
+- **The check** removes nearly every false alert, and real clearings with them. Use it to rank the alerts, not to delete those it does not confirm.
+
 ## Sharp clearings
 
-A clear-cut of a very stable forest can be so far from the model that the screen for unmasked clouds (`xbar_monitor`) would take it for one. [`monitor`](../api/change-detection.md#monitor) has `xbar_sustained=True` on by default: such a value enters the chart once it lasts `persistence` observations, while an isolated one is still left out.
+With EWMACD, a clear-cut of a very stable forest can be so far from the model that the screen for unmasked clouds (`xbar_monitor`) would take it for one. [`monitor`](../api/change-detection.md#monitor) has `xbar_sustained=True` on by default: such a value enters the chart once it lasts `persistence` observations, while an isolated one is still left out.
 
 ## Limits
 
