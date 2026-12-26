@@ -247,8 +247,8 @@ logits = model(torch.randn(32, 6, 23))   # (32, 4)
 <!-- sig: zeit.ai.LightTAE -->
 ```python
 class zeit.ai.LightTAE(
-    n_bands, day_offsets, n_labels, encoder_mlp=(32, 64, 128),
-    decoder_mlp=(64, 32), **ltae,
+    n_bands, day_offsets, n_labels,
+    encoder_mlp=(32, 64, 128), decoder_mlp=(64, 32), **ltae,
 )
 ```
 

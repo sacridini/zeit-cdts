@@ -109,7 +109,8 @@ zeit.cube.build_annual_composites(
     doy_sigma=30.0, cloud_distance=(30.0, 1500.0), weights=None,
     bap_info=False, platforms=None, slc_off=None, align="native",
     clear_count=False, mask=None, buffer=None, harmonize=None,
-    fit="rma", noise=None, merge_granules=True,
+    fit="rma", noise=None,
+    merge_granules=True,
 )
 ```
 
@@ -370,9 +371,9 @@ zeit.gee.download_gee_timeseries_drive(
     project=None, drive_folder="zeit_exports",
     max_concurrent_tasks=10, delete_after=True, poll_interval=15,
     bands=None, mask=None, harmonize=None, fit="rma",
-    sensor="landsat", cloud=None, cs_band="cs_cdf", cs_threshold=0.6,
-    nir=None, scale=None, buffer=None, relative_orbit=None,
-    orbit_state=None,
+    sensor="landsat", cloud=None, cs_band="cs_cdf",
+    cs_threshold=0.6, nir=None, scale=None, buffer=None,
+    relative_orbit=None, orbit_state=None,
 )
 ```
 

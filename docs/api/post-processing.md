@@ -272,9 +272,7 @@ Returns a `(y, x)` `DataArray` of m² on the grid of `da`.
 
 <!-- sig: zeit.vector.rasterize -->
 ```python
-zeit.vector.rasterize(
-    vector, like, burn=1, *, layer=None, all_touched=False, name=None,
-)
+zeit.vector.rasterize(vector, like, burn=1, *, layer=None, all_touched=False, name=None)
 ```
 
 Burns a layer on the grid of `like` (rasterio's `rasterize`: the features in reading order, a later one over an earlier one; a pixel is burned when its centre is inside the feature, or when the feature touches it with `all_touched`). Also exported as `zeit.rasterize`.
@@ -303,8 +301,8 @@ print(dict(zip(crops.attrs["flag_values"], crops.attrs["flag_meanings"].split())
 <!-- sig: zeit.vector.polygonize -->
 ```python
 zeit.vector.polygonize(
-    raster, *, band=None, connectivity=4, min_area_ha=0.0,
-    min_pixels=None, simplify=0.0, classes=None, years=False,
+    raster, *, band=None, connectivity=4, min_area_ha=0.0, min_pixels=None,
+    simplify=0.0, classes=None, years=False,
     mean_of=None, mean_band=None, mean_name="mean",
 )
 ```
@@ -338,8 +336,8 @@ patches.to_file("patches.gpkg", layer="polygons", driver="GPKG")
 <!-- sig: zeit.vector.zonal_stats -->
 ```python
 zeit.vector.zonal_stats(
-    zones, rasters, *, bands=None, labels=None, layer=None,
-    id_field=None, all_touched=False, stat="mean", window=None,
+    zones, rasters, *, bands=None, labels=None, layer=None, id_field=None,
+    all_touched=False, stat="mean", window=None,
 )
 ```
 
@@ -368,9 +366,8 @@ Returns `ZonalTables(long, wide, transitions)`: `long` has `id`, `fid`, `date` (
 <!-- sig: zeit.vector.zonal_areas -->
 ```python
 zeit.vector.zonal_areas(
-    zones, rasters, *, kind="classes", names=None, bands=None,
-    labels=None, layer=None, id_field=None, all_touched=False,
-    transitions=None, window=None,
+    zones, rasters, *, kind="classes", names=None, bands=None, labels=None,
+    layer=None, id_field=None, all_touched=False, transitions=None, window=None,
 )
 ```
 
