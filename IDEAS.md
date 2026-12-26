@@ -6178,6 +6178,27 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
 - `docs/tutorials/monitoring.md`: do treino à rotina semanal, com o que fazer com uma imagem atrasada. Dizer que, para uma
   área pequena com o cubo em disco, rodar o `sccd` de novo é mais simples.
 - CLI: `zeit monitor start`, `zeit monitor update` e `zeit monitor status`, para o agendador de cada um chamar.
+- **Primeira comparação com mudanças reais** (2026-12-26), sem cortes simulados: floresta das duas janelas do Chaco, HLS desde 2021, contra
+  o OPERA DIST-ANN (perda de vegetação, todos os tipos) e o Hansen v1.13, lidos no Earth Engine. "Floresta com perda" é a parte dela com
+  uma perda confirmada em algum momento do ano; "achados" são os pixels do DIST com perda de 50% ou mais; "em um DIST", a parte dos
+  alertas que cai num pixel do DIST ou do Hansen, de qualquer intensidade:
+
+  | 2024, úmido / seco | floresta com perda | achados | em um DIST |
+  |---|---|---|---|
+  | EWMACD, NDVI, `sigmas` 3 | 86 / 93% | 96 / 99% | 3 / 3% |
+  | EWMACD, NDVI, `sigmas` 8 | 31 / 23% | 92 / 95% | 8 / 6% |
+  | EWMACD normalizado, `sigmas` 11 | 5,1 / 2,3% | 83 / 51% | 42 / 35% |
+  | idem, confirmado pelo S-CCD | 1,3 / 0,6% | 47 / 37% | 79 / 95% |
+  | S-CCD em todos | 6,6 / 2,1% | 54 / 54% | 20 / 46% |
+
+  - Em 2024, ano de seca, o NDVI sem normalizar não serve: quase toda a floresta entra em alerta em algum momento.
+  - Em 2025 houve pouca mudança (116 e 42 pixels do DIST com 50% ou mais). O normalizado achou 24% no úmido e 100% no seco; o S-CCD, 60 e 90%,
+    mas no úmido alertou 4,9% da floresta, quase tudo em abril.
+  - **As referências não concordam entre si**: no úmido em 2024, o DIST tem 1909 pixels de perda forte, o Hansen 107, e 28 são comuns. O DIST
+    também usa o HLS. Nada disso é acerto nem erro medido: falta a amostra interpretada.
+- **A amostra interpretada:** 100 pontos por janela para 2024, em cinco estratos (nenhum mapa, só o DIST, só o EWMACD, só o S-CCD, o DIST e um
+  monitor), embaralhados e sem o estrato, para o `zeit.interpret`. Preparada, falta rotular.
+- **Para 2026** (o corte real do tutorial), o DIST-ALERT só está nos servidores da NASA, com o login gratuito do Earthdata.
 - `examples/`, o guia de escolha de algoritmo e o README.
 
 **Teste a fazer: degradação** (adiado pelo usuário em 2026-12-26). Cortes simulados de 10, 20 e 30% do pixel nas duas janelas do Chaco, com
