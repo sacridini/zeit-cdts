@@ -420,7 +420,7 @@ def _prepare(data: Any, path: Path, *, like: Any, crs: Any, transform: Optional[
     from ._embeddings import tags_of
 
     tags = dict(tags_of(da) or {})
-    if "spatial_normalize" in da.attrs:   # zeit.monitor compares it, and load_raster gives the tags as attrs
+    if da is not None and "spatial_normalize" in da.attrs:   # compared by zeit.monitor; load_raster gives it back
         tags["spatial_normalize"] = str(da.attrs["spatial_normalize"])
     return _Job(array, path, target, profile, names, times, final_driver, compress, tags)
 
