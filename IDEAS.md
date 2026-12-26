@@ -6144,6 +6144,30 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
   DI (este só na forma por região, que faz parte dele). Roda com o `ewmacd` em lote, sem esperar o `zeit.monitor`. O padrão
   sai desses números.
 
+- **O experimento, primeira parte (2026-12-26): vale, com o limite recalibrado.** A cena do tutorial (Chaco seco do Paraguai, 12 km,
+  HLS, NDVI), com 3 anos de treino e um de monitoramento: 2024 (floresta até 0,19 abaixo da mediana dos anos de treino), 2025 (até
+  0,26 acima) e 2026 (até 0,11 abaixo). Cortes simulados em 1º de junho, de 100% e de 40% do pixel, espalhados. Na tabela, 2024 / 2025 /
+  2026: alertas falsos em algum momento e cortes de 40% confirmados no fim do ano, em %.
+
+  | | `sigmas` | falsos | cortes de 40% |
+  |---|---|---|---|
+  | sem normalizar | 2 | 99,7 / 0,9 / 47,6 | 99 / 62 / 98 |
+  | sem normalizar | 3 (padrão) | 98,6 / 0,0 / 13,9 | não medido |
+  | sem normalizar | 8 | 29,0 / 0,0 / 0,5 | 32 / 0 / 3 |
+  | mediana da região | 11 | 0,3 / 2,3 / 1,1 | 88 / 98 / 94 |
+  | mediana da região | 15 | 0,0 / 0,0 / 0,5 | 71 / 93 / 80 |
+  | janela de 3 km, p95 | 11 | 1,8 / 0,1 / 2,6 | 97 / 99 / 96 |
+  | janela de 3 km, p95 | 15 | 0,2 / 0,0 / 0,9 | 90 / 96 / 88 |
+
+  - **Sem normalizar, nenhum limite serve aos três anos.** Com ela, um só serve. Os cortes totais saem quase todos (≥ 99%).
+  - **O limite tem de subir junto.** O `sigmas` é em desvios do próprio pixel, e a normalização diminui esse desvio: com o
+    mesmo `sigmas=4` ela dá *mais* falsos em 2025 e 2026. Comparar sempre com a mesma detecção, nunca com o mesmo `sigmas`.
+  - **O bloco real de ~500 ha** não some na janela: com 15, 98,2% (3 km), 98,4% (1 km) e 99,9% (região), sem atraso relevante.
+  - **Descartados:** exigir os dois monitores juntos (perde os cortes parciais); tirar a mediana dos desvios de cada pixel da sua
+    sazonalidade, com ou sem um peso por pixel (igual ou pior que a mediana simples).
+  - **Limites:** uma cena só, um índice, cortes simulados, e o `sigmas` escolhido nos mesmos dados. Faltam o Chaco úmido, o NBR, o
+    DI e os tipos de floresta antes de recomendar um número.
+
 - **Referência: Jaggy et al. (2026)**, *Towards a near real-time remote sensing monitoring system of forest canopy cover loss
   in Bavaria, Germany*, Forestry 99(2), cpag022, doi:10.1093/forestry/cpag022 (CC BY 4.0). A Baviera inteira a 10 m, com
   Sentinel-2 e Landsat em composições de 15 dias, o DI, um limiar de 3 desvios contra o histórico do pixel e 6 datas

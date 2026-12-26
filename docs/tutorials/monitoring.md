@@ -189,6 +189,8 @@ The defaults are sensitive. Before you trust the alerts of a region, run the mon
 
 With a routine, every alert of the last column reaches someone, even if it ends later. With the defaults, 79% of them were first confirmed between April and September (58% in April alone). The likely reason is that this forest is deciduous and drops its leaves on different dates each year, while the model is an average of three years.
 
+**These numbers change a lot from year to year.** 2026 was not an extreme year here. In 2024, the NDVI of this whole forest fell up to 0.19 below its level in the three years before. Trained on 2021 to 2023 and run over 2024 with the defaults, the monitor confirmed an alert at some time in 98.6% of a sample of pixels inside the forest. In 2025, a greener year, it was 0%. The model of each pixel cannot tell a loss from a decline of the whole forest, so test your settings on a dry year too, and look at the map: alerts over all the forest at once are not clearings.
+
 To try settings on your own forest, one update of the whole period is enough:
 
 ```python
