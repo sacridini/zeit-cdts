@@ -241,6 +241,15 @@ def test_monitor_commands(monkeypatch, tmp_path, capsys):
 
     run(monkeypatch, "monitor", "status", state)
     out = capsys.readouterr().out
+    assert "anomalies beyond it enter the chart if they last" in out
+    assert zeit.open_monitor(state).params["xbar_sustained"] is True
+    run(monkeypatch, "monitor", "start", tmp_path / "history.tif", tmp_path / "off", "--train-end", 2023, "--jobs", 2,
+        "--no-xbar-sustained")
+    capsys.readouterr()
+    run(monkeypatch, "monitor", "status", tmp_path / "off")
+    assert "xbar_monitor 20; anomalies beyond it are left out" in capsys.readouterr().out
+    run(monkeypatch, "monitor", "status", state)
+    out = capsys.readouterr().out
     assert "direction loss" in out and "training 2019-2022" in out and "EPSG:32722, cells of 30 x 30" in out
     assert f"{(H - 1) * W} pixels with a model, of {(H - 1) * W} in the mask" in out
     last = str(da.time.values[cut + 8])[:10]

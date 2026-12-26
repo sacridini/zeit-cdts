@@ -24,6 +24,7 @@ fn params(
     rounding: bool,
     persistence: usize,
     low: f64,
+    xbar_sustained: bool,
 ) -> PyResult<Params> {
     if !(lmbda > 0.0 && lmbda <= 1.0) {
         return Err(PyValueError::new_err(format!("lmbda must be in (0, 1], got {lmbda}")));
@@ -42,6 +43,7 @@ fn params(
         harmonics,
         xbar_train,
         xbar_monitor,
+        xbar_sustained,
         lambda: lmbda,
         sigmas,
         rounding,
@@ -71,7 +73,7 @@ fn dates(years: &[i32], doys: &[f64], times: &[f64], n: usize) -> PyResult<()> {
 #[pyfunction]
 #[pyo3(signature = (values_array, years, doys, times, train_start, train_end, harmonics = 2, xbar_train = 1.5,
                     xbar_monitor = 20.0, lmbda = 0.3, sigmas = 3.0, rounding = true, persistence = 3,
-                    low = f64::NEG_INFINITY, n_jobs = -1))]
+                    low = f64::NEG_INFINITY, n_jobs = -1, xbar_sustained = false))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn ewmacd_batch<'py>(
     py: Python<'py>,
@@ -90,6 +92,7 @@ fn ewmacd_batch<'py>(
     persistence: usize,
     low: f64,
     n_jobs: i32,
+    xbar_sustained: bool,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
     let p = params(
         train_start,
@@ -102,6 +105,7 @@ fn ewmacd_batch<'py>(
         rounding,
         persistence,
         low,
+        xbar_sustained,
     )?;
     let view = values_array.as_array();
     let (n_pixels, n_dates) = view.dim();
@@ -125,7 +129,7 @@ fn ewmacd_batch<'py>(
 #[pyfunction]
 #[pyo3(signature = (values, years, doys, times, train_start, train_end, harmonics = 2, xbar_train = 1.5,
                     xbar_monitor = 20.0, lmbda = 0.3, sigmas = 3.0, rounding = true, persistence = 3,
-                    low = f64::NEG_INFINITY))]
+                    low = f64::NEG_INFINITY, xbar_sustained = false))]
 #[allow(clippy::too_many_arguments)]
 fn ewmacd_pixel<'py>(
     py: Python<'py>,
@@ -143,6 +147,7 @@ fn ewmacd_pixel<'py>(
     rounding: bool,
     persistence: usize,
     low: f64,
+    xbar_sustained: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let p = params(
         train_start,
@@ -155,6 +160,7 @@ fn ewmacd_pixel<'py>(
         rounding,
         persistence,
         low,
+        xbar_sustained,
     )?;
     let values: Vec<f64> = values.as_array().to_vec();
     let years: Vec<i32> = years.as_array().to_vec();
@@ -233,28 +239,66 @@ fn get_model<R: Real + Element>(d: &Bound<'_, PyDict>, n: usize, n_coef: Option<
     })
 }
 
-/// The state's columns; `cap` the rows of pending, or what the state itself has.
-fn get_state<R: Real + Element>(d: &Bound<'_, PyDict>, n: usize, cap: Option<usize>) -> PyResult<State<R>> {
-    let cap = match cap {
-        Some(c) => c,
+/// The rows of the (rows, pixels) column `key` of the state, at least `min`.
+fn rows_of(d: &Bound<'_, PyDict>, key: &str, min: usize) -> PyResult<usize> {
+    let column = d
+        .get_item(key)?
+        .ok_or_else(|| PyValueError::new_err(format!("the state has no column '{key}'")))?;
+    let shape = column.cast::<PyUntypedArray>().map(|a| a.shape().to_vec());
+    match shape.as_deref() {
+        Ok(&[rows, _]) if rows >= min => Ok(rows),
+        _ => Err(PyValueError::new_err(format!(
+            "state['{key}'] must be an array (rows, pixels) of at least {min} rows"
+        ))),
+    }
+}
+
+/// The columns of the held anomalies, which a state has only with xbar_sustained.
+const HELD: [&str; 3] = ["held_residual", "held_date", "large_run"];
+
+/// The state's columns; `rows` those of pending and of held, or what the state itself has.
+fn get_state<R: Real + Element>(d: &Bound<'_, PyDict>, n: usize, rows: Option<(usize, usize)>) -> PyResult<State<R>> {
+    let (cap, held) = match rows {
+        Some(rows) => rows,
         None => {
-            let flags = d
-                .get_item("pending_flag")?
-                .ok_or_else(|| PyValueError::new_err("the state has no column 'pending_flag'"))?;
-            let shape = flags.cast::<PyUntypedArray>().map(|a| a.shape().to_vec());
-            match shape.as_deref() {
-                Ok(&[rows, _]) if rows >= 3 => rows,
-                _ => {
-                    return Err(PyValueError::new_err(
-                        "state['pending_flag'] must be an array (rows, pixels) of at least 3 rows",
-                    ))
+            let mut held = 0;
+            for key in HELD {
+                if d.contains(key)? {
+                    held = rows_of(d, "held_date", 1)?;
                 }
             }
+            (rows_of(d, "pending_flag", 3)?, held)
         }
     };
+    if held == 0 {
+        for key in HELD {
+            if d.contains(key)? {
+                return Err(PyValueError::new_err(format!(
+                    "the state has the column '{key}', of a monitor with xbar_sustained and persistence above 1 \
+                     (a state of other parameters)"
+                )));
+            }
+        }
+    }
     let one = [n];
     let two = [cap, n];
+    let waiting = [held, n];
     Ok(State {
+        held_residual: if held > 0 {
+            column(d, "state", "held_residual", &waiting)?
+        } else {
+            Vec::new()
+        },
+        held_date: if held > 0 {
+            column(d, "state", "held_date", &waiting)?
+        } else {
+            Vec::new()
+        },
+        large_run: if held > 0 {
+            column(d, "state", "large_run", &one)?
+        } else {
+            Vec::new()
+        },
         z: column(d, "state", "z", &one)?,
         count: column(d, "state", "count", &one)?,
         last: column(d, "state", "last", &one)?,
@@ -310,6 +354,12 @@ fn state_dict<R: Real + Element>(py: Python<'_>, s: State<R>) -> PyResult<Bound<
     d.set_item("latest_confirm", PyArray1::from_vec(py, s.latest_confirm))?;
     d.set_item("latest_end", PyArray1::from_vec(py, s.latest_end))?;
     d.set_item("latest_severity", PyArray1::from_vec(py, s.latest_severity))?;
+    if !s.large_run.is_empty() {
+        let held = s.held_date.len() / n;
+        d.set_item("held_residual", two(py, s.held_residual, held, n)?)?;
+        d.set_item("held_date", two(py, s.held_date, held, n)?)?;
+        d.set_item("large_run", PyArray1::from_vec(py, s.large_run))?;
+    }
     Ok(d)
 }
 
@@ -343,6 +393,13 @@ fn monitor_persistence(p: &Params) -> PyResult<()> {
             p.persistence
         )));
     }
+    if monitor::held_capacity(p) > 0 && p.persistence > i16::MAX as usize {
+        return Err(PyValueError::new_err(format!(
+            "with xbar_sustained, persistence must be at most {}, got {}",
+            i16::MAX,
+            p.persistence
+        )));
+    }
     Ok(())
 }
 
@@ -371,7 +428,7 @@ fn run_start<'py, R: Real + Element>(
 #[pyo3(name = "monitor_start")]
 #[pyo3(signature = (values, years, doys, dates, train_start, train_end, harmonics = 2, xbar_train = 1.5,
                     xbar_monitor = 20.0, lmbda = 0.3, sigmas = 3.0, rounding = true, persistence = 3,
-                    low = f64::NEG_INFINITY, precision = "float32", n_jobs = -1))]
+                    low = f64::NEG_INFINITY, precision = "float32", n_jobs = -1, xbar_sustained = false))]
 #[allow(clippy::too_many_arguments)]
 fn ewmacd_monitor_start<'py>(
     py: Python<'py>,
@@ -391,6 +448,7 @@ fn ewmacd_monitor_start<'py>(
     low: f64,
     precision: &str,
     n_jobs: i32,
+    xbar_sustained: bool,
 ) -> PyResult<MonitorStart<'py>> {
     let p = params(
         train_start,
@@ -403,6 +461,7 @@ fn ewmacd_monitor_start<'py>(
         rounding,
         persistence,
         low,
+        xbar_sustained,
     )?;
     monitor_persistence(&p)?;
     let view = values.as_array();
@@ -438,14 +497,16 @@ fn run_update<'py, R: Real + Element>(
     n_jobs: i32,
 ) -> PyResult<(Bound<'py, PyDict>, u16)> {
     let model: Model<R> = get_model(model, n, Some(p.n_coefficients()))?;
-    let mut state: State<R> = get_state(state, n, Some(monitor::pending_capacity(p)))?;
+    let rows = (monitor::pending_capacity(p), monitor::held_capacity(p));
+    let mut state: State<R> = get_state(state, n, Some(rows))?;
     state.check(Some(p.persistence)).map_err(PyValueError::new_err)?;
     if n_values != n {
         return Err(PyValueError::new_err(format!(
             "values has {n_values} pixels and the model {n}"
         )));
     }
-    let used = state.last_date.iter().copied().max().unwrap_or(0).max(monitor_start);
+    let used = state.last_date.iter().chain(&state.held_date).copied().max();
+    let used = used.unwrap_or(0).max(monitor_start);
     if let Some(&first) = d.dates.first() {
         if first <= used {
             return Err(PyValueError::new_err(format!(
@@ -464,7 +525,7 @@ fn run_update<'py, R: Real + Element>(
 #[pyo3(name = "monitor_update")]
 #[pyo3(signature = (model, state, monitor_start, values, years, doys, dates, train_start, train_end, harmonics = 2,
                     xbar_train = 1.5, xbar_monitor = 20.0, lmbda = 0.3, sigmas = 3.0, rounding = true,
-                    persistence = 3, low = f64::NEG_INFINITY, n_jobs = -1))]
+                    persistence = 3, low = f64::NEG_INFINITY, n_jobs = -1, xbar_sustained = false))]
 #[allow(clippy::too_many_arguments)]
 fn ewmacd_monitor_update<'py>(
     py: Python<'py>,
@@ -486,6 +547,7 @@ fn ewmacd_monitor_update<'py>(
     persistence: usize,
     low: f64,
     n_jobs: i32,
+    xbar_sustained: bool,
 ) -> PyResult<(Bound<'py, PyDict>, u16)> {
     let p = params(
         train_start,
@@ -498,6 +560,7 @@ fn ewmacd_monitor_update<'py>(
         rounding,
         persistence,
         low,
+        xbar_sustained,
     )?;
     monitor_persistence(&p)?;
     let (single, n) = model_pixels(model)?;

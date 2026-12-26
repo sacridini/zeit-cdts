@@ -13,7 +13,9 @@
 //!    deviation `s0` of the training residuals: the training dates beyond `xbar_train s0` and the
 //!    later dates beyond `xbar_monitor s0` (20 by default: only gross anomalies, not the changes)
 //!    are left out of the chart; `sigma`, the standard deviation of the training residuals kept,
-//!    sets its control limits;
+//!    sets its control limits. With `xbar_sustained` (not in the script), a later anomaly that
+//!    lasts is not a cloud: once `persistence` valid observations in a row are beyond
+//!    `xbar_monitor s0` on the same side, all of them enter the chart, and those after them;
 //! 3. the EWMA chart of the residuals kept, `z_1 = r_1`, `z_j = (1 - λ) z_(j-1) + λ r_j`, and its
 //!    control limits `CL_j = sigmas · sigma · sqrt(λ / (2 - λ) · (1 - (1 - λ)^(2j)))`;
 //! 4. the flags: `z_j / CL_j` truncated toward zero (with `rounding`; without, the ratio itself
@@ -56,6 +58,8 @@ pub struct Params {
     pub xbar_train: f64,
     /// X-bar limit of the dates after them (gross anomalies only)
     pub xbar_monitor: f64,
+    /// a later anomaly beyond `xbar_monitor` that lasts `persistence` observations enters the chart
+    pub xbar_sustained: bool,
     /// weight of each new residual in the EWMA, in (0, 1]
     pub lambda: f64,
     /// control limits in standard deviations of the EWMA
@@ -78,6 +82,7 @@ impl Params {
             harmonics: 2,
             xbar_train: 1.5,
             xbar_monitor: 20.0,
+            xbar_sustained: false,
             lambda: 0.3,
             sigmas: 3.0,
             rounding: true,
@@ -266,6 +271,49 @@ fn training_sigma(r: &[f64], train: &[usize], xbar_train: f64) -> (f64, f64) {
     (s0, sd(r, kept))
 }
 
+/// The side of an anomaly: of its residual.
+#[inline]
+fn side(r: f64) -> i32 {
+    if r < 0.0 {
+        -1
+    } else {
+        1
+    }
+}
+
+/// Step 2 of the chart: the dates it takes of the valid ones (`ok`), in order, by their
+/// residuals `r`.
+fn chart_dates(r: &[f64], ok: &[bool], years: &[i32], s0: f64, p: &Params) -> Vec<usize> {
+    let persistence = p.persistence.max(1);
+    let mut used = Vec::with_capacity(r.len());
+    // the anomalies in a row still too few, and their side
+    let mut held: Vec<usize> = Vec::new();
+    let (mut run, mut run_side) = (0usize, 0);
+    for i in (0..r.len()).filter(|&i| ok[i]) {
+        if years[i] < p.train_end {
+            if charted(r[i], s0, p.xbar_train) {
+                used.push(i);
+            }
+        } else if charted(r[i], s0, p.xbar_monitor) {
+            used.push(i);
+            held.clear();
+            run = 0;
+        } else if p.xbar_sustained {
+            if run > 0 && side(r[i]) != run_side {
+                held.clear();
+                run = 0;
+            }
+            run_side = side(r[i]);
+            run = (run + 1).min(persistence);
+            held.push(i);
+            if run == persistence {
+                used.append(&mut held);
+            }
+        }
+    }
+    used
+}
+
 /// Steps 3 and 4 at one date of the chart: from the EWMA `z` of the `n` residuals before it and
 /// its residual `r`, the EWMA, its control limit and the flag.
 #[inline]
@@ -402,16 +450,7 @@ pub fn ewmacd(years: &[i32], doys: &[f64], times: &[f64], values: &[f64], p: &Pa
 
     // 2. the second screen and the chart's standard deviation
     let (s0, sigma) = training_sigma(&r, &train, p.xbar_train);
-    let used: Vec<usize> = (0..n)
-        .filter(|&i| {
-            let lim = if years[i] < p.train_end {
-                p.xbar_train
-            } else {
-                p.xbar_monitor
-            };
-            ok[i] && charted(r[i], s0, lim)
-        })
-        .collect();
+    let used = chart_dates(&r, &ok, years, s0, p);
     out.sigma = sigma;
     if !(sigma > 0.0) || used.is_empty() {
         return out;

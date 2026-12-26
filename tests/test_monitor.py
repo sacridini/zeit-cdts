@@ -94,10 +94,11 @@ def test_any_split_gives_the_alerts_of_one_go(precision, persistence):
     assert whole.alerts.magnitude.dtype == np.float32 and _columns(whole)["z"].dtype == precision
 
 
+@pytest.mark.parametrize("sustained", [False, True])
 @pytest.mark.parametrize("persistence", [1, 3, 6])
-def test_the_events_are_those_of_ewmacd(persistence):
+def test_the_events_are_those_of_ewmacd(persistence, sustained):
     cube = _cube(ny=20, nx=20, seed=7)
-    kw = dict(train_end=2008, sigmas=1.0, persistence=persistence)
+    kw = dict(train_end=2008, sigmas=1.0, persistence=persistence, xbar_sustained=sustained)
     alerts = _split(cube, [50, 80], precision="float64", **kw).alerts
     res = zeit.ewmacd(cube, **kw)
     flags = res.flags.sel(time=slice("2008", None)).values
@@ -126,6 +127,47 @@ def test_the_events_are_those_of_ewmacd(persistence):
 # ---------------------------------------------------------------------------
 # Date by date, by hand
 # ---------------------------------------------------------------------------
+
+def _stable(cut=(), cloud=()):
+    """A quiet stable pixel and its dates, with 30 standard deviations taken at the dates of `cut`
+    and `cloud`, indices after the 4 training years."""
+    dates = _dates()
+    rng = np.random.default_rng(9)
+    v = 500 + 120 * np.sin(2 * np.pi * dates.dayofyear.to_numpy() / 365) + rng.normal(0, 10, len(dates))
+    first = int(np.sum(dates.year < 2009))
+    v[[first + i for i in (*cut, *cloud)]] -= 300
+    return pd.Series(v, index=dates), first
+
+
+def test_a_clearcut_beyond_the_screen_is_confirmed():
+    s, first = _stable(cut=range(20, 56))
+    mon = zeit.monitor(s.iloc[:first + 20], train_end=2009)
+    assert mon.params["xbar_sustained"] is True and int(mon.alerts.alert) == 0
+    seen = []
+    for k in range(first + 20, first + 24):
+        a = mon.update(s.iloc[k:k + 1])
+        seen.append((int(a.alert), int(a.n_anomalies), bool(a.new)))
+        assert pd.Timestamp(a.alert_date.values) == s.index[first + 20]
+        assert pd.Timestamp(a.last_observation.values) == s.index[k]
+    assert seen == [(1, 1, False), (1, 2, False), (2, 0, True), (2, 0, False)]
+    assert pd.Timestamp(a.confirm_date.values) == s.index[first + 22]
+    assert float(a.magnitude) < -5
+    # screened out, it is never alerted
+    off = zeit.monitor(s.iloc[:first + 20], train_end=2009, xbar_sustained=False)
+    assert int(off.update(s.iloc[first + 20:]).alert) == 0
+
+
+def test_an_isolated_cloud_is_provisional_and_then_nothing():
+    s, first = _stable(cloud=[20])
+    mon = zeit.monitor(s.iloc[:first + 20], train_end=2009)
+    a = mon.update(s.iloc[first + 20:first + 21])
+    assert (int(a.alert), int(a.n_anomalies), bool(a.new)) == (1, 1, False)
+    assert np.isnat(a.confirm_date.values) and np.isnan(float(a.magnitude))
+    for k in range(first + 21, first + 26):
+        a = mon.update(s.iloc[k:k + 1])
+        assert (int(a.alert), int(a.n_anomalies), bool(a.new)) == (0, 0, False)
+        assert np.isnat(a.alert_date.values)
+
 
 def _story():
     """Four stable training years (500 +- 10) and twelve monitoring dates: two normal, four of a

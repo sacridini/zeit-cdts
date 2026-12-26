@@ -282,7 +282,7 @@ def test_monitor_alerts_events():
 def test_monitor_events_are_the_breaks_of_ewmacd():
     cube = _cube(ny=20, nx=20, seed=7)
     ev = zeit.extract_events(zeit.monitor(cube, **MONITOR).alerts, event_type="loss")
-    res = zeit.ewmacd(cube, train_end=2008, sigmas=1.0)
+    res = zeit.ewmacd(cube, train_end=2008, sigmas=1.0, xbar_sustained=True)  # zeit.monitor's default
     negative = res.flags.sel(time=slice("2008", None)).values < 0
     episodes = negative[0].astype(int) + (negative[1:] & ~negative[:-1]).sum(axis=0)
     one = (episodes == 1) & _changed(ev)  # the latest loss is then the first, which ewmacd gives

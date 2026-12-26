@@ -5987,7 +5987,7 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
   mesmo num tile e em quatro vezes a área dele.
 
 **O que foi feito até aqui** (2026-12-26): `zeit.monitor`, `open_monitor` e `Monitor` em memória e em disco, `extract_events`, a CLI
-(`zeit monitor start`, `update` e `status`) e a API na documentação. Faltam o filtro abaixo e o tutorial.
+(`zeit monitor start`, `update` e `status`) e a API na documentação. Falta o tutorial.
 - **Em dado real** (dois tiles do Chaco, 1536 × 1536, 14 datas uma a uma, a pasta reaberta a cada uma, 3 processos mortos no meio
   de cada): igual ao cálculo de uma vez em memória e sem diferença do `zeit.ewmacd`; ~0,3 s por atualização com a leitura.
 - **Fuga do plano:** a grade é um `.npz`, os blocos do modelo também levam o número da geração, e os alertas de um monitor em
@@ -6001,8 +6001,21 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
   | cortes confirmados, seco / úmido | 76% / 55% | 100% / 88% | 100% / 97% |
   | alerta falso com uma nuvem não mascarada, úmido (6% sem ela) | 16% | 38% | 50% |
 
-  Nenhum valor resolve os dois. A saída a decidir: a anomalia grande só entra na carta se durar `persistence` observações seguidas
-  do mesmo lado; a nuvem isolada continua fora. Muda o método publicado, então entra como opção também no `zeit.ewmacd`.
+  Nenhum valor resolve os dois.
+- **Resolvido com `xbar_sustained`** (aprovado pelo usuário em 2026-12-26): a anomalia grande espera fora da carta, já como alerta
+  provisório, e entra quando `persistence` observações válidas seguidas passam do limite do mesmo lado; a isolada é descartada.
+  Ligada por padrão no `zeit.monitor`; desligada no `zeit.ewmacd`, que dá os mesmos bits de antes. É um acréscimo do Zeit, fora do
+  script de Brooks e do Earth Engine. Custa 14 bytes por pixel sem compressão (98 com o modelo) e ~3 ns por pixel e data.
+
+  | nos pixels verdes e estáveis, seco / úmido | filtro de 20 | com a regra | sem filtro |
+  |---|---|---|---|
+  | cortes simulados confirmados | 76% / 57% | 99,8% / 96,5% | 100% / 98% |
+  | com alerta desde outubro, sem nuvem acrescentada | 92% / 6% | 92% / 6% | 92% / 6% |
+  | com uma nuvem não mascarada | 95% / 16% | 95% / 16% | 97% / 50% |
+  | com duas | 92% / 28% | 92% / 28% | 99% / 81% |
+
+  O corte é confirmado na 3a observação limpa (mediana), como as outras perdas. Os 92% do seco são o treino de 4 meses: a floresta
+  perdeu as folhas num período que o modelo não viu. O tutorial precisa de anos de treino.
 
 **34d: o S-CCD causal** (`zeit.sccd(..., causal=False)`)
 

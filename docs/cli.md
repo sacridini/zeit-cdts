@@ -732,6 +732,7 @@ The inputs are rasters with one band per date, the dates in the band names (as `
 | `--train-start` | `int` | first year | First year of the training. |
 | `--order`, `--lmbda`, `--sigmas`, `--persistence` | | `2`, `0.3`, `3`, `3` | As in [`zeit.ewmacd`](api/change-detection.md#ewmacd). |
 | `--xbar-train`, `--xbar-monitor` | `float` | `1.5`, `20` | As in `zeit.ewmacd`. |
+| `--xbar-sustained`, `--no-xbar-sustained` | `flag` | on | An anomaly beyond `--xbar-monitor` that lasts `--persistence` observations is taken, as a clear-cut; an isolated one is still left out. On by default, as in [`zeit.monitor`](api/change-detection.md#monitor). |
 | `--low` | `float` | | Values not above it are missing. |
 | `--direction` | `str` | `loss` | `gain` for an index that rises with a loss of vegetation. |
 | `--mask` | path | | Raster of 0/1 on the input's grid: the pixels to monitor (NoData counts as 0). |

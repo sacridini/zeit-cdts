@@ -412,7 +412,8 @@ def _monitor_start_cli(args: argparse.Namespace) -> None:
     mon = monitor(_monitor_cube(args.input, args.chunk_size), path=args.folder, train_end=args.train_end,
                   train_start=args.train_start, order=args.order, lmbda=args.lmbda, sigmas=args.sigmas,
                   persistence=args.persistence, xbar_train=args.xbar_train, xbar_monitor=args.xbar_monitor,
-                  low=args.low, direction=args.direction, mask=mask, band=_monitor_band(args.band),
+                  xbar_sustained=args.xbar_sustained, low=args.low, direction=args.direction, mask=mask,
+                  band=_monitor_band(args.band),
                   keep=args.keep, compression=None if args.compression == "none" else args.compression,
                   overwrite=args.overwrite, precision=args.precision, n_jobs=args.jobs)
     print(f"Created the monitor in {mon.path} with {len(mon.dates)} dates")
@@ -450,6 +451,9 @@ def _monitor_status_cli(args: argparse.Namespace) -> None:
     low = "" if p["low"] is None else f", low {p['low']:g}"
     print(f"  Parameters: training {p['train_start']}-{p['train_end'] - 1}, order {p['order']}, lmbda {p['lmbda']:g}, sigmas {p['sigmas']:g}, "
           f"persistence {p['persistence']}{low}")
+    screen = "enter the chart if they last" if p["xbar_sustained"] else "are left out"
+    print(f"  Screens:    xbar_train {p['xbar_train']:g}, xbar_monitor {p['xbar_monitor']:g}; "
+          f"anomalies beyond it {screen}")
     crs = "no CRS" if grid.crs is None else CRS.from_user_input(grid.crs).to_string()
     cell = "" if grid.transform is None else f", cells of {abs(grid.transform.a):g} x {abs(grid.transform.e):g}"
     print(f"  Grid:       {grid.shape[0]} x {grid.shape[1]} pixels, {crs}{cell}")
@@ -497,6 +501,9 @@ def _add_monitor_args(subparsers) -> None:
     start.add_argument("--persistence", type=int, default=3, help="Dates a signal must last (default: 3)")
     start.add_argument("--xbar-train", type=float, default=1.5, help="X-bar screen of the training (default: 1.5)")
     start.add_argument("--xbar-monitor", type=float, default=20.0, help="X-bar screen of later dates (default: 20)")
+    start.add_argument("--xbar-sustained", action=argparse.BooleanOptionalAction, default=True,
+                       help="An anomaly beyond --xbar-monitor that lasts --persistence observations is taken, "
+                            "as a clearcut; an isolated one is still left out (default: on)")
     start.add_argument("--low", type=float, default=None, help="Values not above it are missing")
     start.add_argument("--direction", choices=["loss", "gain"], default="loss",
                        help="What a loss of vegetation does to the index (default: loss, it falls)")

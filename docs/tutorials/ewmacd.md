@@ -129,14 +129,14 @@ px = zeit.ewmacd(values, train_end=2017, dates=dates)
 | `sigmas` | `3.0` | The control limits, in standard deviations of the EWMA. Higher: fewer and later signals. |
 | `persistence` | `3` | Dates a signal must last. Counted in dates, not in time: in a cloudy year, 3 dates can span months. |
 | `xbar_train` | `1.5` | Training dates beyond this many standard deviations are screened out of the model. |
-| `xbar_monitor` | `20.0` | Later dates beyond this many standard deviations are screened as anomalies. Raise it for smooth series (see below). |
+| `xbar_monitor` | `20.0` | Later dates beyond this many standard deviations are screened as anomalies. Raise it for smooth series, or set `xbar_sustained` (see below). |
 | `low` | `None` | Values not above it are missing: fill values, water, bare soil. |
 
 ## Good practice
 
 - **Expect short false signals with the defaults.** Screening the training dates at 1.5 standard deviations makes `sigma` smaller than the noise, so the limits are tight: the chart sees small changes, and it also signals briefly on noise. On a synthetic series of stable forest (Gaussian noise only, 145 dates, [example 24](https://github.com/sacridini/zeit-cdts/blob/main/examples/example_24_ewmacd.py)), 24% of the pixels got a short signal with the defaults, nearly all of -1; 4% with `persistence=6`, none with `persistence=12`; 6% with `sigmas=4` or `xbar_train=2.5`. With each of these settings, a thinning that lowered the index by twice the noise was still found in every pixel, a median of one or two months after it. Brooks' later scripts use half the dates of a year as the persistence.
 - **Mask clouds before.** Missing dates are fine. A dark date that the cloud mask missed is not: after the training years, only residuals beyond `xbar_monitor` are screened, and a cloud shadow is often less than that. It enters the EWMA and weighs on it for several dates (with `lmbda=0.3`, 70% of it remains on the next date). Mask with the QA band, or with [Tmask](tmask.md).
-- **Raise `xbar_monitor` for smooth series.** A clear-cut larger than 20 standard deviations of a very quiet pixel is screened as an anomaly until it comes back within them, which delays the detection.
+- **Raise `xbar_monitor` for smooth series.** A clear-cut larger than 20 standard deviations of a very quiet pixel is screened as an anomaly until it comes back within them, which delays the detection. `xbar_sustained=True` (an addition of Zeit, not in Brooks' script nor in Earth Engine) takes such an anomaly once it lasts `persistence` observations, and still leaves an isolated one out.
 - **Check the training years.** A pixel disturbed during them signals at once after them, and its `r2` is low.
 - **Read `severity`, not only `break_time`.** The first disturbance can be a flag of -1. The deeper and longer ones are the changes worth mapping.
 

@@ -52,6 +52,7 @@ def ewmacd(
     persistence: int = 3,
     xbar_train: float = 1.5,
     xbar_monitor: float = 20.0,
+    xbar_sustained: bool = False,
     rounding: bool = True,
     low: Optional[float] = None,
     dates: Any = None,
@@ -72,8 +73,8 @@ def ewmacd(
        and shadows of the training years);
     2. the residuals of every date, screened once more: training dates beyond ``xbar_train``
        and later dates beyond ``xbar_monitor`` standard deviations are left out of the chart
-       (only gross anomalies: the changes must stay in); the standard deviation of the training
-       residuals kept, ``sigma``, scales the control limits;
+       (only gross anomalies: the changes must stay in; see ``xbar_sustained``); the standard
+       deviation of the training residuals kept, ``sigma``, scales the control limits;
     3. the EWMA chart ``z_j = (1 - lmbda) z_(j-1) + lmbda r_j`` (``z_1 = r_1``) and its control
        limits ``sigmas * sigma * sqrt(lmbda / (2 - lmbda) * (1 - (1 - lmbda)^(2j)))``;
     4. the flags, ``z / limit`` truncated toward zero: 0 inside the limits, -1, -2... a loss of
@@ -116,7 +117,14 @@ def ewmacd(
         The X-bar screens, in standard deviations: 1.5 for the training dates, 20 after them.
         An abrupt change larger than ``xbar_monitor`` standard deviations of a quiet pixel (a
         clearcut on a smooth series) is screened as an anomaly until it comes back within it:
-        raise it for such series.
+        raise it for such series, or set ``xbar_sustained``.
+    xbar_sustained
+        An anomaly beyond ``xbar_monitor`` that lasts enters the chart: once ``persistence``
+        valid observations in a row are beyond it on the same side, all of them are taken, with
+        their own dates, and those that follow; a row that ends before stays out, as a cloud.
+        Dates without an observation neither count nor end a row. So a clearcut far beyond the
+        limit is found, and an isolated cloud still left out. An addition of zeit, not in Brooks'
+        script nor in Earth Engine (default: False).
     rounding
         Flags truncated to integers (multiples of the limit); else the ratio ``z / limit``
         itself beyond ±1 (0 inside).
@@ -169,14 +177,16 @@ def ewmacd(
     t = np.asarray(fractional_years(times), dtype=np.float64)
     start, end = _training_years(years, train_start, train_end)
     kw = dict(harmonics=int(order), xbar_train=float(xbar_train), xbar_monitor=float(xbar_monitor),
-              lmbda=float(lmbda), sigmas=float(sigmas), rounding=bool(rounding), persistence=max(int(persistence), 1),
+              xbar_sustained=bool(xbar_sustained), lmbda=float(lmbda), sigmas=float(sigmas),
+              rounding=bool(rounding), persistence=max(int(persistence), 1),
               low=-np.inf if low is None else float(low))
     n_coef = 1 + 2 * int(order)
     coef_names = ["constant"] + [f"sin{k}" for k in range(1, int(order) + 1)] + \
         [f"cos{k}" for k in range(1, int(order) + 1)]
     attrs = dict(algorithm="EWMACD", train_start=start, train_end=end, order=int(order), lmbda=float(lmbda),
                  sigmas=float(sigmas), persistence=int(persistence), xbar_train=float(xbar_train),
-                 xbar_monitor=float(xbar_monitor), rounding=int(bool(rounding)))
+                 xbar_monitor=float(xbar_monitor), xbar_sustained=int(bool(xbar_sustained)),
+                 rounding=int(bool(rounding)))
 
     if pixel:
         values = np.asarray(cube.values, dtype=np.float64).reshape(len(times), -1)[:, 0]

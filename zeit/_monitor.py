@@ -63,6 +63,7 @@ def monitor(
     persistence: int = 3,
     xbar_train: float = 1.5,
     xbar_monitor: float = 20.0,
+    xbar_sustained: bool = True,
     rounding: bool = True,
     low: Optional[float] = None,
     direction: str = "loss",
@@ -86,8 +87,8 @@ def monitor(
     control chart of its residuals), with the same parameters. The model is fitted on the data
     given here, so it holds the whole training period: the updates bring dates of ``train_end``
     on only. After any split of those dates into updates the alerts are the same as those of all
-    the dates at once, and the events are those of ``zeit.ewmacd`` (with
-    ``precision="float64"``, exactly).
+    the dates at once, and the events are those of ``zeit.ewmacd`` with the same
+    ``xbar_sustained`` (with ``precision="float64"``, exactly).
 
     The dates must be of different days: join the scenes of one overpass first
     (``build_time_series`` does it, ``merge_granules=True``). The state is kept in memory, or in
@@ -102,6 +103,14 @@ def monitor(
         ``"ewmacd"`` (``"sccd"`` is not implemented yet).
     train_end, train_start, order, lmbda, sigmas, persistence, xbar_train, xbar_monitor, rounding
         As for ``zeit.ewmacd``.
+    xbar_sustained
+        As for ``zeit.ewmacd``, but True by default here, the only default that differs: an alert
+        is for open land that stays open, and a clearcut of a stable forest is often beyond
+        ``xbar_monitor`` standard deviations, which would be screened out for as long as it lasts
+        and never alerted. With it, such a loss is provisional from its first observation and
+        confirmed at the ``persistence``-th, while an isolated cloud that the mask missed is
+        provisional only until the next clear observation. Not in Brooks' script nor in Earth
+        Engine.
     low
         Values not above it are missing, on the data as given (before ``direction``).
     direction
@@ -128,7 +137,8 @@ def monitor(
     Monitor
         Its ``alerts`` (and what ``update`` returns) is a ``Dataset`` ``(y, x)``:
 
-        - ``alert``: 0 none, 1 provisional (a loss too short to count yet), 2 confirmed, 3
+        - ``alert``: 0 none, 1 provisional (a loss too short to count yet, held anomalies of
+          ``xbar_sustained`` included), 2 confirmed, 3
           recovered (the latest loss is over), 255 no model or outside the mask (NoData);
         - ``alert_date``: the first observation of the latest loss (of the pending one, when
           provisional), NaT without;
@@ -136,7 +146,9 @@ def monitor(
         - ``last_observation``: the last clear observation used (NaT without a model);
         - ``new``: a loss was confirmed in this update (the creation counts as the first one).
           With ``alert`` 1, that loss is already over and another one is pending;
-        - ``n_anomalies``: the observations of the provisional loss so far, 0 otherwise;
+        - ``n_anomalies``: the observations of the provisional loss so far, 0 otherwise (with
+          ``xbar_sustained``, those in the chart and those held, which can add up to more than
+          ``persistence``);
         - ``magnitude``: the most extreme flag of the loss, in multiples of the control limit
           (negative, or positive with ``direction="gain"``); NaN for a provisional loss that is
           still pending and without one.
@@ -187,7 +199,8 @@ def monitor(
     mask_values = _mask_of(mask, grid)
     params = dict(train_start=start, train_end=end, order=int(order), lmbda=float(lmbda), sigmas=float(sigmas),
                   persistence=int(persistence), xbar_train=float(xbar_train), xbar_monitor=float(xbar_monitor),
-                  rounding=bool(rounding), low=None if low is None else float(low), direction=direction,
+                  xbar_sustained=bool(xbar_sustained), rounding=bool(rounding),
+                  low=None if low is None else float(low), direction=direction,
                   precision=precision)
 
     monitor_start = _monitor_start(0, years, days, end)
@@ -244,7 +257,9 @@ def open_monitor(path: Any, *, at: Any = None, n_jobs: int = -1) -> "Monitor":
                              f"the generations are {listed}")
     folder = Folder(path, manifest["compression"], manifest["keep"])
     grid, mask = _grid_from_arrays(folder.load_grid(manifest["grid"]))
-    mon = Monitor(manifest["method"], manifest["params"], grid, mask,
+    # a folder written before the parameter existed was trained without it
+    params = {"xbar_sustained": False, **manifest["params"]}
+    mon = Monitor(manifest["method"], params, grid, mask,
                   (manifest["band"], manifest["scale_factor"], manifest["add_offset"]),
                   np.array(manifest["dates"], dtype=np.int64), manifest["monitor_start"], n_jobs)
     mon._store, mon._blocks, mon._size = folder, manifest["blocks"], manifest["block_size"]
@@ -495,7 +510,10 @@ class Monitor:
         p = self._params
         real = 4 if p["precision"] == "float32" else 8
         rows = max(p["persistence"] - 1, 3)
+        held = max(p["persistence"] - 1, 0) if p["xbar_sustained"] else 0
         bytes_ = real * (4 + rows) + 2 * (12 + rows) + 4
+        if held:
+            bytes_ += held * (real + 2) + 2
         if model:
             bytes_ += real * (3 + 2 * p["order"]) + 4
         return int(1.2 * bytes_ * int(self._mask.sum())) + (16 << 20)
@@ -513,7 +531,8 @@ class Monitor:
 def _keywords(params: Dict[str, Any], threads: int) -> Dict[str, Any]:
     # low is applied by _prepare, on the values as given
     return dict(harmonics=params["order"], xbar_train=params["xbar_train"], xbar_monitor=params["xbar_monitor"],
-                lmbda=params["lmbda"], sigmas=params["sigmas"], rounding=params["rounding"],
+                xbar_sustained=params["xbar_sustained"], lmbda=params["lmbda"], sigmas=params["sigmas"],
+                rounding=params["rounding"],
                 persistence=max(params["persistence"], 1), n_jobs=threads)
 
 

@@ -12,6 +12,10 @@
 //! flags) or the sign changes (they take `last`, the last sustained flag). The batch only applies
 //! persistence to charts of more than 3 dates, so until the 4th the flags wait there as they are.
 //!
+//! With `xbar_sustained`, the later observations beyond `xbar_monitor` wait in `held`, outside
+//! the chart, until `persistence` of one side in a row make them all enter it, in order, or the
+//! row ends and they are dropped. Held negative ones count as a provisional loss in the events.
+//!
 //! Beyond the batch, whose break is the first loss alone, the state keeps the most recent episode
 //! of loss: from a negative flag until the flag is back at 0 or above, so that a pixel that
 //! recovers and drops again is seen again.
@@ -20,7 +24,7 @@
 //! only shows at the first monitoring date; `Pixel::enter` adds that one later, at the next date
 //! charted or when the events are read.
 
-use super::{chart_step, charted, fit_model, predict, quality, row, trainable, training_sigma};
+use super::{chart_step, charted, fit_model, predict, quality, row, side, trainable, training_sigma};
 use super::{Params, DISTURBED, GAIN, RECOVERED, STABLE};
 use crate::parallel;
 use rayon::prelude::*;
@@ -92,6 +96,32 @@ pub struct State<R> {
     pub latest_confirm: Vec<u16>,
     pub latest_end: Vec<u16>,
     pub latest_severity: Vec<R>,
+    /// with `xbar_sustained` (else all empty): the residuals and dates of the anomalies waiting
+    /// outside the chart, `held_capacity` x n (0 beyond those waiting), and the length of the
+    /// current row of anomalies with its side as the sign (saturating at `persistence`)
+    pub held_residual: Vec<R>,
+    pub held_date: Vec<u16>,
+    pub large_run: Vec<i16>,
+}
+
+/// The rows of `held`: an anomaly waits for at most `persistence - 1` observations. 0 without
+/// `xbar_sustained`, and with `persistence` 1, where each enters at once.
+pub fn held_capacity(p: &Params) -> usize {
+    if p.xbar_sustained {
+        p.persistence.saturating_sub(1)
+    } else {
+        0
+    }
+}
+
+/// The observations waiting after a row of `run` anomalies.
+fn held_count(run: i16, persistence: usize) -> usize {
+    let run = usize::from(run.unsigned_abs());
+    if run < persistence {
+        run
+    } else {
+        0
+    }
 }
 
 /// The rows of `pending`: a run waits for at most `persistence - 1` dates, a chart of up to 3 for 3.
@@ -134,6 +164,9 @@ impl<R: Real> State<R> {
             latest_confirm: vec![0; n],
             latest_end: vec![0; n],
             latest_severity: vec![zero; n],
+            held_residual: vec![zero; held_capacity(p) * n],
+            held_date: vec![0; held_capacity(p) * n],
+            large_run: vec![0; if held_capacity(p) > 0 { n } else { 0 }],
         }
     }
 
@@ -173,6 +206,25 @@ impl<R: Real> State<R> {
                      with break_date {} (a damaged state)",
                     self.break_date[i]
                 ));
+            }
+            if !self.large_run.is_empty() {
+                let rows = self.held_date.len() / n;
+                let run = self.large_run[i];
+                let dates = (0..rows).map(|k| self.held_date[k * n + i]);
+                let waiting = held_count(run, rows + 1);
+                let mut before = 0;
+                let ok = usize::from(run.unsigned_abs()) <= rows + 1
+                    && dates.enumerate().all(|(k, d)| {
+                        let ok = if k < waiting { d > before } else { d == 0 };
+                        before = d;
+                        ok
+                    });
+                if !ok {
+                    return Err(format!(
+                        "pixel {i}: large_run {run} disagrees with its held dates \
+                         (a state of other parameters, or damaged)"
+                    ));
+                }
             }
         }
         Ok(())
@@ -252,10 +304,13 @@ struct Pixel {
     replay: [(f64, u16); 3],
     settled: Settled,
     last_date: u16,
+    held_residual: Vec<f64>,
+    held_date: Vec<u16>,
+    large_run: i16,
 }
 
 impl Pixel {
-    fn new(cap: usize) -> Pixel {
+    fn new(cap: usize, held: usize) -> Pixel {
         Pixel {
             z: 0.0,
             count: 0,
@@ -267,6 +322,9 @@ impl Pixel {
             replay: [(0.0, 0); 3],
             settled: Settled::default(),
             last_date: 0,
+            held_residual: vec![0.0; held],
+            held_date: vec![0; held],
+            large_run: 0,
         }
     }
 
@@ -294,13 +352,14 @@ impl Pixel {
         }
     }
 
-    /// Step 5 at one date: persistence as a state machine.
-    fn persist(&mut self, flag: f64, date: u16, persistence: usize, start: u16) {
+    /// Step 5 at one date: persistence as a state machine. `now` is the date of the observation
+    /// that brought the flag, later than `date` for one that was held.
+    fn persist(&mut self, flag: f64, date: u16, now: u16, persistence: usize, start: u16) {
         let s = sign(flag);
         let lasting = usize::from(self.run_len) >= persistence;
         let same = self.run_len > 0 && s == sign(if lasting { self.last } else { self.flags[0] });
         if same && lasting {
-            self.apply(flag, date, date, start);
+            self.apply(flag, date, now, start);
             self.last = flag;
             return;
         }
@@ -309,17 +368,17 @@ impl Pixel {
         } else {
             // a run too short takes the last sustained flag for good
             for k in 0..self.n_pending {
-                self.apply(self.last, self.dates[k], date, start);
+                self.apply(self.last, self.dates[k], now, start);
             }
             self.n_pending = 0;
             self.run_len = 1;
         }
         if usize::from(self.run_len) >= persistence {
             for k in 0..self.n_pending {
-                self.apply(self.flags[k], self.dates[k], date, start);
+                self.apply(self.flags[k], self.dates[k], now, start);
             }
             self.n_pending = 0;
-            self.apply(flag, date, date, start);
+            self.apply(flag, date, now, start);
             self.last = flag;
         } else {
             self.push(flag, date);
@@ -327,7 +386,7 @@ impl Pixel {
     }
 
     /// Takes the flag of a date in the chart.
-    fn take(&mut self, flag: f64, date: u16, persistence: usize, start: u16) {
+    fn take(&mut self, flag: f64, date: u16, now: u16, persistence: usize, start: u16) {
         let before = self.count;
         self.count = before.saturating_add(1);
         if before < 3 {
@@ -341,10 +400,55 @@ impl Pixel {
             self.n_pending = 0;
             for k in 0..3 {
                 let (f, d) = self.replay[k];
-                self.persist(f, d, persistence, start);
+                // a flag brought late was not known before `now`
+                let known = if now > date { now } else { d };
+                self.persist(f, d, known, persistence, start);
             }
         }
-        self.persist(flag, date, persistence, start);
+        self.persist(flag, date, now, persistence, start);
+    }
+
+    /// Steps 3 to 5 of an observation that enters the chart: its residual `r` at `date`.
+    #[allow(clippy::too_many_arguments)]
+    fn feed<R: Real>(&mut self, r: f64, date: u16, now: u16, p: &Params, sigma: f64, start: u16) {
+        if start > 0 && self.last_date < start && date > start {
+            self.enter(start);
+        }
+        let (z, _, flag) = chart_step(p, sigma, self.z, usize::from(self.count), r);
+        self.z = R::from_f64(z).to_f64();
+        let flag = R::from_f64(flag + 0.0).to_f64();
+        self.take(flag, date, now, p.persistence.max(1), start);
+        self.last_date = date;
+    }
+
+    /// An observation beyond `xbar_monitor` with `xbar_sustained`: it waits, or enters the chart
+    /// with those that waited.
+    fn anomaly<R: Real>(&mut self, r: f64, date: u16, p: &Params, sigma: f64, start: u16) {
+        let persistence = p.persistence.max(1);
+        if persistence == 1 {
+            self.feed::<R>(r, date, date, p, sigma, start);
+            return;
+        }
+        let side = side(r) as i16;
+        if self.large_run.signum() != side {
+            self.large_run = 0;
+        }
+        let run = usize::from(self.large_run.unsigned_abs());
+        if run >= persistence {
+            self.feed::<R>(r, date, date, p, sigma, start);
+            return;
+        }
+        self.large_run += side;
+        if run + 1 < persistence {
+            // rounded here, so that one call and several read the same
+            self.held_residual[run] = R::from_f64(r).to_f64();
+            self.held_date[run] = date;
+        } else {
+            for k in 0..run {
+                self.feed::<R>(self.held_residual[k], self.held_date[k], date, p, sigma, start);
+            }
+            self.feed::<R>(r, date, date, p, sigma, start);
+        }
     }
 
     fn load<R: Real>(&mut self, c: &Chunk<R>, j: usize) {
@@ -369,6 +473,13 @@ impl Pixel {
             latest_severity: c.latest_severity[j].to_f64(),
         };
         self.last_date = c.last_date[j];
+        if !c.large_run.is_empty() {
+            self.large_run = c.large_run[j];
+            for k in 0..held_count(self.large_run, c.held_date.len() + 1) {
+                self.held_residual[k] = c.held_residual[k][j].to_f64();
+                self.held_date[k] = c.held_date[k][j];
+            }
+        }
     }
 
     fn store<R: Real>(&self, c: &mut Chunk<R>, j: usize) {
@@ -392,6 +503,15 @@ impl Pixel {
         c.latest_end[j] = self.settled.latest_end;
         c.latest_severity[j] = R::from_f64(self.settled.latest_severity);
         c.last_date[j] = self.last_date;
+        if !c.large_run.is_empty() {
+            c.large_run[j] = self.large_run;
+            let waiting = held_count(self.large_run, c.held_date.len() + 1);
+            for k in 0..c.held_date.len() {
+                let used = k < waiting;
+                c.held_residual[k][j] = R::from_f64(if used { self.held_residual[k] } else { 0.0 });
+                c.held_date[k][j] = if used { self.held_date[k] } else { 0 };
+            }
+        }
     }
 }
 
@@ -418,6 +538,9 @@ struct Chunk<'a, R> {
     latest_confirm: &'a mut [u16],
     latest_end: &'a mut [u16],
     latest_severity: &'a mut [R],
+    held_residual: Vec<&'a mut [R]>,
+    held_date: Vec<&'a mut [u16]>,
+    large_run: &'a mut [i16],
 }
 
 /// The rows of a (rows x n) column, each in chunks of pixels.
@@ -449,6 +572,9 @@ fn chunks<R: Real>(s: &mut State<R>) -> Vec<Chunk<'_, R>> {
     let mut latest_confirm = s.latest_confirm.chunks_mut(CHUNK);
     let mut latest_end = s.latest_end.chunks_mut(CHUNK);
     let mut latest_severity = s.latest_severity.chunks_mut(CHUNK);
+    let mut residuals = rows_in_chunks(&mut s.held_residual, n);
+    let mut held = rows_in_chunks(&mut s.held_date, n);
+    let mut large_run = s.large_run.chunks_mut(CHUNK);
     let message = "one value per pixel in every column";
     s.z.chunks_mut(CHUNK)
         .enumerate()
@@ -471,6 +597,9 @@ fn chunks<R: Real>(s: &mut State<R>) -> Vec<Chunk<'_, R>> {
             latest_confirm: latest_confirm.next().expect(message),
             latest_end: latest_end.next().expect(message),
             latest_severity: latest_severity.next().expect(message),
+            held_residual: next_rows(&mut residuals),
+            held_date: next_rows(&mut held),
+            large_run: large_run.next().unwrap_or_default(),
         })
         .collect()
 }
@@ -603,10 +732,10 @@ fn advance<R: Real>(
     n_jobs: i32,
 ) {
     let (t, np, n) = (d.dates.len(), p.n_coefficients(), model.sigma.len());
-    let persistence = p.persistence.max(1);
     let cap = pending_capacity(p);
+    let held = held_capacity(p);
     for_each(chunks(state), n_jobs, |mut c| {
-        let mut px = Pixel::new(cap);
+        let mut px = Pixel::new(cap, held);
         let mut beta = vec![0.0; np];
         for j in 0..c.z.len() {
             let i = c.first + j;
@@ -624,12 +753,10 @@ fn advance<R: Real>(
                     continue;
                 }
                 let r = v - predict(&x[k * np..(k + 1) * np], &beta);
-                let lim = if d.years[k] < p.train_end {
-                    p.xbar_train
-                } else {
-                    p.xbar_monitor
-                };
-                if !charted(r, s0, lim) {
+                let training = d.years[k] < p.train_end;
+                let lim = if training { p.xbar_train } else { p.xbar_monitor };
+                let normal = charted(r, s0, lim);
+                if !normal && (training || !p.xbar_sustained) {
                     continue;
                 }
                 if !loaded {
@@ -637,13 +764,13 @@ fn advance<R: Real>(
                     loaded = true;
                 }
                 let date = d.dates[k];
-                if start > 0 && px.last_date < start && date > start {
-                    px.enter(start);
+                if !normal {
+                    px.anomaly::<R>(r, date, p, sigma, start);
+                } else {
+                    // ends a row of anomalies: those still waiting are dropped
+                    px.large_run = 0;
+                    px.feed::<R>(r, date, date, p, sigma, start);
                 }
-                let (z, _, flag) = chart_step(p, sigma, px.z, usize::from(px.count), r);
-                px.z = R::from_f64(z).to_f64();
-                px.take(R::from_f64(flag + 0.0).to_f64(), date, persistence, start);
-                px.last_date = date;
             }
             if loaded {
                 px.store(&mut c, j);
@@ -717,8 +844,9 @@ pub struct Maps {
     pub latest_confirm: Vec<u16>,
     pub latest_end: Vec<u16>,
     pub latest_severity: Vec<f64>,
-    /// a run of negative flags still too short to count, after no sustained loss: its first
-    /// monitoring date and its length, `persistence` less which it needs to last (both 0 without)
+    /// a run of negative flags still too short to count, after no sustained loss, and the
+    /// negative anomalies held outside the chart: the first monitoring date and how many (both 0
+    /// without)
     pub pending_date: Vec<u16>,
     pub n_pending: Vec<u16>,
 }
@@ -729,6 +857,13 @@ pub fn events<R: Real>(model: &Model<R>, state: &State<R>, monitor_start: u16, n
     let n = model.sigma.len();
     assert_eq!(state.z.len(), n, "the state and the model are not of the same pixels");
     let cap = state.pending_flag.len() / n.max(1);
+    let held = state.held_date.len() / n.max(1);
+    // the negative anomalies waiting: the first date and how many
+    let waiting = |i: usize| -> Option<(u16, usize)> {
+        let run = *state.large_run.get(i)?;
+        let count = held_count(run, held + 1);
+        (run < 0 && count > 0).then(|| (state.held_date[i], count))
+    };
     // the settled events, the state and the pending loss
     let one = |px: &mut Pixel, i: usize| -> (Settled, f64, (u16, u16)) {
         if monitor_start == 0 || model.sigma[i].to_f64().is_nan() {
@@ -756,11 +891,19 @@ pub fn events<R: Real>(model: &Model<R>, state: &State<R>, monitor_start: u16, n
             px.enter(monitor_start);
         }
         // read after `enter`, which may move the pending date
-        let pending = if count > 3 && px.n_pending > 0 && px.flags[0] < 0.0 && px.last >= 0.0 {
+        let mut pending = if count > 3 && px.n_pending > 0 && px.flags[0] < 0.0 && px.last >= 0.0 {
             (px.dates[0].max(monitor_start), px.n_pending as u16)
         } else {
             (0, 0)
         };
+        if let Some((first, many)) = waiting(i).filter(|_| count > 3 && px.last >= 0.0) {
+            let many = u16::try_from(many).unwrap_or(u16::MAX);
+            pending = if pending.1 > 0 {
+                (pending.0, pending.1.saturating_add(many))
+            } else {
+                (first.max(monitor_start), many)
+            };
+        }
         for k in 0..px.n_pending {
             // a chart of up to 3 dates has no persistence
             let flag = if count <= 3 { px.flags[k] } else { px.last };
@@ -784,13 +927,13 @@ pub fn events<R: Real>(model: &Model<R>, state: &State<R>, monitor_start: u16, n
     };
     let threads = parallel::threads(n_jobs);
     let rows: Vec<(Settled, f64, (u16, u16))> = if threads == 1 {
-        let mut px = Pixel::new(cap);
+        let mut px = Pixel::new(cap, 0);
         (0..n).map(|i| one(&mut px, i)).collect()
     } else {
         parallel::pool(threads).install(|| {
             (0..n)
                 .into_par_iter()
-                .map_init(|| Pixel::new(cap), |px, i| one(px, i))
+                .map_init(|| Pixel::new(cap, 0), |px, i| one(px, i))
                 .collect()
         })
     };
@@ -804,7 +947,17 @@ pub fn events<R: Real>(model: &Model<R>, state: &State<R>, monitor_start: u16, n
         gain_date: rows.iter().map(|(e, _, _)| e.gain).collect(),
         state: rows.iter().map(|&(_, s, _)| s).collect(),
         confirm_date: rows.iter().map(|(e, _, _)| e.confirm).collect(),
-        last_date: state.last_date.clone(),
+        // a held observation is a clear one that was seen
+        last_date: (0..n)
+            .map(|i| {
+                let count = state.large_run.get(i).map_or(0, |&run| held_count(run, held + 1));
+                if count > 0 {
+                    state.held_date[(count - 1) * n + i]
+                } else {
+                    state.last_date[i]
+                }
+            })
+            .collect(),
         latest_date: rows.iter().map(|(e, _, _)| e.latest_date).collect(),
         latest_confirm: rows.iter().map(|(e, _, _)| e.latest_confirm).collect(),
         latest_end: rows.iter().map(|(e, _, _)| e.latest_end).collect(),
@@ -871,10 +1024,15 @@ mod tests {
         let n = 40;
         let (years, doys, times, dates, values) = series(n);
         let t = years.len();
-        for persistence in [1, 2, 3, 6] {
+        for (persistence, sustained) in [1, 2, 3, 6].into_iter().flat_map(|p| [(p, false), (p, true)]) {
             let mut p = Params::new(2005, 2008);
             p.persistence = persistence;
             p.sigmas = 1.5;
+            if sustained {
+                // most of the steps and part of the noise are anomalies
+                p.xbar_sustained = true;
+                p.xbar_monitor = 1.5;
+            }
             let first = 3 * 14;
             let head = columns(&values, t, 0, first);
             let d = Dates {
@@ -892,7 +1050,7 @@ mod tests {
                 };
                 let v = columns(&values, t, k, k + 1);
                 s.monitor_start = update(&s.model, &mut s.state, s.monitor_start, &v, &d, &p, 1);
-                s.state.check(Some(p.persistence)).unwrap();
+                s.state.check(Some(persistence)).unwrap();
                 let m = events(&s.model, &s.state, s.monitor_start, 1);
                 for i in 0..n {
                     let e = ewmacd(
@@ -915,7 +1073,7 @@ mod tests {
                     let want = [e.break_time, e.severity, e.recovery_time, e.gain_time, e.state];
                     assert!(
                         got.iter().zip(want).all(|(&a, b)| same(a, b)),
-                        "persistence {persistence}, pixel {i}, date {k}: {got:?} against {want:?}"
+                        "persistence {persistence}, sustained {sustained}, pixel {i}, date {k}: {got:?} against {want:?}"
                     );
                 }
             }
@@ -930,6 +1088,8 @@ mod tests {
         let mut p = Params::new(2005, 2008);
         p.sigmas = 1.5;
         p.rounding = false;
+        p.xbar_sustained = true;
+        p.xbar_monitor = 1.5;
         let d = |a: usize, b: usize| Dates {
             years: &years[a..b],
             doys: &doys[a..b],
@@ -953,6 +1113,8 @@ mod tests {
         assert_eq!(bits(&s.model.beta), bits(&all.model.beta));
         assert_eq!(bits(&s.state.z), bits(&all.state.z));
         assert_eq!(bits(&s.state.pending_flag), bits(&all.state.pending_flag));
+        assert_eq!(bits(&s.state.held_residual), bits(&all.state.held_residual));
+        assert!(all.state.large_run.iter().any(|&r| r != 0));
         assert_eq!(s.state, all.state);
     }
 }

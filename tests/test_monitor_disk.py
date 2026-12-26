@@ -82,6 +82,26 @@ def test_the_folder_is_the_memory(tmp_path, n_jobs, dask_input, precision):
     _same(memory.alerts, zeit.monitor(cube, **kw).alerts)
 
 
+@pytest.mark.parametrize("persistence", [1, 3])
+@pytest.mark.parametrize("sustained", [False, True])
+def test_the_folder_is_the_memory_with_and_without_sustained_anomalies(tmp_path, sustained, persistence):
+    cube = _cube()
+    cut = cube.time.dt.year.values >= 2010
+    cube[dict(time=cut, y=slice(0, 6))] -= 1500  # far beyond the screen
+    kw = dict(train_end=2008, sigmas=1.5, persistence=persistence, xbar_sustained=sustained)
+    memory = zeit.monitor(_part(cube, 0, 50), **kw)
+    zeit.monitor(_part(cube, 0, 50), path=tmp_path, **kw)
+    for a, b in ((50, 72), (72, 73), (73, 74), (74, None)):
+        mon = zeit.open_monitor(tmp_path)
+        assert mon.params["xbar_sustained"] is sustained
+        mon.update(_part(cube, a, b))
+        memory.update(_part(cube, a, b))
+        _equal(mon, memory)
+    # the cut pixels are seen to the end with the option, and not at all after the cut without it
+    seen = memory.alerts.last_observation.values[1:6] >= np.datetime64("2012-01-01")
+    assert seen.all() if sustained else not seen.any()
+
+
 def test_save_and_go_on(tmp_path):
     cube = _cube()
     mon = zeit.monitor(_part(cube, 0, 60), **KW)

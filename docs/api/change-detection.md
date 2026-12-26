@@ -570,15 +570,15 @@ points = zeit.stratified_sample(result.strata, design=design)
 zeit.ewmacd(
     data, *, train_end, train_start=None, order=2, lmbda=0.3,
     sigmas=3.0, persistence=3, xbar_train=1.5, xbar_monitor=20.0,
-    rounding=True, low=None, dates=None, band=None, nodata="auto",
-    chunks=None, n_jobs=-1,
+    xbar_sustained=False, rounding=True, low=None, dates=None,
+    band=None, nodata="auto", chunks=None, n_jobs=-1,
 )
 ```
 
 Exponentially Weighted Moving Average Change Detection (EWMACD; Brooks et al. 2014): disturbances, gains and recovery from every observation of a vegetation index, irregular and cloudy dates included, with statistical quality control charts. The method is light, and it catches small persistent shifts (thinning, drought, pests) as well as clearcuts. Unlike BFAST Monitor, it needs no regular series. Per pixel, in Rust:
 
 1. A harmonic model (a constant and `order` sine and cosine pairs of the day of the year) is fitted on the training years. It is then refitted without the dates beyond `xbar_train` standard deviations, a Shewhart X-bar chart that screens out the clouds and shadows of those years.
-2. The residuals of every date are screened again: training dates beyond `xbar_train`, and later dates beyond `xbar_monitor` (only gross anomalies).
+2. The residuals of every date are screened again: training dates beyond `xbar_train`, and later dates beyond `xbar_monitor` (only gross anomalies). With `xbar_sustained`, an anomaly that lasts is taken after all.
 3. The EWMA chart of the residuals kept is `z_j = (1 - lmbda) z_(j-1) + lmbda r_j`. Its control limits are `sigmas * sigma * sqrt(lmbda / (2 - lmbda) * (1 - (1 - lmbda)^(2j)))`, where `sigma` is the standard deviation of the training residuals.
 4. The flags are `z / limit` truncated toward zero: 0 inside the limits, -1, -2... for a loss of 1, 2... limits, and positive values for a gain. A signal must last `persistence` dates.
 
@@ -598,7 +598,8 @@ The flags are those of Brooks' EWMACD v1.3.0 script, the paper's own (Earth Engi
 | `sigmas` | `float` | `3.0` | The control limits, in standard deviations of the EWMA. |
 | `persistence` | `int` | `3` | Dates a signal must last (Earth Engine's default). A shorter run takes the flag of the last run that lasted. |
 | `xbar_train` | `float` | `1.5` | X-bar screen of the training dates, in standard deviations. |
-| `xbar_monitor` | `float` | `20.0` | X-bar screen of the later dates. An abrupt change larger than this many standard deviations of a quiet pixel is screened as an anomaly until it comes back within it; raise it for smooth series. |
+| `xbar_monitor` | `float` | `20.0` | X-bar screen of the later dates. An abrupt change larger than this many standard deviations of a quiet pixel is screened as an anomaly until it comes back within it; raise it for smooth series, or set `xbar_sustained`. |
+| `xbar_sustained` | `bool` | `False` | An anomaly beyond `xbar_monitor` that lasts enters the chart: once `persistence` valid observations in a row are beyond it on the same side, all of them are taken, with their own dates, and those that follow; a row that ends before stays out, as a cloud. Dates without an observation neither count nor end a row. An addition of Zeit, not in Brooks' script nor in Earth Engine. |
 | `rounding` | `bool` | `True` | Flags truncated to integers. Otherwise the flag is the ratio `z / limit` itself beyond ±1, and 0 inside. |
 | `low` | `float` | `None` | Values not above it are missing (Brooks' `lowthresh`: no vegetation, fill values). |
 | `dates` | list | `None` | The dates of a series that has none. |
@@ -638,7 +639,7 @@ px = zeit.ewmacd(ndvi.isel(x=120, y=80), train_end=2017)  # one pixel: its chart
 !!! warning "Experimental"
     `monitor`, `open_monitor` and the `Monitor` class are experimental: the interface, the maps and the format of the folder may still change.
 
-`ewmacd` reads a whole series every time. `monitor` trains the same model once, keeps the state of every pixel, and each new image is taken alone and gives the map of alerts, without reading the past again. After any split of the dates into updates the alerts are the same as those of all the dates at once, and the events are those of `ewmacd` (bit for bit with `precision="float64"`).
+`ewmacd` reads a whole series every time. `monitor` trains the same model once, keeps the state of every pixel, and each new image is taken alone and gives the map of alerts, without reading the past again. After any split of the dates into updates the alerts are the same as those of all the dates at once, and the events are those of `ewmacd` with the same `xbar_sustained` (bit for bit with `precision="float64"`). `monitor` has it on by default, unlike `ewmacd`.
 
 Two things to plan for:
 
@@ -652,7 +653,8 @@ Two things to plan for:
 zeit.monitor(
     data, *, method="ewmacd", train_end, train_start=None, order=2,
     lmbda=0.3, sigmas=3.0, persistence=3, xbar_train=1.5,
-    xbar_monitor=20.0, rounding=True, low=None, direction="loss",
+    xbar_monitor=20.0, xbar_sustained=True, rounding=True, low=None,
+    direction="loss",
     mask=None, precision="float32", dates=None, band=None,
     nodata="auto", chunks=None, n_jobs=-1, path=None, keep=2,
     compression="lz4", overwrite=False,
@@ -675,6 +677,7 @@ Trains EWMACD on the history and returns a [`Monitor`](#monitor-class). The hist
 | `persistence` | `int` | `3` | As in `ewmacd`: the dates a loss must last to be confirmed. |
 | `xbar_train` | `float` | `1.5` | As in `ewmacd`. |
 | `xbar_monitor` | `float` | `20.0` | As in `ewmacd`. |
+| `xbar_sustained` | `bool` | `True` | As in `ewmacd`, but on by default here (the only default that differs): a clear-cut of a stable forest is often beyond `xbar_monitor` standard deviations and, screened out, would never be alerted. With it, such a loss is provisional from its first observation and confirmed at the `persistence`-th; an isolated cloud the mask missed is provisional until the next clear observation, then gone. Not in Brooks' script nor in Earth Engine. |
 | `rounding` | `bool` | `True` | As in `ewmacd`. |
 | `low` | `float` | `None` | Values not above it are missing, on the data as given (before `direction`). |
 | `direction` | `str` | `"loss"` | `"loss"`: a loss of vegetation lowers the index (NDVI, NBR). `"gain"`: it raises it (a disturbance index): the sign is changed before the model and `magnitude` comes out positive. |
@@ -698,12 +701,12 @@ Trains EWMACD on the history and returns a [`Monitor`](#monitor-class). The hist
 
 | Variable | Meaning |
 | :--- | :--- |
-| `alert` | `0` none. `1` provisional: a loss too short to count yet (fewer than `persistence` dates). `2` confirmed: a loss that lasted and is still on. `3` recovered: the latest loss was confirmed and is over. `255` no model or outside the mask (NoData). |
+| `alert` | `0` none. `1` provisional: a loss too short to count yet (fewer than `persistence` dates), held anomalies of `xbar_sustained` included. `2` confirmed: a loss that lasted and is still on. `3` recovered: the latest loss was confirmed and is over. `255` no model or outside the mask (NoData). |
 | `alert_date` | The first observation of the latest loss (of the pending one, when provisional). `NaT` without one. |
 | `confirm_date` | The observation that confirmed it. `NaT` while provisional. |
 | `last_observation` | The last clear observation used (`NaT` without a model): tells "nothing" from "cloudy for three months". |
 | `new` | A loss was confirmed in this update (the creation counts as the first one). With `alert` 1, that loss is already over and another one is pending. |
-| `n_anomalies` | Observations of the provisional loss so far, `0` otherwise. |
+| `n_anomalies` | Observations of the provisional loss so far, `0` otherwise. With `xbar_sustained`, those in the chart and those held, which can add up to more than `persistence`. |
 | `magnitude` | The most extreme flag of the loss, in multiples of the control limit (negative, positive with `direction="gain"`). `NaN` for a provisional loss still pending, and without a loss. |
 
 [`extract_events`](#extract_events) takes these maps: every confirmed loss (`alert` 2 or 3) is one event, so they can be compared with other algorithms in [`agreement`](#agreement).
