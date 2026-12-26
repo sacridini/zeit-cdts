@@ -1,9 +1,13 @@
 //! zeit._core.ewmacd: the Python module of zeit-core's EWMACD.
 
-use numpy::{AllowTypeChange, PyArray1, PyArray2, PyArrayLike1, PyArrayLike2, PyArrayMethods};
+use numpy::{
+    AllowTypeChange, Element, PyArray1, PyArray2, PyArrayDyn, PyArrayLike1, PyArrayLike2, PyArrayMethods,
+    PyUntypedArray, PyUntypedArrayMethods,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+use zeit_core::ewmacd::monitor::{self, Dates, Model, Real, State};
 use zeit_core::ewmacd::{self, Params};
 
 use crate::arrays::c_order;
@@ -177,6 +181,385 @@ fn ewmacd_pixel<'py>(
     Ok(d)
 }
 
+/// The column `key` of the dict `of`, of the dtype of `T` and the shape `shape`, in C order.
+fn column<T: Element + Copy>(dict: &Bound<'_, PyDict>, of: &str, key: &str, shape: &[usize]) -> PyResult<Vec<T>> {
+    let value = dict
+        .get_item(key)?
+        .ok_or_else(|| PyValueError::new_err(format!("the {of} has no column '{key}'")))?;
+    let want = numpy::dtype::<T>(dict.py());
+    let Ok(a) = value.cast::<PyArrayDyn<T>>() else {
+        let got = value.cast::<PyUntypedArray>().map(|a| a.dtype().to_string());
+        return Err(PyValueError::new_err(format!(
+            "{of}['{key}'] must be an array of {want}, got {}",
+            got.unwrap_or_else(|_| "no array".to_string())
+        )));
+    };
+    if a.shape() != shape {
+        return Err(PyValueError::new_err(format!(
+            "{of}['{key}'] must have the shape {shape:?}, got {:?}",
+            a.shape()
+        )));
+    }
+    let a = a.readonly();
+    let view = a.as_array();
+    Ok(c_order(&view).into_owned())
+}
+
+/// Whether the model is of float32 (else float64), and its pixels, by sigma.
+fn model_pixels(model: &Bound<'_, PyDict>) -> PyResult<(bool, usize)> {
+    let sigma = model
+        .get_item("sigma")?
+        .ok_or_else(|| PyValueError::new_err("the model has no column 'sigma'"))?;
+    if let Ok(a) = sigma.cast::<PyArray1<f32>>() {
+        Ok((true, a.len()))
+    } else if let Ok(a) = sigma.cast::<PyArray1<f64>>() {
+        Ok((false, a.len()))
+    } else {
+        Err(PyValueError::new_err(
+            "model['sigma'] must be a 1-D array of float32 or float64",
+        ))
+    }
+}
+
+fn get_model<R: Real + Element>(d: &Bound<'_, PyDict>, n: usize, n_coef: Option<usize>) -> PyResult<Model<R>> {
+    let beta = match n_coef {
+        Some(k) => column(d, "model", "beta", &[k, n])?,
+        None => Vec::new(),
+    };
+    Ok(Model {
+        beta,
+        s0: column(d, "model", "s0", &[n])?,
+        sigma: column(d, "model", "sigma", &[n])?,
+    })
+}
+
+/// The state's columns; `cap` the rows of pending, or what the state itself has.
+fn get_state<R: Real + Element>(d: &Bound<'_, PyDict>, n: usize, cap: Option<usize>) -> PyResult<State<R>> {
+    let cap = match cap {
+        Some(c) => c,
+        None => {
+            let flags = d
+                .get_item("pending_flag")?
+                .ok_or_else(|| PyValueError::new_err("the state has no column 'pending_flag'"))?;
+            let shape = flags.cast::<PyUntypedArray>().map(|a| a.shape().to_vec());
+            match shape.as_deref() {
+                Ok(&[rows, _]) if rows >= 3 => rows,
+                _ => {
+                    return Err(PyValueError::new_err(
+                        "state['pending_flag'] must be an array (rows, pixels) of at least 3 rows",
+                    ))
+                }
+            }
+        }
+    };
+    let one = [n];
+    let two = [cap, n];
+    Ok(State {
+        z: column(d, "state", "z", &one)?,
+        count: column(d, "state", "count", &one)?,
+        last: column(d, "state", "last", &one)?,
+        run_len: column(d, "state", "run_len", &one)?,
+        n_pending: column(d, "state", "n_pending", &one)?,
+        pending_flag: column(d, "state", "pending_flag", &two)?,
+        pending_date: column(d, "state", "pending_date", &two)?,
+        break_date: column(d, "state", "break_date", &one)?,
+        recovery_date: column(d, "state", "recovery_date", &one)?,
+        gain_date: column(d, "state", "gain_date", &one)?,
+        confirm_date: column(d, "state", "confirm_date", &one)?,
+        last_date: column(d, "state", "last_date", &one)?,
+        severity: column(d, "state", "severity", &one)?,
+    })
+}
+
+/// A (rows, pixels) array of the flat column `v`.
+fn two<T: Element>(py: Python<'_>, v: Vec<T>, rows: usize, n: usize) -> PyResult<Bound<'_, PyArray2<T>>> {
+    PyArray1::from_vec(py, v).reshape([rows, n])
+}
+
+fn model_dict<R: Real + Element>(py: Python<'_>, m: Model<R>) -> PyResult<Bound<'_, PyDict>> {
+    let n = m.sigma.len();
+    let d = PyDict::new(py);
+    d.set_item("beta", two(py, m.beta.clone(), m.beta.len() / n.max(1), n)?)?;
+    d.set_item("s0", PyArray1::from_vec(py, m.s0))?;
+    d.set_item("sigma", PyArray1::from_vec(py, m.sigma))?;
+    Ok(d)
+}
+
+fn state_dict<R: Real + Element>(py: Python<'_>, s: State<R>) -> PyResult<Bound<'_, PyDict>> {
+    let n = s.z.len();
+    let cap = s.pending_flag.len() / n.max(1);
+    let d = PyDict::new(py);
+    d.set_item("z", PyArray1::from_vec(py, s.z))?;
+    d.set_item("count", PyArray1::from_vec(py, s.count))?;
+    d.set_item("last", PyArray1::from_vec(py, s.last))?;
+    d.set_item("run_len", PyArray1::from_vec(py, s.run_len))?;
+    d.set_item("n_pending", PyArray1::from_vec(py, s.n_pending))?;
+    d.set_item("pending_flag", two(py, s.pending_flag, cap, n)?)?;
+    d.set_item("pending_date", two(py, s.pending_date, cap, n)?)?;
+    d.set_item("break_date", PyArray1::from_vec(py, s.break_date))?;
+    d.set_item("recovery_date", PyArray1::from_vec(py, s.recovery_date))?;
+    d.set_item("gain_date", PyArray1::from_vec(py, s.gain_date))?;
+    d.set_item("confirm_date", PyArray1::from_vec(py, s.confirm_date))?;
+    d.set_item("last_date", PyArray1::from_vec(py, s.last_date))?;
+    d.set_item("severity", PyArray1::from_vec(py, s.severity))?;
+    Ok(d)
+}
+
+/// The dates of a monitoring call, checked: one of each per column of values, increasing.
+fn monitor_dates(years: &[i32], doys: &[f64], dates: &[i64], n: usize) -> PyResult<Vec<u16>> {
+    if years.len() != n || doys.len() != n || dates.len() != n {
+        return Err(PyValueError::new_err(format!(
+            "{} years, {} days and {} dates for {n} dates",
+            years.len(),
+            doys.len(),
+            dates.len()
+        )));
+    }
+    if let Some(&d) = dates.iter().find(|&&d| d < 1 || d > i64::from(u16::MAX)) {
+        return Err(PyValueError::new_err(format!(
+            "dates are days since 1970-01-01, from 1 to {}, got {d}",
+            u16::MAX
+        )));
+    }
+    if dates.windows(2).any(|w| w[1] <= w[0]) {
+        return Err(PyValueError::new_err("the dates must be strictly increasing"));
+    }
+    Ok(dates.iter().map(|&d| d as u16).collect())
+}
+
+fn monitor_persistence(p: &Params) -> PyResult<()> {
+    if p.persistence > usize::from(u16::MAX) {
+        return Err(PyValueError::new_err(format!(
+            "persistence must be at most {}, got {}",
+            u16::MAX,
+            p.persistence
+        )));
+    }
+    Ok(())
+}
+
+type MonitorStart<'py> = (Bound<'py, PyDict>, Bound<'py, PyDict>, u16, Bound<'py, PyDict>);
+
+fn run_start<'py, R: Real + Element>(
+    py: Python<'py>,
+    values: &[f64],
+    n_pixels: usize,
+    d: &Dates,
+    p: &Params,
+    n_jobs: i32,
+) -> PyResult<MonitorStart<'py>> {
+    let s: monitor::Start<R> = py.detach(|| monitor::start(values, n_pixels, d, p, n_jobs));
+    let fit = PyDict::new(py);
+    fit.set_item("rmse", PyArray1::from_vec(py, s.rmse))?;
+    fit.set_item("r2", PyArray1::from_vec(py, s.r2))?;
+    Ok((model_dict(py, s.model)?, state_dict(py, s.state)?, s.monitor_start, fit))
+}
+
+/// EWMACD trained on values (pixels, dates) and run over all of them, keeping
+/// each pixel's state; dates are days since 1970-01-01. -> model and state
+/// (one array per column), monitor_start (the first date from train_end on, 0
+/// without one) and the fit's rmse and r2 (pixels).
+#[pyfunction]
+#[pyo3(name = "monitor_start")]
+#[pyo3(signature = (values, years, doys, dates, train_start, train_end, harmonics = 2, xbar_train = 1.5,
+                    xbar_monitor = 20.0, lmbda = 0.3, sigmas = 3.0, rounding = true, persistence = 3,
+                    low = f64::NEG_INFINITY, precision = "float32", n_jobs = -1))]
+#[allow(clippy::too_many_arguments)]
+fn ewmacd_monitor_start<'py>(
+    py: Python<'py>,
+    values: PyArrayLike2<'py, f64, AllowTypeChange>,
+    years: PyArrayLike1<'py, i32, AllowTypeChange>,
+    doys: PyArrayLike1<'py, f64, AllowTypeChange>,
+    dates: PyArrayLike1<'py, i64, AllowTypeChange>,
+    train_start: i32,
+    train_end: i32,
+    harmonics: usize,
+    xbar_train: f64,
+    xbar_monitor: f64,
+    lmbda: f64,
+    sigmas: f64,
+    rounding: bool,
+    persistence: usize,
+    low: f64,
+    precision: &str,
+    n_jobs: i32,
+) -> PyResult<MonitorStart<'py>> {
+    let p = params(
+        train_start,
+        train_end,
+        harmonics,
+        xbar_train,
+        xbar_monitor,
+        lmbda,
+        sigmas,
+        rounding,
+        persistence,
+        low,
+    )?;
+    monitor_persistence(&p)?;
+    let view = values.as_array();
+    let (n_pixels, n_dates) = view.dim();
+    let years: Vec<i32> = years.as_array().to_vec();
+    let doys: Vec<f64> = doys.as_array().to_vec();
+    let dates = monitor_dates(&years, &doys, &dates.as_array().to_vec(), n_dates)?;
+    let values = c_order(&view);
+    let d = Dates {
+        years: &years,
+        doys: &doys,
+        dates: &dates,
+    };
+    match precision {
+        "float32" => run_start::<f32>(py, &values, n_pixels, &d, &p, n_jobs),
+        "float64" => run_start::<f64>(py, &values, n_pixels, &d, &p, n_jobs),
+        _ => Err(PyValueError::new_err(format!(
+            "precision must be 'float32' or 'float64', got '{precision}'"
+        ))),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_update<'py, R: Real + Element>(
+    py: Python<'py>,
+    model: &Bound<'py, PyDict>,
+    state: &Bound<'py, PyDict>,
+    monitor_start: u16,
+    values: &[f64],
+    (n, n_values): (usize, usize),
+    d: &Dates,
+    p: &Params,
+    n_jobs: i32,
+) -> PyResult<(Bound<'py, PyDict>, u16)> {
+    let model: Model<R> = get_model(model, n, Some(p.n_coefficients()))?;
+    let mut state: State<R> = get_state(state, n, Some(monitor::pending_capacity(p)))?;
+    state.check(Some(p.persistence)).map_err(PyValueError::new_err)?;
+    if n_values != n {
+        return Err(PyValueError::new_err(format!(
+            "values has {n_values} pixels and the model {n}"
+        )));
+    }
+    let used = state.last_date.iter().copied().max().unwrap_or(0).max(monitor_start);
+    if let Some(&first) = d.dates.first() {
+        if first <= used {
+            return Err(PyValueError::new_err(format!(
+                "the new dates must come after those already used: got {first}, after {used}"
+            )));
+        }
+    }
+    let start = py.detach(|| monitor::update(&model, &mut state, monitor_start, values, d, p, n_jobs));
+    Ok((state_dict(py, state)?, start))
+}
+
+/// Takes new dates (values: pixels, dates), all after those already used and of
+/// years from train_end on, with the parameters of monitor_start -> the new
+/// state (the one given is not changed) and monitor_start.
+#[pyfunction]
+#[pyo3(name = "monitor_update")]
+#[pyo3(signature = (model, state, monitor_start, values, years, doys, dates, train_start, train_end, harmonics = 2,
+                    xbar_train = 1.5, xbar_monitor = 20.0, lmbda = 0.3, sigmas = 3.0, rounding = true,
+                    persistence = 3, low = f64::NEG_INFINITY, n_jobs = -1))]
+#[allow(clippy::too_many_arguments)]
+fn ewmacd_monitor_update<'py>(
+    py: Python<'py>,
+    model: &Bound<'py, PyDict>,
+    state: &Bound<'py, PyDict>,
+    monitor_start: u16,
+    values: PyArrayLike2<'py, f64, AllowTypeChange>,
+    years: PyArrayLike1<'py, i32, AllowTypeChange>,
+    doys: PyArrayLike1<'py, f64, AllowTypeChange>,
+    dates: PyArrayLike1<'py, i64, AllowTypeChange>,
+    train_start: i32,
+    train_end: i32,
+    harmonics: usize,
+    xbar_train: f64,
+    xbar_monitor: f64,
+    lmbda: f64,
+    sigmas: f64,
+    rounding: bool,
+    persistence: usize,
+    low: f64,
+    n_jobs: i32,
+) -> PyResult<(Bound<'py, PyDict>, u16)> {
+    let p = params(
+        train_start,
+        train_end,
+        harmonics,
+        xbar_train,
+        xbar_monitor,
+        lmbda,
+        sigmas,
+        rounding,
+        persistence,
+        low,
+    )?;
+    monitor_persistence(&p)?;
+    let (single, n) = model_pixels(model)?;
+    let view = values.as_array();
+    let (n_values, n_dates) = view.dim();
+    let years: Vec<i32> = years.as_array().to_vec();
+    let doys: Vec<f64> = doys.as_array().to_vec();
+    let dates = monitor_dates(&years, &doys, &dates.as_array().to_vec(), n_dates)?;
+    if let Some(y) = years.iter().find(|&&y| y < train_end) {
+        return Err(PyValueError::new_err(format!(
+            "the new dates must be of years from train_end ({train_end}) on, got {y}: the model is trained at the start"
+        )));
+    }
+    let values = c_order(&view);
+    let d = Dates {
+        years: &years,
+        doys: &doys,
+        dates: &dates,
+    };
+    let shape = (n, n_values);
+    if single {
+        run_update::<f32>(py, model, state, monitor_start, &values, shape, &d, &p, n_jobs)
+    } else {
+        run_update::<f64>(py, model, state, monitor_start, &values, shape, &d, &p, n_jobs)
+    }
+}
+
+fn run_events<'py, R: Real + Element>(
+    py: Python<'py>,
+    model: &Bound<'py, PyDict>,
+    state: &Bound<'py, PyDict>,
+    n: usize,
+    monitor_start: u16,
+    n_jobs: i32,
+) -> PyResult<Bound<'py, PyDict>> {
+    let model: Model<R> = get_model(model, n, None)?;
+    let state: State<R> = get_state(state, n, None)?;
+    state.check(None).map_err(PyValueError::new_err)?;
+    let m = py.detach(|| monitor::events(&model, &state, monitor_start, n_jobs));
+    let d = PyDict::new(py);
+    d.set_item("break_date", PyArray1::from_vec(py, m.break_date))?;
+    d.set_item("severity", PyArray1::from_vec(py, m.severity))?;
+    d.set_item("recovery_date", PyArray1::from_vec(py, m.recovery_date))?;
+    d.set_item("gain_date", PyArray1::from_vec(py, m.gain_date))?;
+    d.set_item("state", PyArray1::from_vec(py, m.state))?;
+    d.set_item("confirm_date", PyArray1::from_vec(py, m.confirm_date))?;
+    d.set_item("last_date", PyArray1::from_vec(py, m.last_date))?;
+    Ok(d)
+}
+
+/// The maps at the last date: break_date, severity, recovery_date, gain_date,
+/// state, confirm_date (0: the break is still provisional) and last_date.
+#[pyfunction]
+#[pyo3(name = "monitor_events")]
+#[pyo3(signature = (model, state, monitor_start, n_jobs = -1))]
+fn ewmacd_monitor_events<'py>(
+    py: Python<'py>,
+    model: &Bound<'py, PyDict>,
+    state: &Bound<'py, PyDict>,
+    monitor_start: u16,
+    n_jobs: i32,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (single, n) = model_pixels(model)?;
+    if single {
+        run_events::<f32>(py, model, state, n, monitor_start, n_jobs)
+    } else {
+        run_events::<f64>(py, model, state, n, monitor_start, n_jobs)
+    }
+}
+
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let m = PyModule::new(py, "ewmacd")?;
     m.add(
@@ -186,5 +569,8 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     m.add("NAMES", ewmacd::NAMES.to_vec())?;
     m.add_function(wrap_pyfunction!(ewmacd_batch, &m)?)?;
     m.add_function(wrap_pyfunction!(ewmacd_pixel, &m)?)?;
+    m.add_function(wrap_pyfunction!(ewmacd_monitor_start, &m)?)?;
+    m.add_function(wrap_pyfunction!(ewmacd_monitor_update, &m)?)?;
+    m.add_function(wrap_pyfunction!(ewmacd_monitor_events, &m)?)?;
     Ok(m)
 }

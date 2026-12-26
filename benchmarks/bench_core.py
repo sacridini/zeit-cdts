@@ -240,6 +240,22 @@ def _(core, rng, n_jobs):
     return lambda: core.ewmacd.ewmacd_batch(v, years, doys, t, 2000, 2004, n_jobs=n_jobs)
 
 
+@workload("ewmacd_update", "ewmacd")
+def _(core, rng, n_jobs):
+    # one new date for 200,000 pixels whose state is kept, float32 (the copy of the state included)
+    days = np.sort(rng.choice(np.arange(0, 10 * 365), 121, replace=False))
+    dates = np.datetime64("2000-01-01") + days.astype("timedelta64[D]")
+    years = dates.astype("datetime64[Y]").astype(int).astype(np.int32) + 1970
+    doys = (dates - dates.astype("datetime64[Y]")).astype(float) + 1
+    since_1970 = dates.astype("datetime64[D]").astype(np.int64)
+    v = np.ascontiguousarray(seasonal(rng, days.astype(float), 200000, amp=0.15, base=0.55, noise=0.02))
+    model, state, start, _ = core.ewmacd.monitor_start(v[:, :-1], years[:-1], doys[:-1], since_1970[:-1], 2000, 2004,
+                                                       n_jobs=n_jobs)
+    new = np.ascontiguousarray(v[:, -1:])
+    return lambda: core.ewmacd.monitor_update(model, state, start, new, years[-1:], doys[-1:], since_1970[-1:],
+                                              2000, 2004, n_jobs=n_jobs)
+
+
 @workload("hotspots", "hotspots")
 def _(core, rng, n_jobs):
     # emerging hot spots: Gi* of every cell and date (square window of radius 1, lag 1), Mann-Kendall of each series

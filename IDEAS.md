@@ -5697,8 +5697,8 @@ atualizar só com ela e receber o mapa de alertas. Hoje cada imagem nova exige l
 inteiro, em muitos tiles e muitas máquinas. O que custaria caro mudar depois (o tamanho do estado, o formato em disco e a
 divisão do trabalho) é decidido agora; o resto se otimiza medindo.
 
-**Situação:** só o plano; nada foi implementado nem medido. Os tamanhos e tempos marcados como estimativa são contas
-feitas sobre o código e sobre os benchmarks que já existem.
+**Situação:** o motor do EWMACD com estado (34b) está pronto no `_core`, sem API pública ainda. Os tamanhos e tempos
+marcados como estimativa são contas feitas sobre o código e sobre os benchmarks que já existiam.
 
 ### O que já existe
 
@@ -5895,7 +5895,7 @@ estado/20LKP/
 - **Aceite:** os números anotados aqui e o formato, o tamanho do bloco e a precisão escolhidos por eles. E a decisão: seguir,
   ou seguir só com o EWMACD.
 
-**34b: o motor do EWMACD com estado** (`ewmacd.rs`)
+**34b: o motor do EWMACD com estado** (`ewmacd.rs`) — **Feito** (2026-12-26)
 
 - Separar `ewmacd()` em treino (passos 1 e 2) e carta (passos 3 a 6), com um `State` por pixel e um `step` por
   observação. A função em lote passa a ser treino mais uma sequência de `step`, para haver um código só.
@@ -5907,6 +5907,25 @@ estado/20LKP/
   posições aleatórias, dão os mesmos bits que em lote (`float64`) e que de uma vez (`float32`). Os sinais do compacto contra os
   do `float64`, medidos no dado real. A velocidade em lote não piora, e a do `step` por pixel e data entra no
   `benchmarks/bench_core.py`.
+
+**O que foi feito:**
+- `zeit-core/src/ewmacd/monitor.rs` (`start`, `update`, `events`) e `_core.ewmacd.monitor_start`, `monitor_update` e
+  `monitor_events`. O estado são colunas do numpy, prontas para o Arrow.
+- **Fuga do plano:** o lote não virou "treino mais uma sequência de `step`". Os dois dividem o treino e o passo da carta; a
+  persistência do lote continua sobre a série inteira, e o incremental tem uma máquina de estados própria. Os testes provam
+  que as duas concordam.
+- Uma data fora da carta não muda nenhum byte do estado. O sinal que ela repete só importa na primeira data de
+  monitoramento, e esse caso é resolvido depois, na data seguinte ou na leitura dos eventos.
+- **Tamanho** (`persistence=3`, 2 harmônicos): 74 bytes por pixel em `float32` (28 fixos e 46 que mudam) e 126 em `float64`,
+  contra os ~60 e ~160 estimados acima.
+- **Contra o lote:** séries sintéticas em 13 combinações de parâmetros, data a data, e qualquer divisão das datas dá os
+  mesmos bytes. Em dado real (Landsat de Rondônia, 160 mil pixels, NDVI e NBR, 3 combinações de parâmetros, 81 datas uma a
+  uma): **0 divergências em 77,8 milhões de comparações**. O `ewmacd` em lote tem os mesmos bits da 3.16.0.
+- **`float32` contra `float64`**, no mesmo dado real: 2 diferenças em 77,8 milhões, nenhuma na última data.
+- **Velocidade** (i5-13600K, por pixel e data, com a cópia do estado): uma data, 56 ns com 1 thread e 13 ns com 8; trinta datas
+  de uma vez, 27 e 4 ns. O lote ficou igual ou um pouco mais rápido (138 → 135 ms no benchmark).
+- **Fica para a 34c:** guardar a lista de datas usadas (o motor não reconhece a repetição de uma data toda nublada), gravar e
+  conferir os parâmetros (o estado não os carrega) e evitar a cópia do estado, que pesa quando entra uma data só.
 
 **34c: `zeit.monitor`, o disco e os alertas** (`zeit/_monitor.py`, só com o EWMACD)
 
