@@ -166,7 +166,8 @@ def check_mask_harmonize(mask, harmonize, fit):
 def get_harmonized_collection(roi: ee.Geometry, start_date: str, end_date: str, mask=None,
                               harmonize: str = None, fit: str = "rma",
                               buffer=None, scale: float = 30,
-                              keep_clear_band: bool = False) -> ee.ImageCollection:
+                              keep_clear_band: bool = False,
+                              merge_granules: bool = True) -> ee.ImageCollection:
     """
     Landsat 5, 7, 8 and 9 Collection 2 surface reflectance as one cloud-masked collection, with
     the bands of Landsat 5/7 renamed as Landsat 8/9's (SR_B2 blue ... SR_B7 SWIR2). By default the
@@ -188,6 +189,10 @@ def get_harmonized_collection(roi: ee.Geometry, start_date: str, end_date: str, 
         scale (float): Pixel size in metres for converting ``buffer`` to pixels (default 30).
         keep_clear_band (bool): If True, mask only fill pixels on the spectral bands and append
             the binary clear mask as ``"zeit_clear"`` (used for local noise screening).
+        merge_granules (bool): Count each overpass once (default): the scenes of neighbouring rows of
+            one pass, which overlap, become one image (same spacecraft, WRS path and solar day, with the
+            time of the first), joined **before** the mask and its buffer, the last on top where it has
+            data. False keeps every scene as an image of its own.
 
     Returns:
         ee.ImageCollection: The cloud-masked Landsat collection, SR_B2 ... SR_B7.
@@ -219,7 +224,11 @@ def get_harmonized_collection(roi: ee.Geometry, start_date: str, end_date: str, 
     l9 = ee.ImageCollection("LANDSAT/LC09/C02/T1_L2").filterBounds(roi).filterDate(start_date, _through(end_date))
 
     selected_oli = common_bands + ([_CLEAR_BAND] if keep_clear_band else [])
-    oli = l8.merge(l9).map(masked).select(selected_oli).map(lambda img: img.toFloat())
+    etm_sr = ['SR_B1', 'SR_B2', 'SR_B3', 'SR_B4', 'SR_B5', 'SR_B7']
+    oli = l8.merge(l9)
+    if merge_granules:
+        oli = _one_per_overpass(oli, common_bands + ['QA_PIXEL'], _landsat_has_data, _landsat_overpass)
+    oli = oli.map(masked).select(selected_oli).map(lambda img: img.toFloat())
     if harmonize == "oli_to_etm":
         oli = oli.map(adjust)
 
@@ -227,14 +236,17 @@ def get_harmonized_collection(roi: ee.Geometry, start_date: str, end_date: str, 
     l7 = ee.ImageCollection("LANDSAT/LE07/C02/T1_L2").filterBounds(roi).filterDate(start_date, _through(end_date))
     
     def rename_etm(image: ee.Image) -> ee.Image:
-        etm_bands = ['SR_B1', 'SR_B2', 'SR_B3', 'SR_B4', 'SR_B5', 'SR_B7']
+        etm_bands = etm_sr
         oli_bands = ['SR_B2', 'SR_B3', 'SR_B4', 'SR_B5', 'SR_B6', 'SR_B7']
         if keep_clear_band:
             etm_bands = etm_bands + [_CLEAR_BAND]
             oli_bands = oli_bands + [_CLEAR_BAND]
         return image.select(etm_bands, oli_bands).toFloat()
     
-    etm = l5.merge(l7).map(masked).map(rename_etm)
+    etm = l5.merge(l7)
+    if merge_granules:
+        etm = _one_per_overpass(etm, etm_sr + ['QA_PIXEL'], _landsat_has_data, _landsat_overpass)
+    etm = etm.map(masked).map(rename_etm)
     if harmonize == "etm_to_oli":
         etm = etm.map(adjust)
 
@@ -622,6 +634,67 @@ def get_sentinel2_collection(
     return s2.map(_prepare).sort("system:time_start")
 
 
+def _join_and_mosaic(col: ee.ImageCollection, key: str, keep=()) -> ee.ImageCollection:
+    """One image per value of the property ``key``: the mosaic of its images, in order of time (the last on top),
+    with the ``system:time_start`` of the first and its properties ``keep`` (``mosaic`` drops them all)."""
+    # A join, not one filter per value: filtering the collection again for each overpass exceeds Earth Engine's
+    # memory limit with a year of images.
+    same = ee.Filter.equals(leftField=key, rightField=key)
+    groups = ee.Join.saveAll("matches", "system:time_start", True).apply(col.distinct(key), col, same)
+
+    def _mosaic(first):
+        image = ee.ImageCollection.fromImages(ee.List(first.get("matches"))).mosaic()
+        for name in ("system:time_start", *keep):
+            image = image.set(name, first.get(name))
+        return image
+
+    return ee.ImageCollection(groups).map(_mosaic).sort("system:time_start")
+
+
+def _solar_day(image: ee.Image, path):
+    """The date of a Landsat overpass by the local clock of its WRS path (longitude of the path at the equator):
+    the daytime pass is near 10 h, never near midnight, while in UTC it is over eastern Australia."""
+    hours = ee.Number(-64.6).subtract(ee.Number(path).subtract(1).multiply(1.5451)).divide(15)
+    return ee.Date(image.get("system:time_start")).advance(hours, "hour").format("YYYY-MM-dd")
+
+
+def _landsat_overpass(image: ee.Image):
+    path = ee.Number(image.get("WRS_PATH"))
+    return (ee.String(image.get("SPACECRAFT_ID")).cat("_").cat(path.format("%d")).cat("_")
+            .cat(_solar_day(image, path)))
+
+
+def _l30_overpass(image: ee.Image):
+    # LC08_L1TP_193022_20230603_...: platform and path; HLS L30 has no SPACECRAFT_ID. A list starts with the first.
+    product = ee.String(image.get("LANDSAT_PRODUCT_ID"))
+    path = product.slice(10, 13)
+    return product.slice(0, 4).cat("_").cat(path).cat("_").cat(_solar_day(image, ee.Number.parse(path)))
+
+
+def _s30_overpass(image: ee.Image):
+    # T32UQC_20230605T101601: the time is the start of the datatake, the same in every tile
+    return ee.String("S30_").cat(ee.String(ee.String(image.get("system:index")).split("_").get(1)))
+
+
+def _landsat_has_data(image: ee.Image):
+    return image.select("QA_PIXEL").bitwiseAnd(1).eq(0)
+
+
+def _hls_has_data(image: ee.Image):
+    return image.select("Fmask").neq(255)
+
+
+def _one_per_overpass(col: ee.ImageCollection, bands, has_data, overpass) -> ee.ImageCollection:
+    """One image per overpass of the raw ``bands``, before any mask: the fill is taken off first, so the fill of
+    one scene does not cover the data of another."""
+
+    def _tag(image):
+        image = image.select(list(bands))
+        return image.updateMask(has_data(image)).set("overpass", overpass(image))
+
+    return _join_and_mosaic(col.map(_tag).sort("system:time_start"), "overpass")
+
+
 def deduplicate_by_date_orbit(col: ee.ImageCollection) -> ee.ImageCollection:
     """Collapse overlapping Sentinel-2 granules from the same UTC date and orbit into one mosaic.
 
@@ -633,17 +706,7 @@ def deduplicate_by_date_orbit(col: ee.ImageCollection) -> ee.ImageCollection:
         orbit = ee.Algorithms.String(img.get("SENSING_ORBIT_NUMBER"))
         return img.set("date_orbit", ee.String(day).cat("_").cat(orbit))
 
-    # A join, not one filter per group: filtering the collection again for each overpass exceeds
-    # Earth Engine's memory limit with a year of images. Ordered by time, the last granule on top.
-    tagged = col.map(_tag)
-    same = ee.Filter.equals(leftField="date_orbit", rightField="date_orbit")
-    groups = ee.Join.saveAll("granules", "system:time_start", True).apply(tagged.distinct("date_orbit"), tagged, same)
-
-    def _mosaic(first):
-        granules = ee.ImageCollection.fromImages(ee.List(first.get("granules")))
-        return granules.mosaic().set("system:time_start", first.get("system:time_start"))
-
-    return ee.ImageCollection(groups).map(_mosaic).sort("system:time_start")
+    return _join_and_mosaic(col.map(_tag), "date_orbit")
 
 
 def _hls_fmask_clear(image: ee.Image, mask=None, buffer=None, scale: float = 30):
@@ -675,6 +738,7 @@ def get_hls_collection(
     buffer=None,
     scale: float = 30,
     keep_clear_band: bool = False,
+    merge_granules: bool = True,
 ) -> ee.ImageCollection:
     """Merged HLS v2.0 (`NASA/HLS/HLSL30/v002` + `NASA/HLS/HLSS30/v002`) collection masked with Fmask.
 
@@ -682,6 +746,10 @@ def get_hls_collection(
     Earth Engine ingestion). Selected bands are renamed to ``blue, green, red, nir, swir1, swir2``
     as float32, each image carries ``'hls_sensor'`` (``"L30"`` or ``"S30"``), and the merged
     collection is sorted by ``'system:time_start'``.
+
+    ``merge_granules`` (default True) counts each overpass once: where MGRS tiles overlap, the tiles of one
+    pass (S30: one datatake; L30: one platform, WRS path and solar day) become one image **before** the mask and
+    its buffer, with the time of the first. L30 and S30 are not joined to each other. False keeps every tile.
     """
     cfg = check_sensor_options("hls", mask=mask, buffer=buffer, scale=scale)
     eff_scale = cfg["scale"]
@@ -706,18 +774,14 @@ def get_hls_collection(
             .set("hls_sensor", tag)
         )
 
-    l30 = (
-        ee.ImageCollection(_HLS_L30_COLLECTION)
-        .filterBounds(roi)
-        .filterDate(start_date, _through(end_date))
-        .map(lambda img: _prepare(img, _HLS_L30_BANDS, "L30"))
-    )
-    s30 = (
-        ee.ImageCollection(_HLS_S30_COLLECTION)
-        .filterBounds(roi)
-        .filterDate(start_date, _through(end_date))
-        .map(lambda img: _prepare(img, _HLS_S30_BANDS, "S30"))
-    )
+    def _sensor(name: str, src_bands, tag: str, overpass) -> ee.ImageCollection:
+        col = ee.ImageCollection(name).filterBounds(roi).filterDate(start_date, _through(end_date))
+        if merge_granules:   # each collection by itself: merging L30 and S30 changes system:index
+            col = _one_per_overpass(col, list(src_bands) + ["Fmask"], _hls_has_data, overpass)
+        return col.map(lambda img: _prepare(img, src_bands, tag))
+
+    l30 = _sensor(_HLS_L30_COLLECTION, _HLS_L30_BANDS, "L30", _l30_overpass)
+    s30 = _sensor(_HLS_S30_COLLECTION, _HLS_S30_BANDS, "S30", _s30_overpass)
     return l30.merge(s30).sort("system:time_start")
 
 
@@ -813,20 +877,7 @@ def get_sentinel1_collection(
     if not merge_slices:
         return col
 
-    # A join, as in deduplicate_by_date_orbit: one filter per pass exceeds Earth Engine's memory limit.
-    same = ee.Filter.equals(leftField="pass_id", rightField="pass_id")
-    groups = ee.Join.saveAll("slices", "system:time_start", True).apply(col.distinct("pass_id"), col, same)
-
-    def _mosaic(first):
-        slices = ee.ImageCollection.fromImages(ee.List(first.get("slices")))
-        return (
-            slices.mosaic()
-            .set("system:time_start", first.get("system:time_start"))
-            .set("relative_orbit", first.get("relative_orbit"))
-            .set("orbit_state", first.get("orbit_state"))
-        )
-
-    return ee.ImageCollection(groups).map(_mosaic).sort("system:time_start")
+    return _join_and_mosaic(col, "pass_id", keep=("relative_orbit", "orbit_state"))
 
 
 def get_sensor_collection(

@@ -2,6 +2,12 @@
 
 <p class="lead">Notes on the releases that change what a call returns. Each section lists the old and the new behaviour and how to get the old one back.</p>
 
+## Zeit 3.17
+
+- **Landsat and HLS count each overpass once:** neighbouring WRS rows of a Landsat pass and neighbouring MGRS tiles of HLS overlap, so the same acquisition counted two or more times there. They are now one date, joined before the cloud mask, as Sentinel-1 and Sentinel-2 are. Series have fewer dates, and medians, percentiles, `count` and `n_clear` change only in the overlaps. HLS L30 and S30 are not joined to each other.
+- **STAC:** `build_time_series`, `build_annual_composites`, `build_spectral_temporal_metrics` and `stac_tiles`; the `granules` coordinate lists the ids of each date. **Old result:** `merge_granules=False`.
+- **Earth Engine:** `get_harmonized_collection`, `get_hls_collection` and the downloads that use them (`download_gee_timeseries`, `download_gee_timeseries_drive`, `gee_tiles`); `"dense"` stacks and their dates files have one entry per overpass. **Old result:** `merge_granules=False` in `get_harmonized_collection` and `get_hls_collection` (the download functions have no such option).
+
 ## Zeit 3.16
 
 - **Sentinel-1 and MODIS from STAC are no longer empty:** `build_time_series` applied `cloud_cover_max` (default 30) to collections without `eo:cloud_cover`, so every scene was dropped ("No images found"). Sentinel-1 now skips the filter, and a collection whose items lack the property (MODIS) is searched again without it.

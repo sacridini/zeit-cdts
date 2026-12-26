@@ -4,6 +4,12 @@ import pytest
 import zeit.gee.harmonization as hz
 
 
+@pytest.fixture(autouse=True)
+def _scenes_apart(monkeypatch):
+    """The stand-ins here do not model the join of the overpasses, which test_gee_overpass.py tests."""
+    monkeypatch.setattr(hz, "_one_per_overpass", lambda col, *a: col)
+
+
 @pytest.mark.parametrize("given, end", [
     ("2023-12-31", "2024-01-01"), ("2024-02-28", "2024-02-29"), ("2023-02-28", "2023-03-01"),
     ("2023-12-31T12:00:00", "2023-12-31T12:00:00"),  # an instant

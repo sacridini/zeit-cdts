@@ -5356,8 +5356,17 @@ Implementado em `zeit.gee.harmonization`: `apply_sentinel2_cs_plus_mask`, `apply
     pixel limpo em um só dos granules entra (juntar antes: 0,049 e 0,035). O resto pode ser a SCL do produto reprocessado, não isolado.
 - **A ordem no GEE — Feito:** o `get_sentinel2_collection` junta os granules antes de mascarar (`merge_granules=True`), como os cubos
   do STAC. Com `buffer=100` e um tile só, o resultado é idêntico com e sem juntar, nas duas máscaras. A tabela do tutorial é desta ordem.
-- **Em aberto:** os rows sobrepostos do Landsat e os tiles do HLS, que contam a
-  mesma passagem mais de uma vez.
+- **Landsat e HLS, uma data por passagem — Feito (2026-12-26):** `merge_granules=True` vale também para os rows vizinhos do Landsat e os
+  tiles do HLS, no STAC e no GEE (`get_harmonized_collection`, `get_hls_collection`), sempre antes da máscara.
+  - **A chave não é o dia UTC**, que muda no meio da passagem no leste da Austrália. STAC: plataforma, path e cenas a até 20 min (o HLS
+    S30, pelo início do datatake no id). GEE: plataforma, path e dia solar do path. Conferido lá: 11 pares de cenas cruzam 00:00 UTC, 0 partidos.
+  - **O fill do QA:** fora da cena o `QA_PIXEL` chega como 1, não vazio, e taparia a cena de baixo. No `Fmask` inteiro, 0 é "limpo" e também
+    fill: só conta como fill onde as outras bandas são 0.
+  - **No GEE, 2023, numa sobreposição da Alemanha:** Landsat, 143 cenas são 84 passagens (45,7 para 27,8 observações limpas por pixel); HLS, 443
+    são 161 (109,5 para 39,8). Em 4 passagens do Landsat, 240.000 valores, 0 diferentes da última cena por cima.
+  - **No Planetary Computer, junho de 2023:** Landsat, 16 cenas são 8 datas; HLS, 48 são 16. Nenhum pixel perdido.
+- **Em aberto (defeito antigo, achado em 2026-12-26):** o `load_raster` abre um stack `dense` do GEE com quase tudo NaN quando duas imagens têm a
+  mesma data (Landsat 7 e 9, ou L30 e S30 no mesmo dia): o `_without_scene_ids` supõe uma imagem por data e deixa o id da cena no nome da banda.
 
 ### O que não entra
 

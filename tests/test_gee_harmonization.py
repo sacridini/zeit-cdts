@@ -6,6 +6,12 @@ pytest.importorskip("ee")
 import zeit.gee.harmonization as hz
 
 
+@pytest.fixture(autouse=True)
+def _scenes_apart(monkeypatch):
+    """The stand-ins here do not model the join of the overpasses, which test_gee_overpass.py tests."""
+    monkeypatch.setattr(hz, "_one_per_overpass", lambda col, *a: col)
+
+
 class Image:
     def __init__(self, name, calls):
         self.name, self.calls = name, calls
@@ -75,6 +81,7 @@ OLI_BANDS = ["SR_B2", "SR_B3", "SR_B4", "SR_B5", "SR_B6", "SR_B7"]
 def _collection(monkeypatch, **kw):
     fake = FakeEE()
     monkeypatch.setattr(hz, "ee", fake)
+    monkeypatch.setattr(hz, "_one_per_overpass", lambda col, *a: col)   # as _scenes_apart: test_qa_convention too
     hz.get_harmonized_collection("roi", "1985-01-01", "2025-12-31", **kw)
     return fake.calls
 

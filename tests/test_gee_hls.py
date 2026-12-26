@@ -10,6 +10,12 @@ import zeit.gee.main as gm
 import zeit.gee.roi as roi_mod
 
 
+@pytest.fixture(autouse=True)
+def _scenes_apart(monkeypatch):
+    """The stand-ins here do not model the join of the overpasses, which test_gee_overpass.py tests."""
+    monkeypatch.setattr(hz, "_one_per_overpass", lambda col, *a: col)
+
+
 class Image:
     def __init__(self, name, calls, props=None):
         self.name = name
