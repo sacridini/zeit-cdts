@@ -5983,6 +5983,34 @@ estado/20LKP/
 - Antes de começar: ler os artigos, ver a licença das implementações e definir a máscara de floresta e o treino das duas
   distribuições. Ótico e radar juntos no mesmo alerta seria um passo depois deste.
 
+**34i: normalização espacial** (`zeit.spatial_normalize`, pedida em 2026-12-26)
+
+- **A ideia** (Hamunyela et al. 2016; conferir os detalhes no artigo antes de escrever): uma seca atinge a floresta toda, e um
+  desmatamento, só uma parte dela. Em cada data, o valor do pixel é comparado com o da floresta em volta, e a série dessa
+  diferença perde boa parte da seca e da sazonalidade comuns. É o que mais falta a um modelo fixo como o do EWMACD.
+- **Uma função geral**, para qualquer detector de um índice só (`ewmacd`, `bfast_monitor`, `landtrendr`...), não uma opção do
+  monitor: `zeit.spatial_normalize(cube, *, window, percentile=95, mask=None, method="difference" | "ratio", min_valid=...)`.
+  A referência é um percentil alto dos pixels limpos da máscara dentro da janela. Alto, para continuar sendo de floresta
+  mesmo com parte da janela já desmatada.
+- **Sem estado:** cada data é tratada sozinha, então o modo contínuo dá o mesmo que o lote sem nada a mais. A janela, o
+  percentil e a máscara entram no manifesto, e uma atualização com outros é erro.
+- **Não serve ao S-CCD como está:** a diferença sai do `valid_range` e da escala de reflectância que ele espera.
+- **Motor em Rust:** percentil por janela deslizante com histograma, para o custo quase não crescer com a janela (3 km são
+  ~100 pixels a 30 m). A precisão do histograma é documentada, ou o percentil é exato em inteiros.
+- **Cuidados:**
+  - desmate maior que a janela: a referência também cai, e o sinal some;
+  - poucos vizinhos limpos: abaixo de `min_valid` a data é faltante, e não uma referência ruim;
+  - floresta misturada (mata densa ao lado de arbustiva): a referência é sempre a mais verde, o que o modelo por pixel
+    absorve enquanto a mistura não muda;
+  - a janela pede uma margem de **imagem** em volta de cada bloco, nunca do estado dos vizinhos. Na borda do tile ela é
+    truncada, e dois tiles sobrepostos podem diferir ali: medir quanto.
+- **Aceite:** igual ao `numpy.nanpercentile` por força bruta, dentro da precisão documentada; por blocos, o mesmo que em
+  memória; 1 e 8 threads, o mesmo; a velocidade anotada. Se houver implementação dos autores com licença que permita, a
+  comparação com ela em caixa-preta.
+- **O experimento que decide se ela vale:** `ewmacd` com e sem a normalização, em tiles do Chaco seco e do úmido, num ano de
+  seca forte. Contar os falsos alertas, as mudanças perdidas (separando os desmates grandes) e o atraso, com janelas de 1, 3
+  e 5 km e percentis 50, 90 e 95. Roda com o `ewmacd` em lote, sem esperar o `zeit.monitor`. O padrão sai desses números.
+
 ### O que não entra
 
 - BFAST Monitor, CCDC e LandTrendr com estado: precisam da série (ver acima) ou a reajustam por construção.
@@ -6000,7 +6028,8 @@ estado/20LKP/
   todos os pixels; o S-CCD em lote, com todas as bandas, roda do zero só nos alertados, sem estado salvo. Se a 34a for ruim
   para o S-CCD, este é o caminho, e a 34e não é feita. Dois limites: o que o EWMACD não vê, o S-CCD não recupera, então o
   EWMACD tem de ser ajustado para errar por excesso; e a conferência relê o histórico dos blocos com alerta.
-- **Falsos alertas em floresta seca:** o modelo fixo não acompanha secas longas. Os números saem da 34g.
+- **Falsos alertas em floresta seca:** o modelo fixo não acompanha secas longas. A 34i é a resposta proposta; os números saem
+  dela e da 34g.
 - **Muitos arquivos pequenos** pesam em Lustre e NFS: o bloco maior ou vários blocos por arquivo, se aparecer.
 - **O custo da confiança:** um estado errado erra em silêncio por meses. Daí a igualdade bit a bit como regra, e um
   `mon.verify(cube)` que refaz uma amostra de pixels em lote e compara, se couber na 34c.
@@ -6008,7 +6037,7 @@ estado/20LKP/
 
 ### Ordem
 
-34b → 34a → 34c → 34f (com o EWMACD) → 34d → 34e. A 34b vem primeiro porque serve qualquer que seja o resultado da 34a; a
+34b → 34a → 34c → 34i → 34f (com o EWMACD) → 34d → 34e. A 34b vem primeiro porque serve qualquer que seja o resultado da 34a; a
 34a decide o formato em disco, de que a 34c depende. A 34g acompanha: o tutorial e a CLI do EWMACD saem com a 34c, e os do
 S-CCD com a 34e. A 34c já dá uma função completa para um índice só, e a 34f a leva a muitos tiles antes do S-CCD, que é o
 mais caro. A 34d vale por si, mesmo que a 34e não venha.
