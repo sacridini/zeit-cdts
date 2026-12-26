@@ -581,6 +581,8 @@ It reads:
 
 Without dates, the band axis keeps the name `band` and the algorithms ask for `years`/`dates`. A single band is returned as `(y, x)`.
 
+When a raster file has two images on the same date (Landsat 7 and 9, or HLS L30 and S30, in a `"dense"` download), each one is a time step and the date repeats in `time`. A few functions, such as `smooth`, need distinct dates: `cube.groupby("time").mean()` joins them. If the band names do not repeat from date to date, so that most of the cube would be NaN, a warning says so.
+
 <div class="params" markdown>
 
 | Parameter | Type | Default | Description |

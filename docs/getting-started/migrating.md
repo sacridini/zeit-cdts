@@ -8,6 +8,7 @@
 - **STAC:** `build_time_series`, `build_annual_composites`, `build_spectral_temporal_metrics` and `stac_tiles`; the `granules` coordinate lists the ids of each date. **Old result:** `merge_granules=False`.
 - **Earth Engine:** `get_harmonized_collection`, `get_hls_collection` and the downloads that use them (`download_gee_timeseries`, `download_gee_timeseries_drive`, `gee_tiles`); `"dense"` stacks and their dates files have one entry per overpass. **Old result:** `merge_granules=False` in `get_harmonized_collection` and `get_hls_collection` (the download functions have no such option).
 - **Very bright pixels in `level2` and `level2_series`:** in Sentinel-2, a pixel with a TOA reflectance above 3.2767 (the saturated ones) came out negative, as in FORCE. It is now read as 3.2767. The adjacency correction, of Sentinel-2 and Landsat, had the same overflow from a TOA reflectance of about 2, so the pixels up to a few kilometres around such a target change too. Scenes without such pixels give the same result as before.
+- **`load_raster` with two images on one date:** a `"dense"` download from Earth Engine with, for example, Landsat 7 and 9 on the same day opened almost all NaN, and a GeoTIFF written by `save_raster` with a repeated date did not open. Now each image is a time step, and the date repeats. The downloaded files are fine: only read them again.
 
 ## Zeit 3.16
 

@@ -5369,8 +5369,12 @@ Implementado em `zeit.gee.harmonization`: `apply_sentinel2_cs_plus_mask`, `apply
   - **No GEE, 2023, numa sobreposição da Alemanha:** Landsat, 143 cenas são 84 passagens (45,7 para 27,8 observações limpas por pixel); HLS, 443
     são 161 (109,5 para 39,8). Em 4 passagens do Landsat, 240.000 valores, 0 diferentes da última cena por cima.
   - **No Planetary Computer, junho de 2023:** Landsat, 16 cenas são 8 datas; HLS, 48 são 16. Nenhum pixel perdido.
-- **Em aberto (defeito antigo, achado em 2026-12-26):** o `load_raster` abre um stack `dense` do GEE com quase tudo NaN quando duas imagens têm a
-  mesma data (Landsat 7 e 9, ou L30 e S30 no mesmo dia): o `_without_scene_ids` supõe uma imagem por data e deixa o id da cena no nome da banda.
+- **`load_raster` com duas imagens na mesma data — Feito (2026-12-26):** um stack `dense` do GEE com Landsat 7 e 9, ou L30 e S30, no mesmo dia
+  abria quase todo NaN, e um GeoTIFF do `save_raster` com data repetida não abria. Agora cada imagem é um passo e a data se repete, como no NetCDF.
+  - O número de bandas por imagem sai dos nomes, não de "uma imagem por data". Se os nomes não se repetem entre as datas, há um aviso.
+  - Downloads reais (Alemanha, junho e julho de 2023): Landsat 18 imagens e HLS 26, 2 datas repetidas em cada, pixels e datas iguais ao arquivo.
+  - Sem data repetida nada muda: 6.000 conjuntos de nomes, 0 diferentes do leitor antigo.
+  - O `smooth` ainda exige datas distintas (também com o cubo do STAC).
 
 ### O que não entra
 

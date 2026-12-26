@@ -20,7 +20,7 @@ import rioxarray  # noqa: F401  (registers the .rio accessor)
 import xarray as xr
 
 from ._nodata import nodata_of
-from ._time import dates_from_labels, find_date, to_datetime_index
+from ._time import dates_from_labels, find_date, images_of_dates, to_datetime_index
 from ._qa import normalize_mask as qa_mask_classes
 from .qc import QA_RULES, _normalize_force_flags, qa_mask
 
@@ -671,6 +671,11 @@ def _open_one(path: str, *, band: Any, chunks: Any, date_format: Optional[str], 
         found = _sidecar_dates(path)
         if found is not None:
             times, names = _dates_of_bands(found, count, descriptions)
+    if times is None and tagged is not None and len(tagged) == count and all(descriptions):
+        # two images on a date, one band each: save_raster names the bands by the date alone
+        found = [find_date(d) for d in descriptions]
+        if all(f is not None and f[1] == "" for f in found):
+            times = tagged
     if times is not None:
         labels = _time_labels(times, names)
         da = da.drop_vars("band").assign_coords(labels if names is not None else {"band": labels})
@@ -709,9 +714,18 @@ def _file_chunks(chunks: Any, single: bool = False) -> Any:
 
 def _time_labels(times: pd.DatetimeIndex, names: Optional[List[str]]) -> pd.Index:
     """Band coordinate of a raster whose bands are dates; _normalize turns it into a
-    time axis (a MultiIndex of (time, band) when the bands are date_band pairs)."""
+    time axis (a MultiIndex of (time, band) when the bands are date_band pairs, with the
+    number of the image when a date has more than one)."""
     if names is None:
         return pd.Index(times, name="band")
+    image = images_of_dates(times, names)
+    steps = len(pd.MultiIndex.from_arrays([times, image]).unique())
+    if steps > 1 and 2 * len(names) < steps * len(set(names)):
+        warnings.warn(f"the {len(names)} bands have {len(set(names))} names over {steps} dates (such as "
+                      f"{names[0]!r} and {names[-1]!r}): most of the cube is NaN, because the names do not repeat "
+                      "from date to date", UserWarning, stacklevel=2)
+    if image.any():
+        return _multi(pd.MultiIndex.from_arrays([times, names, image], names=("time", "spectral", "image")))
     return _multi(pd.MultiIndex.from_arrays([times, names], names=("time", "spectral")))
 
 
@@ -745,7 +759,7 @@ def _dates_of_bands(times: pd.DatetimeIndex, count: int, descriptions: Sequence[
     else 1, 2, ..."""
     if len(times) == count:
         return (times, None) if times.is_unique else (None, None)
-    if len(times) < 2 or count % len(times) or not times.is_unique:
+    if len(times) < 2 or count % len(times):
         return None, None
     per = count // len(times)
     first = [d or "" for d in descriptions[:per]]
@@ -952,6 +966,15 @@ def _normalize(da: xr.DataArray, *, dates: Any, start_year: Optional[int]) -> xr
         if isinstance(coord, pd.MultiIndex) and list(coord.names) == ["time", "spectral"]:
             order = list(dict.fromkeys(coord.get_level_values("spectral")))  # unstack sorts; keep the file's order
             da = da.unstack("band").rename(spectral="band").sel(band=order)
+        elif isinstance(coord, pd.MultiIndex) and list(coord.names) == ["time", "spectral", "image"]:
+            # two images on a date are two time steps with that date
+            names = coord.get_level_values("spectral")
+            pairs = pd.MultiIndex.from_arrays([coord.get_level_values("time"), coord.get_level_values("image")])
+            step, steps = pairs.factorize(sort=True)
+            index = pd.MultiIndex.from_arrays([step, names], names=("step", "spectral"))
+            da = da.drop_vars(["band", *coord.names]).assign_coords(_multi(index)).unstack("band")
+            da = da.rename(step="time", spectral="band").sel(band=list(dict.fromkeys(names)))
+            da = da.assign_coords(time=pd.DatetimeIndex(steps.get_level_values(0), name="time"))
         elif isinstance(coord, pd.DatetimeIndex):
             da = da.rename(band="time")
         elif "spectral" in da.dims:

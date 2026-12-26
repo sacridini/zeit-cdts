@@ -1,9 +1,11 @@
 """Dates of a cube: parsed from band names and file names, and converted to the
 time units each algorithm works in (years, ordinal days, fractional years)."""
 
+import itertools
+import math
 import re
 from datetime import datetime
-from typing import Any, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -105,39 +107,89 @@ def dates_from_labels(labels: Sequence[Any]) -> Optional[Tuple[pd.DatetimeIndex,
         return (dates, None) if dates.is_unique else None
     if any(r == "" for r in rests):
         return None
-    return dates, _without_scene_ids(dates, rests)
+    return dates, _without_scene_ids(dates, rests, [str(lab) for lab in labels])
 
 
-def _without_scene_ids(dates: pd.DatetimeIndex, names: List[str]) -> List[str]:
-    """The band names of a stack whose labels also carry the id of each date's scene.
+def _without_scene_ids(dates: pd.DatetimeIndex, names: List[str], labels: Sequence[str]) -> List[str]:
+    """The band names of a stack whose labels also carry the id of each image's scene.
 
-    Earth Engine's ``toBands`` names a band ``<scene id>_<band>`` and the id changes with the date, so the
-    bands of a date would share no name with those of the others. When every date has the same number of
-    bands, one date after the other, the name of a band is the ending its labels have in common, without
-    the parts of the id (with a digit) that all the bands share. Names that already repeat stay as they are.
+    Earth Engine's ``toBands`` names a band ``<scene id>_<band>`` and the id changes with the image, so the
+    bands of an image would share no name with those of the others. When every image has the same number of
+    bands, one image after the other, the name of a band is the ending its labels have in common, without
+    the parts of the id (with a digit) that all the bands share. A date can have more than one image
+    (Landsat 7 and 9, or HLS L30 and S30, on the same day): its band names then repeat. Names that already
+    repeat stay as they are.
     """
-    n = len(dates.unique())
-    size = len(dates) // n
-    if n < 2 or size * n != len(dates) or len(set(names)) == size:
+    by_date: Dict[Any, set] = {}
+    for date, name in zip(dates, names):
+        by_date.setdefault(date, set()).add(name)
+    if len(by_date) < 2 or all(v == by_date[dates[0]] for v in by_date.values()):
         return names
-    if any(len(set(dates[i:i + size])) != 1 for i in range(0, len(dates), size)):
-        return names
-    found = []
+    runs = [len(list(group)) for _, group in itertools.groupby(dates)]
+    longest = math.gcd(*runs)
+    # the most bands an image can have first: fewer would take a common ending (mean_ndvi, std_ndvi) for a band
+    for size in range(longest, 0, -1):
+        if longest % size == 0:
+            found = _bands_of_images(dates, names, labels, size)
+            if found is not None:
+                return found * (len(names) // size)
+    return names
+
+
+def _bands_of_images(dates: pd.DatetimeIndex, names: List[str], labels: Sequence[str],
+                     size: int) -> Optional[List[str]]:
+    """The names of the ``size`` bands of each image, or None when the labels are not those of such images."""
+    parts = [str(label).strip().split("_") for label in labels]
+    found: List[List[str]] = []
     for k in range(size):
         ending: List[str] = []
-        for parts in zip(*(reversed(name.split("_")) for name in names[k::size])):
-            if len(set(parts)) != 1:
+        for column in zip(*(reversed(p) for p in parts[k::size])):
+            if len(set(column)) != 1:
                 break
-            ending.insert(0, parts[0])
+            ending.insert(0, column[0])
         if not ending:
-            return names
+            return None
         found.append(ending)
-    # the empty part is what the date leaves behind when it was in the middle of the id
+    # what is left of a label is the id of its image: one for all its bands, another for the next image
+    ids = [tuple(p[:len(p) - len(found[b % size])]) for b, p in enumerate(parts)]
+    images = ids[::size]
+    if any(ids[b] != images[b // size] for b in range(len(ids))) or len(set(images)) != len(images):
+        return None
+    for n in range(1, len(images)):
+        if dates[n * size] != dates[(n - 1) * size]:
+            continue
+        # a second image of a date: the labels are not "<date>_<band>", and the two ids differ in a number
+        if any(re.fullmatch(r"[\d\-_.]+[_\-. ]" + re.escape(names[b]), str(labels[b]).strip())
+               for b in (n * size, (n - 1) * size)):
+            return None
+        if not any(c.isdigit() for part in set(images[n]) ^ set(images[n - 1]) for c in part):
+            return None
+    # the parts of the id that every image has (a tile) are not of the band's name
     while (all(len(e) > 1 for e in found) and len({e[0] for e in found}) == 1
            and (not found[0][0] or any(c.isdigit() for c in found[0][0]))):
         found = [e[1:] for e in found]
     joined = ["_".join(e) for e in found]
-    return joined * n if len(set(joined)) == size else names
+    return joined if len(set(joined)) == size else None
+
+
+def images_of_dates(dates: pd.DatetimeIndex, names: Sequence[Any]) -> np.ndarray:
+    """The number (0, 1, ...) of each band's image among those of its date: 0 everywhere when no date has
+    the same band twice."""
+    table = pd.DataFrame({"date": dates, "name": list(names)})
+    number = table.groupby(["date", "name"]).cumcount().to_numpy()
+    counts = table.groupby(["date", "name"]).size().groupby("date").nunique()
+    if number.max(initial=0) == 0 or (counts == 1).all():
+        return number
+    # an image without some of the bands: a new one starts where a name repeats
+    current: Dict[Any, Tuple[int, set]] = {}
+    for b, (date, name) in enumerate(zip(dates, names)):
+        image, seen = current.get(date, (0, set()))
+        if name in seen:
+            image, seen = image + 1, set()
+        seen.add(name)
+        current[date] = (image, seen)
+        number[b] = image
+    return number
 
 
 def to_datetime_index(dates: Iterable[Any]) -> pd.DatetimeIndex:
