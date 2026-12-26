@@ -1,0 +1,5141 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Change detection and time-series analysis for satellite imagery, in Python. Fast Rust ports of LandTrendr, CCDC, BFAST and more, from a single pixel to a Dask cluster.">
+      
+      
+      
+        <link rel="canonical" href="https://sacridini.github.io/zeit-cdts/tutorials/force_tsa/">
+      
+      
+        <link rel="prev" href="../mann_kendall/">
+      
+      
+        <link rel="next" href="../regional-trends/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>FORCE Time Series Analysis - Zeit</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+  
+  
+    
+      
+      
+    
+  
+  
+  <style>:root{--md-admonition-icon--info:url('data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20d%3D%22M11%209h2V7h-2m1%2013c-4.41%200-8-3.59-8-8s3.59-8%208-8%208%203.59%208%208-3.59%208-8%208m0-18A10%2010%200%200%200%202%2012a10%2010%200%200%200%2010%2010%2010%2010%200%200%200%2010-10A10%2010%200%200%200%2012%202m-1%2015h2v-6h-2z%22/%3E%3C/svg%3E');}</style>
+
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:300,300i,400,400i,700,700i%7CJetBrains+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Inter";--md-code-font:"JetBrains Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/zeit.css">
+    
+      <link rel="stylesheet" href="../../assets/benchmarks.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#forces-time-series-analysis-chain" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow md-header--lifted" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Zeit" class="md-header__button md-logo" aria-label="Zeit" data-md-component="logo">
+      
+  <img src="../../assets/logo/zeit-lockup-light.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Zeit
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              FORCE Time Series Analysis
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+          <a href="javascript:void(0)" class="md-search__icon md-icon" title="Share" aria-label="Share" data-clipboard data-clipboard-text="" data-md-component="search-share" tabindex="-1">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9a3 3 0 0 0-3 3 3 3 0 0 0 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.15c-.05.21-.08.43-.08.66 0 1.61 1.31 2.91 2.92 2.91s2.92-1.3 2.92-2.91A2.92 2.92 0 0 0 18 16.08"/></svg>
+          </a>
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/sacridini/zeit-cdts" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    sacridini/zeit-cdts
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+    
+      
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../getting-started/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Get Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+  
+    
+  
+  User Guide
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../api/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  API Reference
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../cli/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../benchmarks/" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+    
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Zeit" class="md-nav__button md-logo" aria-label="Zeit" data-md-component="logo">
+      
+  <img src="../../assets/logo/zeit-lockup-light.svg" alt="logo">
+
+    </a>
+    Zeit
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/sacridini/zeit-cdts" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+  </div>
+  <div class="md-source__repository">
+    sacridini/zeit-cdts
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../getting-started/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Get Started
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_2" id="__nav_2_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Get Started
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quickstart
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/concepts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Core Concepts
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/choosing-an-algorithm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Choosing an Algorithm
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/migrating/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Upgrading
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/docker/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Docker
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" checked>
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guide
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_3" id="__nav_3_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guide
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_2" id="__nav_3_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting Data
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Getting Data
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../stac-downloads/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    STAC Data Cubes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../gee-downloads/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Google Earth Engine
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sentinel1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sentinel-1 Time Series
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tmask/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cloud Masking (Tmask)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sentinel2-level2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sentinel-2 Level 1C to Surface Reflectance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../preparing-images/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Preparing Images
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../fusion/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Spatiotemporal Fusion (STARFM, ESTARFM)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../embeddings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Embeddings (TESSERA, AlphaEarth)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_3" id="__nav_3_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Visualisation
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Visualisation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../plotting/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Plotting & Exploring Results
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_4" id="__nav_3_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Change Detection
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Change Detection
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../landtrendr/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    LandTrendr
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../recovery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Recovery Metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ccdc/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CCDC
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../sccd/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    S-CCD
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bfast/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    BFAST
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bfast_monitor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    BFAST Monitor
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ewmacd/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EWMACD
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Continuous Monitoring
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../bfast_lite/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    BFAST Lite
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../beast/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    BEAST
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../coded/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Forest Degradation (CODED)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../change-bitemporal/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Two Dates and Sentinel-1 (CVA, iMAD, Omnibus)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_3_5" id="__nav_3_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Time-Series Analysis
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_5_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_3_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Time-Series Analysis
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mann_kendall/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Trend Analysis (Mann-Kendall)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FORCE Time Series Analysis
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FORCE Time Series Analysis
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#how-it-works" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How it works
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#step-by-step" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step by step
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Step by step">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#1-a-cloudy-ndvi-series" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. A cloudy NDVI series
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#2-interpolate-every-16-days" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Interpolate every 16 days
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#3-spectral-temporal-metrics-and-folds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Spectral-temporal metrics and folds
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#4-trend-and-change-over-the-yearly-folds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Trend and change over the yearly folds
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#5-how-well-was-it-observed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. How well was it observed?
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-polar-phenology-metrics-and-the-trend-of-the-start-of-the-season" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Polar phenology metrics, and the trend of the start of the season
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-noise-filter-above_noise-below_noise" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The noise filter (ABOVE_NOISE / BELOW_NOISE)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The noise filter (ABOVE_NOISE / BELOW_NOISE)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#with-forces-ard-reading-and-filter-are-one-call" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        With FORCE's ARD, reading and filter are one call
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#writing-forces-file-names" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Writing FORCE's file names
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#from-a-force-prm-to-zeit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        From a FORCE .prm to Zeit
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="From a FORCE .prm to Zeit">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-each-parameter-does" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What each parameter does
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#what-is-refused-and-why" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What is refused and why
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#known-differences" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Known differences
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#differences-from-force" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Differences from FORCE
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#references" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        References
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_5_3" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../regional-trends/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Regional Trends (PARTS)
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_3_5_3" id="__nav_3_5_3_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="3" aria-labelledby="__nav_3_5_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_5_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Regional Trends (PARTS)
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../regional-trends/how-it-works/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    How It Works
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../regional-trends/worked-example/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Worked Example
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../regional-trends/advanced/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Advanced Topics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../regional-trends/faq/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Interpreting, FAQ & Pitfalls
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../hotspots/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Emerging Hot Spots
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../eof/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    EOFs and Lagged Correlation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../unmixing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Spectral Unmixing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../mnf/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Noise-Ordered Components (MNF)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../phenology/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Phenology
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../twdtw/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pattern Matching (TWDTW)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../som/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Clustering (SOM)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../snic/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Segmentation (SNIC)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../fields/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Field Boundaries
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_6" id="__nav_3_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Validation
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Validation
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../accuracy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Accuracy & Area
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_7" id="__nav_3_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deep Learning
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Deep Learning
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ai/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deep Learning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tempcnn/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    TempCNN
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../ltae/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    LTAE & LightTAE
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../presto/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Presto
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../utae/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    UTAE
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../siamese/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Siamese Change Detector
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../postprocessing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Post-processing & AoA
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../prithvi/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Prithvi
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+          
+          
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_8" id="__nav_3_8_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Scaling Up
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Scaling Up
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../parallel-cloud-processing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Parallel & Cloud Processing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../hpc-slurm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    On a Cluster (HPC, Slurm)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../api/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API Reference
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_4" id="__nav_4_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    API Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/data/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Data & I/O
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/embeddings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Embeddings
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/preprocessing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pre-processing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/change-detection/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Change Detection
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/time-series/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Time-Series Analysis
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/post-processing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Post-processing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/validation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Validation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/plot/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Visualisation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/ai/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deep Learning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/xarray/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Xarray Accessor
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api/parallel/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Many Tiles & Helpers
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../benchmarks/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_6" id="__nav_6_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../benchmarks/fidelity/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Algorithm Fidelity
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../benchmarks/performance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Performance & Scaling
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../benchmarks/vs-originals/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Against the Originals
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#how-it-works" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How it works
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#step-by-step" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Step by step
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Step by step">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#1-a-cloudy-ndvi-series" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. A cloudy NDVI series
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#2-interpolate-every-16-days" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Interpolate every 16 days
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#3-spectral-temporal-metrics-and-folds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Spectral-temporal metrics and folds
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#4-trend-and-change-over-the-yearly-folds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Trend and change over the yearly folds
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#5-how-well-was-it-observed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. How well was it observed?
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-polar-phenology-metrics-and-the-trend-of-the-start-of-the-season" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Polar phenology metrics, and the trend of the start of the season
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-noise-filter-above_noise-below_noise" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The noise filter (ABOVE_NOISE / BELOW_NOISE)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="The noise filter (ABOVE_NOISE / BELOW_NOISE)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#with-forces-ard-reading-and-filter-are-one-call" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        With FORCE's ARD, reading and filter are one call
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#writing-forces-file-names" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Writing FORCE's file names
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#from-a-force-prm-to-zeit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        From a FORCE .prm to Zeit
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="From a FORCE .prm to Zeit">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-each-parameter-does" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What each parameter does
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#what-is-refused-and-why" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What is refused and why
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#known-differences" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Known differences
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#differences-from-force" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Differences from FORCE
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#references" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        References
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+                
+
+
+
+  
+
+
+  <nav class="md-path" aria-label="Navigation" >
+    <ol class="md-path__list">
+      
+        
+  
+  
+    <li class="md-path__item">
+      <a href="../.." class="md-path__link">
+        
+  <span class="md-ellipsis">
+    Home
+  </span>
+
+      </a>
+    </li>
+  
+
+      
+      
+        
+  
+  
+    
+    
+      <li class="md-path__item">
+        <a href="../" class="md-path__link">
+          
+  <span class="md-ellipsis">
+    User Guide
+  </span>
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+    
+    
+      <li class="md-path__item">
+        <a href="../mann_kendall/" class="md-path__link">
+          
+  <span class="md-ellipsis">
+    Time-Series Analysis
+  </span>
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ol>
+  </nav>
+
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/sacridini/zeit-cdts/edit/main/docs/tutorials/force_tsa.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="forces-time-series-analysis-chain">FORCE's Time Series Analysis Chain<a class="headerlink" href="#forces-time-series-analysis-chain" title="Permanent link">&para;</a></h1>
+<p class="lead">FORCE's higher-level time series analysis turns an irregular, cloudy index series into a regular one, summarizes it by year and season, and reads trends and changes from the summaries. Zeit has each step as a function, on any cube, in memory or dask: interpolate, spectral-temporal metrics, folds, trend, change-aftereffect-trend and clear-observation statistics.</p>
+
+<div class="glance">
+<div><span class="k">Answers</span><span class="v">What does this pixel's year look like, is it trending, when did it lose most, and how well was it observed?</span></div>
+<div><span class="k">Input</span><span class="v">One index with clouds as NaN: <code>(time, rows, cols)</code>, any spacing</span></div>
+<div><span class="k">Output</span><span class="v">A regular series, metrics by period, a trend and a change map, and gap statistics</span></div>
+<div><span class="k">Reference</span><span class="v">Ported from FORCE's TSA (Frantz 2019); RBF: Schwieder et al. (2016); STM: Müller et al. (2015); CAT: Hird et al. (2016); CSO: Ernst et al. (2018); polar metrics: Brooks et al. (2020)</span></div>
+</div>
+<h2 id="how-it-works">How it works<a class="headerlink" href="#how-it-works" title="Permanent link">&para;</a></h2>
+<p>FORCE's chain, and the Zeit function of each step:</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Step</th>
+<th style="text-align: left;">FORCE</th>
+<th style="text-align: left;">Zeit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Regular series every N days</td>
+<td style="text-align: left;">TSI (RBF, linear, moving average, harmonic)</td>
+<td style="text-align: left;"><a href="../../api/preprocessing/#interpolate"><code>zeit.interpolate</code></a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Quality screening of the QAI (<code>SCREEN_QAI</code>)</td>
+<td style="text-align: left;"><code>SCREEN_QAI</code></td>
+<td style="text-align: left;"><a href="../../api/data/#qa_mask"><code>zeit.qa_mask(..., "force", flags=)</code></a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Noise filter of the screening</td>
+<td style="text-align: left;"><code>ABOVE_NOISE</code>, <code>BELOW_NOISE</code></td>
+<td style="text-align: left;"><a href="../../api/time-series/#screen_noise"><code>zeit.screen_noise(above=, below=)</code></a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Reading the ARD datacube, screening and filter in one call</td>
+<td style="text-align: left;"><code>DIR_LOWER</code>, <code>FILE_TILE</code>, <code>SENSORS</code>, <code>DATE_RANGE</code>...</td>
+<td style="text-align: left;"><a href="../../api/data/#load_force_ard"><code>zeit.load_force_ard</code></a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Statistics of the series</td>
+<td style="text-align: left;">STM</td>
+<td style="text-align: left;"><a href="../../api/time-series/#temporal_metrics"><code>zeit.temporal_metrics</code></a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Statistics by year, quarter, month, week or day</td>
+<td style="text-align: left;">FBY, FBQ, FBM, FBW, FBD</td>
+<td style="text-align: left;"><code>temporal_metrics(..., by=)</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Z-score or centering</td>
+<td style="text-align: left;">STANDARDIZE</td>
+<td style="text-align: left;"><a href="../../api/preprocessing/#standardize"><code>zeit.standardize</code></a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Linear trend of a fold</td>
+<td style="text-align: left;">TRY, TRQ, TRM, TRW, TRD</td>
+<td style="text-align: left;"><a href="../../api/time-series/#linear_trend"><code>zeit.linear_trend</code></a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Greatest change, and the trend around it</td>
+<td style="text-align: left;">CAY, CAQ, CAM, CAW, CAD</td>
+<td style="text-align: left;"><a href="../../api/time-series/#cat"><code>zeit.cat</code></a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Clear observations and the gaps between them</td>
+<td style="text-align: left;">CSO</td>
+<td style="text-align: left;"><a href="../../api/time-series/#clear_observations"><code>zeit.clear_observations</code></a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Land surface phenology: dates, values, integrals and rates of each season</td>
+<td style="text-align: left;">POL (and TRO, CAO of each metric)</td>
+<td style="text-align: left;"><a href="../../api/time-series/#polar_metrics"><code>zeit.polar_metrics</code></a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Polar coordinates of each step of the series</td>
+<td style="text-align: left;">PCX, PCY (<code>OUTPUT_PCT</code>)</td>
+<td style="text-align: left;"><a href="../../api/time-series/#polar_coordinates"><code>zeit.polar_coordinates</code></a></td>
+</tr>
+</tbody>
+</table>
+<p>The folds are the link: the yearly mean of the interpolated series is a short series of its own, and <code>linear_trend</code> and <code>cat</code> take it along its <code>year</code> axis.</p>
+<h2 id="step-by-step">Step by step<a class="headerlink" href="#step-by-step" title="Permanent link">&para;</a></h2>
+<h3 id="1-a-cloudy-ndvi-series">1. A cloudy NDVI series<a class="headerlink" href="#1-a-cloudy-ndvi-series" title="Permanent link">&para;</a></h3>
+<p>The example builds its own data: five years of NDVI every 5 days on a 40 × 40 grid, with a season, a slow greening, noise and 35% of the observations lost to clouds. The 10 first rows lose their vegetation in July 2020.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="kn">import</span><span class="w"> </span><span class="nn">xarray</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">xr</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="kn">import</span><span class="w"> </span><span class="nn">zeit</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="n">rng</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="n">dates</span> <span class="o">=</span> <span class="n">pd</span><span class="o">.</span><span class="n">date_range</span><span class="p">(</span><span class="s2">"2018-01-01"</span><span class="p">,</span> <span class="s2">"2022-12-31"</span><span class="p">,</span> <span class="n">freq</span><span class="o">=</span><span class="s2">"5D"</span><span class="p">)</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="n">ny</span> <span class="o">=</span> <span class="n">nx</span> <span class="o">=</span> <span class="mi">40</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="n">doy</span> <span class="o">=</span> <span class="n">dates</span><span class="o">.</span><span class="n">dayofyear</span><span class="o">.</span><span class="n">values</span><span class="p">[:,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span>
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a><span class="n">year</span> <span class="o">=</span> <span class="p">(</span><span class="n">dates</span><span class="o">.</span><span class="n">year</span><span class="o">.</span><span class="n">values</span> <span class="o">-</span> <span class="mi">2018</span><span class="p">)[:,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a><span class="n">ndvi</span> <span class="o">=</span> <span class="mf">0.55</span> <span class="o">+</span> <span class="mf">0.25</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">sin</span><span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">pi</span> <span class="o">*</span> <span class="p">(</span><span class="n">doy</span> <span class="o">-</span> <span class="mi">110</span><span class="p">)</span> <span class="o">/</span> <span class="mf">365.25</span><span class="p">)</span> <span class="o">+</span> <span class="mf">0.01</span> <span class="o">*</span> <span class="n">year</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="n">ndvi</span> <span class="o">=</span> <span class="n">ndvi</span> <span class="o">+</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mf">0.03</span><span class="p">,</span> <span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">dates</span><span class="p">),</span> <span class="n">ny</span><span class="p">,</span> <span class="n">nx</span><span class="p">))</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="n">cut</span> <span class="o">=</span> <span class="p">(</span><span class="n">dates</span> <span class="o">&gt;=</span> <span class="s2">"2020-07-01"</span><span class="p">)[:,</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">ny</span><span class="p">)[</span><span class="kc">None</span><span class="p">,</span> <span class="p">:,</span> <span class="kc">None</span><span class="p">]</span> <span class="o">&lt;</span> <span class="mi">10</span><span class="p">)</span>
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a><span class="n">ndvi</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">cut</span><span class="p">,</span> <span class="n">ndvi</span> <span class="o">-</span> <span class="mf">0.3</span><span class="p">,</span> <span class="n">ndvi</span><span class="p">)</span>
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a><span class="n">ndvi</span><span class="p">[</span><span class="n">rng</span><span class="o">.</span><span class="n">random</span><span class="p">(</span><span class="n">ndvi</span><span class="o">.</span><span class="n">shape</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mf">0.35</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span>                       <span class="c1"># clouds</span>
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a><span class="n">ndvi</span> <span class="o">=</span> <span class="n">xr</span><span class="o">.</span><span class="n">DataArray</span><span class="p">(</span><span class="n">ndvi</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="s2">"float32"</span><span class="p">),</span> <span class="n">dims</span><span class="o">=</span><span class="p">(</span><span class="s2">"time"</span><span class="p">,</span> <span class="s2">"y"</span><span class="p">,</span> <span class="s2">"x"</span><span class="p">),</span> <span class="n">name</span><span class="o">=</span><span class="s2">"ndvi"</span><span class="p">,</span>
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>                    <span class="n">coords</span><span class="o">=</span><span class="p">{</span><span class="s2">"time"</span><span class="p">:</span> <span class="n">dates</span><span class="p">,</span> <span class="s2">"y"</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">ny</span><span class="p">),</span> <span class="s2">"x"</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">nx</span><span class="p">)})</span>
+</span></code></pre></div>
+<p>With real data, <code>ndvi = zeit.load_raster("ndvi_stack.tif")</code> gives the same thing (and <code>chunks="auto"</code> keeps it lazy).</p>
+<h3 id="2-interpolate-every-16-days">2. Interpolate every 16 days<a class="headerlink" href="#2-interpolate-every-16-days" title="Permanent link">&para;</a></h3>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="n">tsi</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">interpolate</span><span class="p">(</span><span class="n">ndvi</span><span class="p">,</span> <span class="s2">"rbf"</span><span class="p">,</span> <span class="n">step</span><span class="o">=</span><span class="mi">16</span><span class="p">)</span>        <span class="c1"># (time, y, x): 114 dates, no gaps</span>
+</span></code></pre></div>
+<p>The RBF ensemble (Gaussian kernels of 8, 16 and 32 days) fills the gaps from the observations around each date. The grid is FORCE's: from the first date, every 16 days, up to the last. The other methods are <code>"linear"</code>, <code>"moving"</code> and <code>"harmonic"</code>; the harmonic can be fit to part of the series and predict the rest (<code>fit=("2018-01-01", "2019-12-31")</code>), the near-real-time mode.</p>
+<h3 id="3-spectral-temporal-metrics-and-folds">3. Spectral-temporal metrics and folds<a class="headerlink" href="#3-spectral-temporal-metrics-and-folds" title="Permanent link">&para;</a></h3>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="n">stm</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">temporal_metrics</span><span class="p">(</span><span class="n">tsi</span><span class="p">,</span> <span class="p">[</span><span class="s2">"p10"</span><span class="p">,</span> <span class="s2">"median"</span><span class="p">,</span> <span class="s2">"p90"</span><span class="p">,</span> <span class="s2">"std"</span><span class="p">])</span>  <span class="c1"># (metric, y, x)</span>
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="n">yearly</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">temporal_metrics</span><span class="p">(</span><span class="n">tsi</span><span class="p">,</span> <span class="p">[</span><span class="s2">"mean"</span><span class="p">],</span> <span class="n">by</span><span class="o">=</span><span class="s2">"year"</span><span class="p">)</span>           <span class="c1"># (metric, year, y, x)</span>
+</span></code></pre></div>
+<p><code>by</code> takes <code>"year"</code>, <code>"quarter"</code>, <code>"month"</code>, <code>"week"</code> or <code>"doy"</code>. <code>skew</code>, <code>kurtosis</code>, <code>iqr</code>, <code>range</code> and <code>count</code> are metrics too. To compare each year with the others, <code>zeit.standardize(yearly, dim="year")</code>.</p>
+<h3 id="4-trend-and-change-over-the-yearly-folds">4. Trend and change over the yearly folds<a class="headerlink" href="#4-trend-and-change-over-the-yearly-folds" title="Permanent link">&para;</a></h3>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="n">trend</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">linear_trend</span><span class="p">(</span><span class="n">yearly</span><span class="p">)</span>                   <span class="c1"># Dataset: slope, sig, rsq, ...</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="n">greening</span> <span class="o">=</span> <span class="n">trend</span><span class="o">.</span><span class="n">sig</span> <span class="o">==</span> <span class="mi">1</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="n">browning</span> <span class="o">=</span> <span class="n">trend</span><span class="o">.</span><span class="n">sig</span> <span class="o">==</span> <span class="o">-</span><span class="mi">1</span>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="n">change</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span><span class="n">yearly</span><span class="p">,</span> <span class="n">penalty</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>             <span class="c1"># Dataset: change, change_time, after_slope, ...</span>
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="n">change</span><span class="o">.</span><span class="n">change_time</span><span class="o">.</span><span class="n">isel</span><span class="p">(</span><span class="n">y</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">x</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">item</span><span class="p">()</span>            <span class="c1"># 2020.0: the year of the greatest loss</span>
+</span></code></pre></div>
+<p><code>slope</code> is NDVI per year, because the series has one value per year. <code>sig</code> is <code>1</code>, <code>-1</code> or <code>0</code> at 95% (<code>conf=</code>). <code>cat</code> finds the greatest loss between consecutive years, then fits the trend to the whole series (<code>total_*</code>), before the loss (<code>before_*</code>) and from it on (<code>after_*</code>): a recovery shows as a positive <code>after_slope</code>. With <code>penalty=True</code>, a dip the series recovers from next year counts for less.</p>
+<h3 id="5-how-well-was-it-observed">5. How well was it observed?<a class="headerlink" href="#5-how-well-was-it-observed" title="Permanent link">&para;</a></h3>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="n">cso</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">clear_observations</span><span class="p">(</span><span class="n">ndvi</span><span class="p">,</span> <span class="n">months</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">metrics</span><span class="o">=</span><span class="p">[</span><span class="s2">"count"</span><span class="p">,</span> <span class="s2">"max"</span><span class="p">])</span>    <span class="c1"># (metric, window, y, x)</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="n">cso</span><span class="o">.</span><span class="n">sel</span><span class="p">(</span><span class="n">metric</span><span class="o">=</span><span class="s2">"count"</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">((</span><span class="s2">"y"</span><span class="p">,</span> <span class="s2">"x"</span><span class="p">))</span>            <span class="c1"># clear observations per quarter</span>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="n">cso</span><span class="o">.</span><span class="n">sel</span><span class="p">(</span><span class="n">metric</span><span class="o">=</span><span class="s2">"max"</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">((</span><span class="s2">"y"</span><span class="p">,</span> <span class="s2">"x"</span><span class="p">))</span>              <span class="c1"># the longest gap, in days</span>
+</span></code></pre></div>
+<p>Each window is a quarter; the gaps run from the window's start to the first clear observation, between them, and from the last to the window's end. A cube of booleans (<code>ndvi.notnull()</code>) works too. Low counts and long gaps tell where the interpolation, and the metrics built on it, are least reliable.</p>
+<h3 id="6-polar-phenology-metrics-and-the-trend-of-the-start-of-the-season">6. Polar phenology metrics, and the trend of the start of the season<a class="headerlink" href="#6-polar-phenology-metrics-and-the-trend-of-the-start-of-the-season" title="Permanent link">&para;</a></h3>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">pol</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">polar_metrics</span><span class="p">(</span><span class="n">tsi</span><span class="p">,</span> <span class="p">[</span><span class="s2">"DSS"</span><span class="p">,</span> <span class="s2">"DES"</span><span class="p">,</span> <span class="s2">"VPS"</span><span class="p">,</span> <span class="s2">"IGS"</span><span class="p">])</span>   <span class="c1"># (metric, year, y, x)</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="n">pol</span><span class="o">.</span><span class="n">sel</span><span class="p">(</span><span class="n">metric</span><span class="o">=</span><span class="s2">"DSS"</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">((</span><span class="s2">"y"</span><span class="p">,</span> <span class="s2">"x"</span><span class="p">))</span>                       <span class="c1"># day of the year each season starts</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="n">sos</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">linear_trend</span><span class="p">(</span><span class="n">pol</span><span class="o">.</span><span class="n">sel</span><span class="p">(</span><span class="n">metric</span><span class="o">=</span><span class="s2">"DSS"</span><span class="p">))</span>               <span class="c1"># days per year: slope, sig, ...</span>
+</span></code></pre></div>
+<p>Each date of the interpolated series is a vector (the NDVI as the radius, the day of the year as the angle); the mean vector gives the time of least activity, which starts the phenological year, and the values accumulated along each season give its start (<code>DSS</code>, 20% of the total), middle and end (<code>DES</code>, 80%). <code>metrics</code> takes any of the <a href="../../api/time-series/#polar_metrics">39 FORCE names</a>: dates, lengths, values, amplitudes, integrals and rates. With 5 years of data there are 4 seasons, so one year at an end of the series is <code>NaN</code> (here 2022, which has no complete season). The result has a <code>year</code> axis, so <code>linear_trend</code> and <code>cat</code> take one metric along it directly: <code>sos.slope</code> is the change of the start of the season in days per year (a positive slope is a later start), and with so few seasons <code>sos.sig</code> should be read before the slope. The series must be regular, which is what <code>interpolate(..., step=16)</code> gives.</p>
+<p>The points themselves, FORCE's <code>OUTPUT_PCT</code>, are <a href="../../api/time-series/#polar_coordinates"><code>zeit.polar_coordinates(tsi)</code></a>: <code>(component, time, y, x)</code> with the <code>x</code> (PCX) and <code>y</code> (PCY) of every step, <code>value * cos(r)</code> and <code>value * sin(r)</code> with <code>r</code> the day of the year as an angle. FORCE writes them truncated to int16 (<code>np.trunc(pct).astype("int16")</code>).</p>
+<div class="admonition tip">
+<p class="admonition-title">Save the maps</p>
+<p>The results are <code>DataArray</code>s and <code>Dataset</code>s on the cube's grid: <code>zeit.save_raster(trend, "results/trend")</code> writes one GeoTIFF per variable, and <code>zeit.save_raster(stm, ...)</code> one per metric.</p>
+</div>
+<h2 id="the-noise-filter-above_noise-below_noise">The noise filter (<code>ABOVE_NOISE</code> / <code>BELOW_NOISE</code>)<a class="headerlink" href="#the-noise-filter-above_noise-below_noise" title="Permanent link">&para;</a></h2>
+<p>FORCE screens its input twice before any index: the QAI masks cloud, shadow, snow and the rest, then a noise filter on the shortest wavelength band it loaded drops the outliers the QAI missed and brings back observations it masked that fit the series. <a href="../../api/time-series/#screen_noise"><code>screen_noise</code></a> is that filter. The order matters:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="c1"># 1. the screening of the QAI (FORCE's default SCREEN_QAI; flags= takes the list of a .prm)</span>
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="n">valid</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">qa_mask</span><span class="p">(</span><span class="n">qai</span><span class="p">,</span> <span class="s2">"force"</span><span class="p">)</span>
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="c1"># valid = zeit.qa_mask(qai, "force", flags="NODATA CLOUD_OPAQUE CLOUD_BUFFER CLOUD_SHADOW SNOW")</span>
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>
+</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="c1"># 2. the filter, on the RAW band (BOA, x 10000), not yet masked; FORCE reads the shortest</span>
+</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="c1">#    wavelength among the bands its indices use: red for NDVI alone, blue with EVI or the TC</span>
+</span><span id="__span-6-7"><a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="n">keep</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">screen_noise</span><span class="p">(</span><span class="n">boa</span><span class="p">,</span> <span class="n">valid</span><span class="p">,</span> <span class="n">band</span><span class="o">=</span><span class="s2">"red"</span><span class="p">)</span>      <span class="c1"># ABOVE_NOISE = 3, BELOW_NOISE = 1</span>
+</span><span id="__span-6-8"><a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="c1"># keep = zeit.screen_noise(refl, valid, scale=10000)  # a 0-1 float cube</span>
+</span><span id="__span-6-9"><a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a>
+</span><span id="__span-6-10"><a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a><span class="c1"># 3. only now the index, NaN where the mask says, then the series steps</span>
+</span><span id="__span-6-11"><a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a><span class="n">ndvi</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">compute_indices</span><span class="p">(</span><span class="n">boa</span> <span class="o">/</span> <span class="mi">10000</span><span class="p">,</span> <span class="p">[</span><span class="s2">"NDVI"</span><span class="p">])</span><span class="o">.</span><span class="n">sel</span><span class="p">(</span><span class="n">band</span><span class="o">=</span><span class="s2">"NDVI"</span><span class="p">)</span>
+</span><span id="__span-6-12"><a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a><span class="n">tss</span> <span class="o">=</span> <span class="n">ndvi</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">keep</span><span class="p">)</span>                                   <span class="c1"># FORCE's TSS</span>
+</span><span id="__span-6-13"><a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a><span class="n">tsi</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">interpolate</span><span class="p">(</span><span class="n">tss</span><span class="p">,</span> <span class="s2">"rbf"</span><span class="p">,</span> <span class="n">step</span><span class="o">=</span><span class="mi">16</span><span class="p">,</span> <span class="n">calendar</span><span class="o">=</span><span class="s2">"force"</span><span class="p">)</span>   <span class="c1"># TSI, on FORCE's calendar</span>
+</span><span id="__span-6-14"><a id="__codelineno-6-14" name="__codelineno-6-14" href="#__codelineno-6-14"></a><span class="n">fby</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">temporal_metrics</span><span class="p">(</span><span class="n">tsi</span><span class="p">,</span> <span class="p">[</span><span class="s2">"mean"</span><span class="p">,</span> <span class="s2">"max"</span><span class="p">],</span> <span class="n">by</span><span class="o">=</span><span class="s2">"year"</span><span class="p">)</span>   <span class="c1"># FBY</span>
+</span></code></pre></div>
+<ul>
+<li><strong>The value under the mask must reach the filter.</strong> It also restores observations the QAI masked, so a cube already set to NaN under the mask (<code>cube.where(valid)</code>) restores nothing: NaN is no-data.</li>
+<li><strong><code>arithmetic="force"</code></strong> (default) is FORCE's own: int16 values, integer days, an integer division for the slope between the neighbours, and <code>(D - E) / 2</code> where both fall on the same day (a slip of FORCE's, kept). <code>"float"</code> computes the slope in floating point and uses the mean <code>(D + E) / 2</code> for the same day; the two differ over long gaps and for observations on the same day.</li>
+<li><strong><code>scale=10000</code></strong> takes a 0-1 reflectance cube to FORCE's scale. The thresholds 3 and 1 are FORCE's, tuned on its reflectance (int16, times 10000), so they mean little on a 0-1 cube without it.</li>
+<li>With <code>above=0, below=0</code> the mask comes back as it is.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;"><code>.prm</code> parameter</th>
+<th style="text-align: left;">Zeit</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>SCREEN_QAI</code></td>
+<td style="text-align: left;"><code>qa_mask(qai, "force", flags=)</code>, or <code>load_raster(..., qa=, qa_rule="force", qa_flags=)</code>, or <code>load_force_ard(..., flags=)</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>ABOVE_NOISE</code>, <code>BELOW_NOISE</code></td>
+<td style="text-align: left;"><code>screen_noise(..., above=, below=)</code>, or <code>load_force_ard(..., above_noise=, below_noise=)</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="with-forces-ard-reading-and-filter-are-one-call">With FORCE's ARD, reading and filter are one call<a class="headerlink" href="#with-forces-ard-reading-and-filter-are-one-call" title="Permanent link">&para;</a></h3>
+<p>When the input is the datacube FORCE's Level 2 writes (<code>datacube-definition.prj</code> and <code>X0069_Y0042/&lt;date&gt;_LEVEL2_&lt;SENSOR&gt;_BOA.tif</code> with its <code>_QAI.tif</code>), <a href="../../api/data/#load_force_ard"><code>load_force_ard</code></a> reads the files as FORCE lists them and runs the three steps above in FORCE's order, lazily, on a mosaic of the tiles:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="n">cube</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">load_force_ard</span><span class="p">(</span><span class="s2">"level2"</span><span class="p">,</span> <span class="n">tiles</span><span class="o">=</span><span class="s2">"tiles.til"</span><span class="p">,</span> <span class="n">sensors</span><span class="o">=</span><span class="p">[</span><span class="s2">"SEN2A"</span><span class="p">,</span> <span class="s2">"SEN2B"</span><span class="p">],</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>                           <span class="n">bands</span><span class="o">=</span><span class="p">[</span><span class="s2">"RED"</span><span class="p">,</span> <span class="s2">"NIR"</span><span class="p">],</span> <span class="n">above_noise</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">below_noise</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>   <span class="c1"># (time, band, y, x), NaN where masked</span>
+</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="n">ndvi</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">compute_indices</span><span class="p">(</span><span class="n">cube</span> <span class="o">/</span> <span class="mi">10000</span><span class="p">,</span> <span class="p">[</span><span class="s2">"NDVI"</span><span class="p">])</span><span class="o">.</span><span class="n">sel</span><span class="p">(</span><span class="n">band</span><span class="o">=</span><span class="s2">"NDVI"</span><span class="p">)</span>
+</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="n">tsi</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">interpolate</span><span class="p">(</span><span class="n">ndvi</span><span class="p">,</span> <span class="s2">"rbf"</span><span class="p">,</span> <span class="n">step</span><span class="o">=</span><span class="mi">16</span><span class="p">,</span> <span class="n">calendar</span><span class="o">=</span><span class="s2">"force"</span><span class="p">)</span>
+</span></code></pre></div>
+<p>The result is equal, value for value, to calling <code>qa_mask</code>, <code>screen_noise</code> and <code>.where(keep)</code> by hand on the same files. <strong>Which band the filter reads follows <code>bands</code></strong>, as in FORCE: the shortest wavelength of the bands loaded (red for <code>bands=["RED", "NIR"]</code>, which is <code>INDEX = NDVI</code>; blue when <code>bands=None</code> or <code>EVI</code>); <code>noise_band="RED"</code> chooses it. Two sensors on one day (Sentinel-2A and 2B) stay two observations, as in FORCE.</p>
+<p><strong>Sentinel-1.</strong> A <code>.prm</code> with radar <code>SENSORS</code> (<code>S1AID</code>, <code>S1BID</code>...), <code>PRODUCT_TYPE_MAIN = SIG</code>, <code>PRODUCT_TYPE_QUALITY = NULL</code> and <code>INDEX</code> among <code>VV</code>, <code>VH</code>, <code>HH</code>, <code>HV</code> runs with <code>zeit.force_tsa</code> too. There is no QAI: an observation is dropped where any band the indices use is no data. The values are those of the files (FORCE defines no scale for them). Without <code>TARGET_SENSOR</code>, one sensor is its own target and several are <code>FULLP</code> (<code>VVVHP</code> if it is one of them). The TSS equals <code>force-higher-level</code>'s on a synthetic cube (<a href="../../benchmarks/vs-originals/#force-tsa">the comparison</a>).</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;"><code>.prm</code> parameter</th>
+<th style="text-align: left;"><code>load_force_ard</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>DIR_LOWER</code></td>
+<td style="text-align: left;"><code>root</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>FILE_TILE</code></td>
+<td style="text-align: left;"><code>tiles="tiles.til"</code> (or a list of <code>"X0069_Y0042"</code>)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>X_TILE_RANGE</code>, <code>Y_TILE_RANGE</code></td>
+<td style="text-align: left;"><code>x_tiles=(x0, x1)</code>, <code>y_tiles=(y0, y1)</code>, or <code>tiles=((x0, x1), (y0, y1))</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SENSORS</code></td>
+<td style="text-align: left;"><code>sensors=["SEN2A", "SEN2B"]</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>DATE_RANGE</code></td>
+<td style="text-align: left;"><code>start=</code>, <code>end=</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>DOY_RANGE</code></td>
+<td style="text-align: left;"><code>doy=(first, last)</code>; across the new year when <code>first &gt; last</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>DATE_IGNORE_LANDSAT_7</code></td>
+<td style="text-align: left;"><code>ignore_landsat7_after=</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>INDEX</code> (the bands it needs)</td>
+<td style="text-align: left;"><code>bands=</code> and the band the filter reads</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SCREEN_QAI</code>, <code>ABOVE_NOISE</code>, <code>BELOW_NOISE</code></td>
+<td style="text-align: left;"><code>flags=</code>, <code>above_noise=</code>, <code>below_noise=</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="writing-forces-file-names">Writing FORCE's file names<a class="headerlink" href="#writing-forces-file-names" title="Permanent link">&para;</a></h2>
+<p><a href="../../api/data/#save_force_tsa"><code>save_force_tsa</code></a> writes what Zeit computed as FORCE's higher-level TSA does: one folder per tile of the datacube, <code>&lt;DATE1&gt;-&lt;DATE2&gt;_&lt;DOY1&gt;-&lt;DOY2&gt;_HL_TSA_&lt;TARGET&gt;_&lt;INDEX&gt;_&lt;PRODUCT&gt;.tif</code>, int16 truncated as C's <code>(short)</code> with no data -9999, FORCE's band descriptions and metadata and its ZSTD tiles, and <code>datacube-definition.prj</code> in the root. The scripts and tools that read FORCE's output read these.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="n">cube</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">load_force_ard</span><span class="p">(</span><span class="s2">"level2"</span><span class="p">,</span> <span class="n">tiles</span><span class="o">=</span><span class="s2">"tiles.til"</span><span class="p">,</span> <span class="n">sensors</span><span class="o">=</span><span class="p">[</span><span class="s2">"SEN2A"</span><span class="p">,</span> <span class="s2">"SEN2B"</span><span class="p">],</span> <span class="n">bands</span><span class="o">=</span><span class="p">[</span><span class="s2">"RED"</span><span class="p">,</span> <span class="s2">"NIR"</span><span class="p">],</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>                           <span class="n">above_noise</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">below_noise</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="n">ndvi</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">compute_indices</span><span class="p">(</span><span class="n">cube</span> <span class="o">/</span> <span class="mi">10000</span><span class="p">,</span> <span class="p">[</span><span class="s2">"NDVI"</span><span class="p">])</span><span class="o">.</span><span class="n">sel</span><span class="p">(</span><span class="n">band</span><span class="o">=</span><span class="s2">"NDVI"</span><span class="p">)</span> <span class="o">*</span> <span class="mi">10000</span>     <span class="c1"># FORCE's scale</span>
+</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="n">tsi</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">interpolate</span><span class="p">(</span><span class="n">ndvi</span><span class="p">,</span> <span class="s2">"rbf"</span><span class="p">,</span> <span class="n">step</span><span class="o">=</span><span class="mi">16</span><span class="p">,</span> <span class="n">calendar</span><span class="o">=</span><span class="s2">"force"</span><span class="p">)</span>
+</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="n">fby</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">temporal_metrics</span><span class="p">(</span><span class="n">tsi</span><span class="p">,</span> <span class="p">[</span><span class="s2">"mean"</span><span class="p">],</span> <span class="n">by</span><span class="o">=</span><span class="s2">"year"</span><span class="p">)</span>
+</span><span id="__span-8-6"><a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a>
+</span><span id="__span-8-7"><a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a><span class="k">for</span> <span class="n">product</span><span class="p">,</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">((</span><span class="n">ndvi</span><span class="p">,</span> <span class="s2">"TSS"</span><span class="p">),</span> <span class="p">(</span><span class="n">tsi</span><span class="p">,</span> <span class="s2">"TSI"</span><span class="p">)):</span>
+</span><span id="__span-8-8"><a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a>    <span class="n">zeit</span><span class="o">.</span><span class="n">save_force_tsa</span><span class="p">(</span><span class="n">product</span><span class="p">,</span> <span class="s2">"higher"</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="n">name</span><span class="p">,</span> <span class="n">index</span><span class="o">=</span><span class="s2">"NDVI"</span><span class="p">,</span> <span class="n">grid</span><span class="o">=</span><span class="n">cube</span><span class="p">,</span> <span class="n">date_range</span><span class="o">=</span><span class="p">(</span><span class="s2">"2018-01-01"</span><span class="p">,</span> <span class="s2">"2022-12-31"</span><span class="p">))</span>
+</span><span id="__span-8-9"><a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a><span class="n">zeit</span><span class="o">.</span><span class="n">save_force_tsa</span><span class="p">(</span><span class="n">fby</span><span class="p">,</span> <span class="s2">"higher"</span><span class="p">,</span> <span class="n">index</span><span class="o">=</span><span class="s2">"NDVI"</span><span class="p">,</span> <span class="n">grid</span><span class="o">=</span><span class="n">cube</span><span class="p">,</span> <span class="n">metric</span><span class="o">=</span><span class="s2">"mean"</span><span class="p">,</span> <span class="n">date_range</span><span class="o">=</span><span class="p">(</span><span class="s2">"2018-01-01"</span><span class="p">,</span> <span class="s2">"2022-12-31"</span><span class="p">))</span>
+</span><span id="__span-8-10"><a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a><span class="n">zeit</span><span class="o">.</span><span class="n">save_force_tsa</span><span class="p">(</span><span class="n">zeit</span><span class="o">.</span><span class="n">linear_trend</span><span class="p">(</span><span class="n">fby</span><span class="o">.</span><span class="n">sel</span><span class="p">(</span><span class="n">metric</span><span class="o">=</span><span class="s2">"mean"</span><span class="p">)),</span> <span class="s2">"higher"</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="s2">"TRY"</span><span class="p">,</span> <span class="n">index</span><span class="o">=</span><span class="s2">"NDVI"</span><span class="p">,</span> <span class="n">grid</span><span class="o">=</span><span class="n">cube</span><span class="p">,</span>
+</span><span id="__span-8-11"><a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a>                    <span class="n">date_range</span><span class="o">=</span><span class="p">(</span><span class="s2">"2018-01-01"</span><span class="p">,</span> <span class="s2">"2022-12-31"</span><span class="p">))</span>
+</span></code></pre></div>
+<p><code>grid=cube</code> carries the datacube grid and the sensors (the file's <code>&lt;TARGET&gt;</code>: <code>SEN2L</code> for Sentinel-2A and 2B, <code>LNDLG</code> for several Landsat; <code>target=</code> sets it) because most Zeit functions drop the cube's <code>attrs</code>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">FORCE output</th>
+<th style="text-align: left;">Zeit</th>
+<th style="text-align: left;"><code>name</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_TSS</code>, <code>OUTPUT_NRT</code></td>
+<td style="text-align: left;">the index of <code>load_force_ard</code></td>
+<td style="text-align: left;"><code>TSS</code>, <code>NRT</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_TSI</code></td>
+<td style="text-align: left;"><code>interpolate</code></td>
+<td style="text-align: left;"><code>TSI</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_STM</code></td>
+<td style="text-align: left;"><code>temporal_metrics</code></td>
+<td style="text-align: left;"><code>STM</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_FBY</code> ... <code>OUTPUT_FBD</code></td>
+<td style="text-align: left;"><code>temporal_metrics(by="year" ...)</code></td>
+<td style="text-align: left;"><code>FBY</code>, <code>FBQ</code>, <code>FBM</code>, <code>FBW</code>, <code>FBD</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_TRY</code> ... <code>OUTPUT_TRD</code></td>
+<td style="text-align: left;"><code>linear_trend</code> of a fold</td>
+<td style="text-align: left;"><code>TRY</code>, <code>TRQ</code>, <code>TRM</code>, <code>TRW</code>, <code>TRD</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_CAY</code> ... <code>OUTPUT_CAD</code></td>
+<td style="text-align: left;"><code>cat</code> of a fold</td>
+<td style="text-align: left;"><code>CAY</code>, <code>CAQ</code>, <code>CAM</code>, <code>CAW</code>, <code>CAD</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_POL</code></td>
+<td style="text-align: left;"><code>polar_metrics</code></td>
+<td style="text-align: left;"><code>POL</code> (a file per metric)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_TRO</code>, <code>OUTPUT_CAO</code></td>
+<td style="text-align: left;"><code>linear_trend</code>, <code>cat</code> of a polar metric</td>
+<td style="text-align: left;"><code>TRO</code>, <code>CAO</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_PCT</code></td>
+<td style="text-align: left;"><code>polar_coordinates</code></td>
+<td style="text-align: left;"><code>PCX</code>, <code>PCY</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>FORCE's calendar.</strong> FORCE counts 365 days a year: 29 February and 1 March are the same day, and its 16-day grid steps over that calendar. <code>zeit.interpolate(step=16)</code> steps in real days by default, so from the first 29 February its dates and values are not FORCE's (on the Sentinel-2A comparison cube only 50 of 114 dates coincide, and the 64 after 29 February 2020 are 2.6% equal). To reproduce FORCE's TSI use <code>zeit.interpolate(ndvi, "rbf", step=16, calendar="force")</code>: the observations and the grid are counted in FORCE's days and the dates are the ones FORCE writes (never a 29 February), 114 of 114 dates and every value equal or within 1 (the RBF's rounding). The result is marked <code>calendar="force"</code> in its <code>attrs</code>, and <code>zeit.polar_metrics</code> and <code>zeit.polar_coordinates</code> read it from there (their <code>calendar=</code> argument says it when the attribute is lost, e.g. after going through numpy): the steps of that TSI are regular in FORCE's days, not in real days. <code>temporal_metrics(by=...)</code> needs no argument: it already counts the day of the year, the week and the month as FORCE does (29 February is day 60).</p>
+<h2 id="from-a-force-prm-to-zeit">From a FORCE <code>.prm</code> to Zeit<a class="headerlink" href="#from-a-force-prm-to-zeit" title="Permanent link">&para;</a></h2>
+<p>A <code>++PARAM_TSA_START++</code> parameter file runs as it is, tile by tile, with the names FORCE gives its files:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="n">report</span> <span class="o">=</span> <span class="n">zeit</span><span class="o">.</span><span class="n">force_tsa</span><span class="p">(</span><span class="s2">"tsa.prm"</span><span class="p">,</span> <span class="n">n_jobs</span><span class="o">=</span><span class="mi">8</span><span class="p">)</span>        <span class="c1"># DIR_LOWER is read, DIR_HIGHER is written</span>
+</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="nb">print</span><span class="p">(</span><span class="n">report</span><span class="p">)</span>                                        <span class="c1"># tiles done, skipped, empty and failed; the files; the seconds</span>
+</span></code></pre></div>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>zeit<span class="w"> </span>force-tsa<span class="w"> </span>tsa.prm<span class="w"> </span>--jobs<span class="w"> </span><span class="m">8</span><span class="w">                      </span><span class="c1"># the same; the exit code is 1 when a tile failed</span>
+</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>zeit<span class="w"> </span>force-tsa<span class="w"> </span>tsa.prm<span class="w"> </span>--dry-run<span class="w">                     </span><span class="c1"># what it would do, and write nothing</span>
+</span><span id="__span-10-3"><a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a>zeit<span class="w"> </span>force-tsa<span class="w"> </span>tsa.prm<span class="w"> </span>--tiles<span class="w"> </span>X0069_Y0042<span class="w"> </span>--overwrite
+</span></code></pre></div>
+<p>What <code>zeit.force_tsa</code> does is what this page describes, in the order of FORCE's <code>tsa-hl.c</code>, with the public functions: <a href="../../api/data/#load_force_ard"><code>load_force_ard</code></a> (the tile, the quality screening, the noise filter), the index of <code>INDEX</code> (the 16-bit arithmetic of FORCE's <code>index-compute-hl.c</code>: <code>zeit.force_index</code>), <a href="../../api/preprocessing/#interpolate"><code>interpolate</code></a> with <code>calendar="force"</code>, <a href="../../api/time-series/#temporal_metrics"><code>temporal_metrics</code></a>, <a href="../../api/time-series/#linear_trend"><code>linear_trend</code></a>, <a href="../../api/time-series/#cat"><code>cat</code></a>, <a href="../../api/time-series/#polar_metrics"><code>polar_metrics</code></a>, <a href="../../api/time-series/#polar_coordinates"><code>polar_coordinates</code></a> and <a href="../../api/preprocessing/#standardize"><code>standardize</code></a>, and <a href="../../api/data/#save_force_tsa"><code>save_force_tsa</code></a> for the files. The file is read and checked first (<code>zeit.read_force_prm</code>, <code>zeit.plan_force_tsa</code>): a parameter Zeit cannot run is refused <strong>by name, all at once, before a file is written</strong>. <code>dry_run=True</code> prints the plan: the call chain of a tile and the files, for example <code>INTERPOLATE = RBF</code> with the folds of the mean:</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>cube = zeit.load_force_ard(root='ard', sensors=['SEN2A'], start='2018-01-01', end='2022-12-31', doy=(1, 365), bands=['RED', 'NIR'], ..., tiles=[tile])
+</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>  Index NDVI: (NIR - RED) / (NIR + RED) x 10000, no data where the sum is 0 or |value| &gt; 1 (index_differenced)
+</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a>    tss = force_index(cube, name='NDVI', kind='differenced', bands=['NIR', 'RED'])   # cast to int16 as FORCE stores it
+</span><span id="__span-11-4"><a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a>    zeit.save_force_tsa(tss, root='higher', name='TSS', index='NDVI', ..., tiles=[tile])
+</span><span id="__span-11-5"><a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a>    tsi = zeit.interpolate(tss, method='rbf', step=16, start='2018-01-01', end='2022-12-31', calendar='force', sigma=[8.0, 16.0, 32.0], cutoff=0.95)
+</span><span id="__span-11-6"><a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a>    fold_year = zeit.temporal_metrics(tsi, metrics=['mean'], by='year', nodata=None)
+</span><span id="__span-11-7"><a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a>    zeit.save_force_tsa(fold_year, root='higher', name='FBY', index='NDVI', ..., metric='mean')
+</span><span id="__span-11-8"><a id="__codelineno-11-8" name="__codelineno-11-8" href="#__codelineno-11-8"></a>    ...
+</span><span id="__span-11-9"><a id="__codelineno-11-9" name="__codelineno-11-9" href="#__codelineno-11-9"></a>    -&gt; 6 files per tile: TSS, FBY, FBQ, FBM, FBW, FBD
+</span></code></pre></div>
+<p><strong>Blocks.</strong> A tile is not held in memory: the reader is lazy, and each product is computed on a window of rows and columns (a block: <code>CHUNK_SIZE</code>, rounded up to the 256 pixels of the files, and made smaller until it fits the memory, <code>max_memory=</code> or a third of what is free up to 4 GiB) and written to its window of the file. The files are written under <code>&lt;name&gt;.part</code> and renamed when the tile is complete, so that a file with FORCE's name is never half-written. <strong>A tile that failed leaves nothing</strong> (no <code>.part</code>, no marker) and does not stop the others (<code>READ_ERROR_PRIMARY = STOP</code> does). A finished tile has a marker (<code>.zeit-force-tsa-&lt;hash of the parameters&gt;.json</code>) next to its files: a second run skips it, <code>overwrite=True</code> redoes it, and files of a tile that this parameter file did not finish are never replaced unless <code>overwrite=True</code>.</p>
+<p><strong>Folds and the periods.</strong> FORCE writes the periods <code>DOY_RANGE</code> covers (a month, a quarter, a week or a day that has none of its days in the range is not written; <code>min &gt; max</code> wraps the year) and one year for each year of <code>DATE_RANGE</code>; the executor writes exactly those. A period with no observation is no data, and <code>NUM</code> is 0 there as FORCE writes it. A period with one value has a standard deviation, skewness and kurtosis of 0/0, which FORCE writes as 0; the executor writes 0 there too (the plain <code>temporal_metrics</code> gives <code>NaN</code>).</p>
+<p><strong><code>INTERPOLATE = NONE</code>.</strong> FORCE copies the series into the TSI (<code>interpolate_none</code>): the TSI is the TSS, with the band names a TSI has (<code>YYYYMMDD</code>, no sensor).</p>
+<p><strong>The 16 bits.</strong> FORCE keeps the index, the TSI and the folds as 16-bit integers, and what is computed from them (the folds from the TSI, the trends from the folds, the polar metrics from the TSI, the trend of those from the metrics) reads the integers, truncated toward zero. The executor does the same: every one of those steps is cut to 16 bits before the next one reads it, and the trends read the polar metrics as FORCE does, the dates in continuous days.</p>
+<p><strong>Files of an older FORCE.</strong> A <code>.prm</code> written for a FORCE before 3.11 usually lacks keys that 3.11 added, and FORCE 3.11 refuses it ("parameter X was not set"). Zeit reads it, gives the missing keys FORCE's template defaults and lists them in a warning; the keys of the older FORCE (<code>LSP</code>, <code>BLOCK_SIZE</code>, ...) are accepted while they ask for no product. Five such files of a real project run this way and give FORCE's products (<a href="../../benchmarks/vs-originals/#the-executor-against-force-higher-level">the comparison</a>).</p>
+<h3 id="what-each-parameter-does">What each parameter does<a class="headerlink" href="#what-each-parameter-does" title="Permanent link">&para;</a></h3>
+<p><code>runs</code>: Zeit runs it. <code>refused</code>: the file is not run and the error names the key (only when it is set to something that matters: <code>ADAPTIVE_RANGE = FALSE</code> is not refused). <code>ignored</code>: read, checked and without effect on the products. The table is the one of <code>zeit.force_prm.parameter_table()</code>.</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">Key</th>
+<th style="text-align: left;">Zeit</th>
+<th style="text-align: left;">FORCE's default</th>
+<th style="text-align: left;">What Zeit does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>DIR_LOWER</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;">(required)</td>
+<td style="text-align: left;">root of zeit.load_force_ard (the ARD datacube)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>DIR_HIGHER</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;">(required)</td>
+<td style="text-align: left;">root of zeit.save_force_tsa (created if needed)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>DIR_PROVENANCE</code></td>
+<td style="text-align: left;">ignored</td>
+<td style="text-align: left;"><code>NULL</code></td>
+<td style="text-align: left;">FORCE writes the list of the input files there; Zeit writes no provenance file</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>DIR_MASK</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>NULL</code></td>
+<td style="text-align: left;">the analysis mask (a binary raster per tile) is not applied</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>BASE_MASK</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>NULL</code></td>
+<td style="text-align: left;">the analysis mask is not applied (only read with DIR_MASK)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>READ_ERROR_MASK</code></td>
+<td style="text-align: left;">ignored</td>
+<td style="text-align: left;"><code>SKIP</code></td>
+<td style="text-align: left;">only about the analysis mask (DIR_MASK), which Zeit refuses</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_FORMAT</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>GTiff</code></td>
+<td style="text-align: left;">save_force_tsa writes FORCE's GTiff (ZSTD, predictor 2, BigTIFF, 256 x 256 blocks)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>FILE_OUTPUT_OPTIONS</code></td>
+<td style="text-align: left;">ignored</td>
+<td style="text-align: left;"><code>NULL</code></td>
+<td style="text-align: left;">GDAL options file, only read with OUTPUT_FORMAT = CUSTOM, which Zeit refuses</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_INITIALIZE</code></td>
+<td style="text-align: left;">ignored</td>
+<td style="text-align: left;"><code>TRUE</code></td>
+<td style="text-align: left;">FORCE pre-fills sparse outputs; Zeit writes each whole file</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_EXPLODE</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">one file per band is not written (save_force_tsa writes the multi-band files)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_SUBFOLDERS</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">save_force_tsa(subfolders=)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>FAIL_IF_EMPTY</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">a tile that reads no observation is an error instead of a warning (the executor)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>NTHREAD_READ</code></td>
+<td style="text-align: left;">ignored</td>
+<td style="text-align: left;"><code>8</code></td>
+<td style="text-align: left;">Zeit reads through dask under the threads of n_jobs</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>NTHREAD_COMPUTE</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>22</code></td>
+<td style="text-align: left;">an upper bound of n_jobs: the executor uses min(n_jobs, NTHREAD_COMPUTE) and Zeit's thread cap applies</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>NTHREAD_WRITE</code></td>
+<td style="text-align: left;">ignored</td>
+<td style="text-align: left;"><code>4</code></td>
+<td style="text-align: left;">save_force_tsa writes tile by tile under n_jobs</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>STREAMING</code></td>
+<td style="text-align: left;">ignored</td>
+<td style="text-align: left;"><code>TRUE</code></td>
+<td style="text-align: left;">FORCE's read/compute/write overlap; the executor schedules its own</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>PRETTY_PROGRESS</code></td>
+<td style="text-align: left;">ignored</td>
+<td style="text-align: left;"><code>TRUE</code></td>
+<td style="text-align: left;">how FORCE prints its progress</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>X_TILE_RANGE</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>0 0</code></td>
+<td style="text-align: left;">x_tiles= of load_force_ard (with FILE_TILE the tiles must pass both)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>Y_TILE_RANGE</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>0 0</code></td>
+<td style="text-align: left;">y_tiles= of load_force_ard</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>FILE_TILE</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>NULL</code></td>
+<td style="text-align: left;">tiles= of load_force_ard (the .til allow-list)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>CHUNK_SIZE</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>NULL</code></td>
+<td style="text-align: left;">the executor's block size (only memory: the results do not depend on it)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>RESOLUTION</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>10.0</code></td>
+<td style="text-align: left;">must be the pixel size of the ARD (checked when it runs); FORCE would resample (nearest)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>REDUCE_PSF</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">the point-spread-function degradation of finer data to RESOLUTION is not implemented</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>USE_L2_IMPROPHE</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">the ImproPhe-enhanced Level 2 products are not read</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SENSORS</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;">(required)</td>
+<td style="text-align: left;">sensors= of load_force_ard (sensors of FORCE's sensors.json, optical or radar, not both)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>TARGET_SENSOR</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>NULL</code></td>
+<td style="text-align: left;">target= of save_force_tsa (the <TARGET> of the file names); derived from SENSORS when missing</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>PRODUCT_TYPE_MAIN</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>BOA</code></td>
+<td style="text-align: left;">product= of load_force_ard (the files with this in their names; radar ARD is SIG)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>PRODUCT_TYPE_QUALITY</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>QAI</code></td>
+<td style="text-align: left;">quality= of load_force_ard (NULL: no quality file, only the no data of the files)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>READ_ERROR_PRIMARY</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>SKIP</code></td>
+<td style="text-align: left;">SKIP: a tile that fails is reported and the batch goes on; STOP: the batch stops</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SPECTRAL_ADJUST</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">zeit.spectral_adjust after the filters, as FORCE</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SCREEN_QAI</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>NODATA CLOUD_OPAQUE CLOUD_BUFFER CLOUD_CIRRUS CLOUD_SHADOW SNOW SUBZERO SATURATION</code></td>
+<td style="text-align: left;">flags= of load_force_ard (zeit.qa_mask(..., 'force', flags=))</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>ABOVE_NOISE</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>0.0</code></td>
+<td style="text-align: left;">above_noise= of load_force_ard (zeit.screen_noise)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>BELOW_NOISE</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>0.0</code></td>
+<td style="text-align: left;">below_noise= of load_force_ard (zeit.screen_noise)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>DATE_RANGE</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;">(required)</td>
+<td style="text-align: left;">start=/end= of load_force_ard; start/end of the TSI grid; the file names</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>DOY_RANGE</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>1 365</code></td>
+<td style="text-align: left;">doy= of load_force_ard; the file names</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>DATE_IGNORE_LANDSAT_7</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>2099-12-31</code></td>
+<td style="text-align: left;">ignore_landsat7_after= of load_force_ard</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>INDEX</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;">(required)</td>
+<td style="text-align: left;">the index of FORCE's indices.json (INDEX_TABLE) or a band of the sensors; one chain per index</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>STANDARDIZE_TSS</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>NONE</code></td>
+<td style="text-align: left;">zeit.standardize of the written TSS</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_TSS</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">TSS of save_force_tsa</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>FILE_ENDMEM</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>NULL</code></td>
+<td style="text-align: left;">FORCE's SMA (an endmember file, shade normalization) is not reproduced; INDEX = SMA is refused</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SMA_SUM_TO_ONE</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>TRUE</code></td>
+<td style="text-align: left;">SMA is not reproduced</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SMA_NON_NEG</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>TRUE</code></td>
+<td style="text-align: left;">SMA is not reproduced</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SMA_SHD_NORM</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>TRUE</code></td>
+<td style="text-align: left;">SMA is not reproduced</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>SMA_ENDMEMBER</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>1</code></td>
+<td style="text-align: left;">SMA is not reproduced</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_RMS</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">SMA is not reproduced</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>INTERPOLATE</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>NONE</code></td>
+<td style="text-align: left;">zeit.interpolate(method=, calendar='force'); NONE: the TSI is the TSS</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>MOVING_MAX</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>16</code></td>
+<td style="text-align: left;">window= of interpolate (INTERPOLATE = MOVING)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>RBF_SIGMA</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>8 16 32</code></td>
+<td style="text-align: left;">sigma= of interpolate (INTERPOLATE = RBF; Zeit needs them increasing)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>RBF_CUTOFF</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>0.95</code></td>
+<td style="text-align: left;">cutoff= of interpolate (Zeit needs it above 0)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>HARMONIC_TREND</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>TRUE</code></td>
+<td style="text-align: left;">trend= of interpolate (INTERPOLATE = HARMONIC)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>HARMONIC_MODES</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>3</code></td>
+<td style="text-align: left;">modes= of interpolate (INTERPOLATE = HARMONIC)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>HARMONIC_FIT_RANGE</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>2015-01-01 2017-12-31</code></td>
+<td style="text-align: left;">fit= of interpolate; where the NRT starts</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_NRT</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">NRT of save_force_tsa: the TSS minus the harmonic prediction after the fit range</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>INT_DAY</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>16</code></td>
+<td style="text-align: left;">step= of interpolate</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>STANDARDIZE_TSI</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>NONE</code></td>
+<td style="text-align: left;">zeit.standardize of the written TSI</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_TSI</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">TSI of save_force_tsa</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>FILE_PYTHON</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>NULL</code></td>
+<td style="text-align: left;">Python user-defined functions are not run (refused with OUTPUT_PYP = TRUE; FORCE itself ignores the file otherwise, with a warning)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>PYTHON_TYPE</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>PIXEL</code></td>
+<td style="text-align: left;">Python user-defined functions are not run</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_PYP</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">Python user-defined functions are not run</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>FILE_RSTATS</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>NULL</code></td>
+<td style="text-align: left;">R user-defined functions are not run (refused with OUTPUT_RSP = TRUE; FORCE itself ignores the file otherwise, with a warning)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>RSTATS_TYPE</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>PIXEL</code></td>
+<td style="text-align: left;">R user-defined functions are not run</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_RSP</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">R user-defined functions are not run</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_STM</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">STM of save_force_tsa</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>STM</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>Q25 Q50 Q75 AVG STD</code></td>
+<td style="text-align: left;">metrics= of temporal_metrics, in this order</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>FOLD_TYPE</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>AVG</code></td>
+<td style="text-align: left;">the statistic of temporal_metrics(by=) (trend and change of SKW or KRT folds are refused)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>STANDARDIZE_FOLD</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>NONE</code></td>
+<td style="text-align: left;">zeit.standardize of the written folds</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_FBY</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">FBY of save_force_tsa (temporal_metrics by period of the TSI)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_FBQ</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">FBQ of save_force_tsa (temporal_metrics by period of the TSI)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_FBM</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">FBM of save_force_tsa (temporal_metrics by period of the TSI)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_FBW</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">FBW of save_force_tsa (temporal_metrics by period of the TSI)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_FBD</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">FBD of save_force_tsa (temporal_metrics by period of the TSI)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_TRY</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">TRY of save_force_tsa (zeit.linear_trend of the fold)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_TRQ</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">TRQ of save_force_tsa (zeit.linear_trend of the fold)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_TRM</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">TRM of save_force_tsa (zeit.linear_trend of the fold)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_TRW</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">TRW of save_force_tsa (zeit.linear_trend of the fold)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_TRD</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">TRD of save_force_tsa (zeit.linear_trend of the fold)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_CAY</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">CAY of save_force_tsa (zeit.cat of the fold)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_CAQ</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">CAQ of save_force_tsa (zeit.cat of the fold)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_CAM</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">CAM of save_force_tsa (zeit.cat of the fold)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_CAW</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">CAW of save_force_tsa (zeit.cat of the fold)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_CAD</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">CAD of save_force_tsa (zeit.cat of the fold)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>POL_START_THRESHOLD</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>0.2</code></td>
+<td style="text-align: left;">start= of polar_metrics</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>POL_MID_THRESHOLD</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>0.5</code></td>
+<td style="text-align: left;">mid= of polar_metrics</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>POL_END_THRESHOLD</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>0.8</code></td>
+<td style="text-align: left;">end= of polar_metrics</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>POL_ADAPTIVE</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>TRUE</code></td>
+<td style="text-align: left;">adaptive= of polar_metrics</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>POL</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>VSS VPS VES VSA RMR IGS</code></td>
+<td style="text-align: left;">metrics= of polar_metrics</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>STANDARDIZE_POL</code></td>
+<td style="text-align: left;">ignored</td>
+<td style="text-align: left;"><code>NONE</code></td>
+<td style="text-align: left;">FORCE 3.11.00 reads it and never uses it (standardize-hl.c standardizes TSS, TSI and the folds only); Zeit does the same</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_PCT</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">PCX and PCY of save_force_tsa (zeit.polar_coordinates)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_POL</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;"><METRIC>-POL of save_force_tsa</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_TRO</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;"><METRIC>-TRO of save_force_tsa (zeit.linear_trend of each polar metric)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_CAO</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;"><METRIC>-CAO of save_force_tsa (zeit.cat of each polar metric)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>TREND_TAIL</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>TWO</code></td>
+<td style="text-align: left;">tail= of linear_trend and cat</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>TREND_CONF</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>0.95</code></td>
+<td style="text-align: left;">conf= of linear_trend and cat (Zeit needs it between 0 and 1, exclusive)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>CHANGE_PENALTY</code></td>
+<td style="text-align: left;">runs</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">penalty= of cat</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>ADAPTIVE_RANGE</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>FALSE</code></td>
+<td style="text-align: left;">the per-pixel adaptive date range is not implemented</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>DIR_ADAPTIVE_RANGE</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>NULL</code></td>
+<td style="text-align: left;">the adaptive date range is not implemented</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>BASE_ADAPTIVE_RANGE</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>NULL NULL</code></td>
+<td style="text-align: left;">the adaptive date range is not implemented</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>ADAPTIVE_RANGE_NODATA</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>-9999</code></td>
+<td style="text-align: left;">the adaptive date range is not implemented</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>ADAPTIVE_START</code></td>
+<td style="text-align: left;">refused</td>
+<td style="text-align: left;"><code>736571</code></td>
+<td style="text-align: left;">the adaptive date range is not implemented</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>READ_ERROR_SECONDARY</code></td>
+<td style="text-align: left;">ignored</td>
+<td style="text-align: left;"><code>SKIP</code></td>
+<td style="text-align: left;">only about the secondary input of the adaptive date range</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>BLOCK_SIZE</code></td>
+<td style="text-align: left;">old key</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>LSP</code></td>
+<td style="text-align: left;">old key</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>LSP_DOY_PREV_YEAR</code></td>
+<td style="text-align: left;">old key</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>LSP_DOY_NEXT_YEAR</code></td>
+<td style="text-align: left;">old key</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>LSP_HEMISPHERE</code></td>
+<td style="text-align: left;">old key</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>LSP_N_SEGMENT</code></td>
+<td style="text-align: left;">old key</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>LSP_AMP_THRESHOLD</code></td>
+<td style="text-align: left;">old key</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>LSP_MIN_VALUE</code></td>
+<td style="text-align: left;">old key</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>LSP_MIN_AMPLITUDE</code></td>
+<td style="text-align: left;">old key</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>STANDARDIZE_LSP</code></td>
+<td style="text-align: left;">old key</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">a key of FORCE before 3.11, not in 3.11.00: accepted while no LSP product is asked for</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_LSP</code></td>
+<td style="text-align: left;">old key</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">a key of FORCE before 3.11: FALSE is accepted, TRUE is refused</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_SPL</code></td>
+<td style="text-align: left;">old key</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">a key of FORCE before 3.11: FALSE is accepted, TRUE is refused</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_TRP</code></td>
+<td style="text-align: left;">old key</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">a key of FORCE before 3.11: FALSE is accepted, TRUE is refused</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>OUTPUT_CAP</code></td>
+<td style="text-align: left;">old key</td>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">a key of FORCE before 3.11: FALSE is accepted, TRUE is refused</td>
+</tr>
+</tbody>
+</table>
+<h3 id="what-is-refused-and-why">What is refused and why<a class="headerlink" href="#what-is-refused-and-why" title="Permanent link">&para;</a></h3>
+<p>The analysis mask (<code>DIR_MASK</code>), <code>OUTPUT_EXPLODE</code>, formats other than <code>GTiff</code>, <code>REDUCE_PSF</code>, <code>USE_L2_IMPROPHE</code>, products other than <code>BOA</code> and <code>QAI</code>, the spectral mixture analysis (<code>INDEX = SMA</code>, <code>OUTPUT_RMS</code>), the Python and R user-defined functions (when an output of them is asked), the adaptive date range, the indices of FORCE's table that Zeit has not validated against it (<code>ARVI</code>, <code>SARVI</code>, <code>EVI2</code>, the kernelized, continuum-removal, red-edge and ratio ones), an <code>RBF_SIGMA</code> Zeit's interpolation does not take (it needs them increasing) or an <code>RBF_CUTOFF</code> of 0, a <code>TREND_CONF</code> outside 0 and 1, the trend and change of a skewness or kurtosis fold, and <code>SPECTRAL_ADJUST</code> with Sentinel-2 and Landsat or MODIS together (FORCE keeps the union of their bands). A file FORCE itself would refuse (a sensor it does not know, a range that is not a range) is an error of the same kind. Each is refused with the key and the reason, <strong>never run as something else</strong>.</p>
+<h3 id="known-differences">Known differences<a class="headerlink" href="#known-differences" title="Permanent link">&para;</a></h3>
+<p>The executor's products are the public functions' results, and the differences from FORCE's files are the ones of those functions above; <code>benchmarks/vs_originals/force_tsa_run.py</code> runs the files of the benchmark folders (FORCE's own <code>.prm</code>) and compares each of FORCE's files with Zeit's (<a href="../../benchmarks/vs-originals/#the-executor-against-force-higher-level">the result</a>):</p>
+<ul>
+<li>the tail of the RBF is within 1 of FORCE's TSI in about 0.01% of the values, and what multiplies a TSI value (the z-score of a series with a small standard deviation, the skewness and kurtosis times 1000) shows it as a few larger differences; in the 1-2% of the pixels where a TSI band differs by 1, a polar metric can cross its threshold a step apart, and its trend and change follow;</li>
+<li>where FORCE finds no season it writes 0 in every polar metric, Zeit no data, and FORCE's trend and change of the polar metrics fit over those zeros;</li>
+<li>the change with <code>CHANGE_PENALTY = TRUE</code> picks another step where Zeit's corrected comparison does (by design);</li>
+<li>the polar metrics: <code>DPV</code> without <code>POL_ADAPTIVE</code> is 0 (FORCE writes <code>-DPY</code>, and the trend and change read that as FORCE does), a series that does not start on 1 January has seasons FORCE does not find, and the change of the nine polar dates is in continuous days, which FORCE rescales in the bands the table of <a href="#writing-forces-file-names">Writing FORCE's file names</a> lists.</li>
+</ul>
+<h2 id="differences-from-force">Differences from FORCE<a class="headerlink" href="#differences-from-force" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Floats, not int16.</strong> FORCE scales its outputs by 10000 and rounds; Zeit returns floats (<code>rsq</code> from 0 to 1, <code>kurtosis</code> as is). Rounded, the values equal FORCE's to within 1 in all the comparisons below.</li>
+<li><strong>Student's t is exact.</strong> FORCE iterates Hill's approximation for the critical value of the trend's test; Zeit tables the exact quantile.</li>
+<li><strong>The CAT penalty is corrected.</strong> FORCE compares a candidate's penalized drop with the best one's unpenalized drop; Zeit compares penalized with penalized.</li>
+<li><strong>CSO over k intervals, and the last window.</strong> FORCE mixes the number of observations with the number of intervals in its standard deviation, skewness, kurtosis and quantiles, and drops the last window when it starts in the month the range ends in; Zeit takes every statistic over the same intervals and keeps the window.</li>
+<li><strong>Constant series.</strong> <code>skew</code> and <code>kurtosis</code> are NaN where FORCE leaves them undefined.</li>
+<li><strong>Polar metrics.</strong> The dates count from 1 January of each season's year (FORCE counts continuous days from the first year's), so a trend along <code>year</code> is the change per year; what FORCE leaves undefined and writes as 0 (a season whose total is zero) is <code>NaN</code>; <code>DPV</code> is 0 without <code>adaptive</code>, where FORCE writes <code>-DPY</code>.</li>
+<li><strong>A harmonic pixel that does not converge.</strong> The robust fit can cycle without settling; such a pixel is left out of the comparison with FORCE.</li>
+</ul>
+<details class="info">
+<summary>Validation</summary>
+<p>Against FORCE 3.11.00 on 10,000 pixels, the metrics, folds, standardization, linear and moving interpolation and the harmonic fit to part of the series are equal; the RBF and the full harmonic are within 1 of FORCE's int16, and the 39 polar metrics are equal. The mask of <code>screen_noise</code> (<code>arithmetic="force"</code>) equals the C of FORCE 3.11.00 in 20000 of 20000 series. See <a href="../../benchmarks/vs-originals/#force-tsa">Against the Original Implementations</a>.</p>
+</details>
+<h2 id="references">References<a class="headerlink" href="#references" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Frantz, D. (2019). FORCE—Landsat + Sentinel-2 Analysis Ready Data and Beyond. <em>Remote Sensing</em>, 11, 1124. <a href="https://doi.org/10.3390/rs11091124">doi:10.3390/rs11091124</a></li>
+<li>Schwieder, M., Leitão, P. J., da Cunha Bustamante, M. M., Ferreira, L. G., Rabe, A., &amp; Hostert, P. (2016). Mapping Brazilian savanna vegetation gradients with Landsat time series. <em>International Journal of Applied Earth Observation and Geoinformation</em>, 52, 361-370.</li>
+<li>Zhu, Z., Woodcock, C. E., Holden, C., &amp; Yang, Z. (2015). Generating synthetic Landsat images based on all available Landsat data: Predicting Landsat surface reflectance at any given time. <em>Remote Sensing of Environment</em>, 162, 67-83. <a href="https://doi.org/10.1016/j.rse.2015.02.009">doi:10.1016/j.rse.2015.02.009</a></li>
+<li>Müller, H., Rufin, P., Griffiths, P., Barros Siqueira, A. J., &amp; Hostert, P. (2015). Mining dense Landsat time series for separating cropland and pasture in a heterogeneous Brazilian savanna landscape. <em>Remote Sensing of Environment</em>, 156, 490-499.</li>
+<li>Hird, J. N., Castilla, G., McDermid, G. J., &amp; Bueno, I. T. (2016). A simple transformation for visualizing non-seasonal landscape change from dense time series of satellite data. <em>IEEE Journal of Selected Topics in Applied Earth Observations and Remote Sensing</em>, 9, 3372-3383.</li>
+<li>Ernst, S., Lymburner, L., &amp; Sixsmith, J. (2018). Implications of pixel quality flags on the observation density of a continental Landsat archive. <em>Remote Sensing</em>, 10, 1570.</li>
+<li>Brooks, B.-G. J., Lee, D. C., Pomara, L. Y., &amp; Hargrove, W. W. (2020). Monitoring broadscale vegetational diversity and change across North American landscapes using land surface phenology. <em>Forests</em>, 11(6), 606. <a href="https://doi.org/10.3390/f11060606">doi:10.3390/f11060606</a> (the polar metrics, as FORCE's <code>polar-hl.c</code> implements them).</li>
+<li>Alken, P., et al. GNU Scientific Library, <code>multifit/multirobust.c</code> (the bisquare IRLS of the harmonic fit).</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../mann_kendall/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Trend Analysis (Mann-Kendall)">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                Trend Analysis (Mann-Kendall)
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../regional-trends/" class="md-footer__link md-footer__link--next" aria-label="Next: Regional Trends (PARTS)">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Regional Trends (PARTS)
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Zeit is free software released under the GPL-3.0-or-later license.
+    </div>
+  
+  
+</div>
+      
+        
+<div class="md-social">
+  
+    
+    
+    
+    
+    <a href="https://github.com/sacridini/zeit-cdts" target="_blank" rel="noopener" title="Zeit on GitHub" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+    </a>
+  
+    
+    
+    
+    
+    <a href="https://pypi.org/project/zeit-cdts/" target="_blank" rel="noopener" title="Zeit on PyPI" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.8 200.5c-7.7-30.9-22.3-54.2-53.4-54.2h-40.1v47.4c0 36.8-31.2 67.8-66.8 67.8H172.7c-29.2 0-53.4 25-53.4 54.3v101.8c0 29 25.2 46 53.4 54.3 33.8 9.9 66.3 11.7 106.8 0 26.9-7.8 53.4-23.5 53.4-54.3v-40.7H226.2v-13.6h160.2c31.1 0 42.6-21.7 53.4-54.2 11.2-33.5 10.7-65.7 0-108.6M286.2 444.7a20.4 20.4 0 1 1 0-40.7 20.4 20.4 0 1 1 0 40.7M167.8 248.1h106.8c29.7 0 53.4-24.5 53.4-54.3V91.9c0-29-24.4-50.7-53.4-55.6-35.8-5.9-74.7-5.6-106.8.1-45.2 8-53.4 24.7-53.4 55.6v40.7h106.9v13.6h-147c-31.1 0-58.3 18.7-66.8 54.2-9.8 40.7-10.2 66.1 0 108.6 7.6 31.6 25.7 54.2 56.8 54.2H101v-48.8c0-35.3 30.5-66.4 66.8-66.4m-6.6-183.4a20.4 20.4 0 1 1 0 40.8 20.4 20.4 0 1 1 0-40.8"/></svg>
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+      <div class="md-progress" data-md-component="progress" role="progressbar"></div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.tabs.sticky", "navigation.sections", "navigation.indexes", "navigation.top", "navigation.footer", "navigation.instant", "navigation.instant.progress", "navigation.path", "toc.follow", "search.suggest", "search.highlight", "search.share", "content.code.copy", "content.code.annotate", "content.tabs.link", "content.tooltips", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="../../javascripts/mathjax.js"></script>
+      
+        <script src="../../javascripts/charts.js"></script>
+      
+        <script src="https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js"></script>
+      
+    
+  </body>
+</html>
