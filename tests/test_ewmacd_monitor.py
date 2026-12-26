@@ -75,6 +75,71 @@ def assert_same_bytes(a, b):
         assert a[key].tobytes() == b[key].tobytes(), key
 
 
+def latest_episode(flags, dates, k0):
+    """The most recent episode of loss by the batch's flags (pixels, prefix) from column k0 on: from
+    a negative flag to the first back at 0 or above -> first date, end (0 while open), severity."""
+    n = len(flags)
+    date, end, severity = np.zeros(n, int), np.zeros(n, int), np.full(n, np.nan)
+    for j in range(k0, flags.shape[1]):
+        f = flags[:, j]
+        opened = (date > 0) & (end == 0)
+        new, more = (f < 0) & ~opened, (f < 0) & opened
+        severity[more] = np.minimum(severity[more], f[more])
+        severity[new], date[new], end[new] = f[new], dates[j], 0
+        end[(f >= 0) & opened] = dates[j]
+    return date, end, severity
+
+
+def pending_losses(values, cal, train, kw):
+    """The loss still too short to count after each prefix, from persistence's definition alone:
+    with flags of persistence 1, the trailing run of one sign in the chart, negative, shorter than
+    `persistence`, the last run that lasted not negative, in a chart of more than 3 dates. ->
+    (pixels, prefix length + 1) of its first date (0 without) and length."""
+    years, doys, times, dates = cal
+    persistence = kw.get("persistence", 3)
+    first = np.zeros((len(values), len(dates) + 1), int)
+    length = np.zeros_like(first)
+    for i, v in enumerate(values):
+        e = M.ewmacd_pixel(v, years, doys, times, *train, **dict(kw, persistence=1))
+        charted, run, sign, since, lasting, count = e["charted"], 0, None, 0, 0.0, 0
+        for k in range(len(dates)):
+            if charted[k]:
+                flag = e["flags"][k]
+                count += 1
+                if np.sign(flag) != sign:
+                    run, sign, since = 0, np.sign(flag), dates[k]
+                run += 1
+                if run >= persistence:
+                    lasting = flag
+            if count > 3 and sign < 0 and run < persistence and lasting >= 0:
+                first[i, k + 1], length[i, k + 1] = since, run
+    return first, length
+
+
+def assert_is_latest(state, ms, ev, values, cal, k, train, kw, pending):
+    """The latest episode and the pending loss of the first k dates, against their references."""
+    years, doys, times, dates = cal
+    if ms == 0:
+        for key in ("latest_date", "latest_confirm", "latest_end", "pending_date", "n_pending"):
+            assert not ev[key].any(), key
+        assert np.isnan(ev["latest_severity"]).all()
+        return
+    flags, _ = M.ewmacd_batch(values[:, :k], years[:k], doys[:k], times[:k], *train, **kw)
+    k0 = int(np.searchsorted(dates, ms))
+    date, end, severity = latest_episode(flags, dates, k0)
+    for key, want in (("latest_date", date), ("latest_end", end), ("latest_severity", severity)):
+        np.testing.assert_array_equal(ev[key], want, err_msg=f"{key} at date {k}, {kw}")
+    latest, confirm = ev["latest_date"], ev["latest_confirm"]
+    assert np.all((confirm == 0) | ((latest > 0) & (confirm >= latest)))
+    first = latest == ev["break_date"]
+    np.testing.assert_array_equal(confirm[first], ev["confirm_date"][first])
+    assert np.all(latest >= ev["break_date"])
+    since, length = pending[0][:, k], pending[1][:, k]
+    np.testing.assert_array_equal(ev["n_pending"], length, err_msg=f"n_pending at date {k}, {kw}")
+    np.testing.assert_array_equal(ev["pending_date"], np.where(length > 0, np.maximum(since, ms), 0),
+                                  err_msg=f"pending_date at date {k}, {kw}")
+
+
 def every_prefix(values, cal, train, kw):
     """Starts on the training dates and takes the others one by one, comparing after each."""
     k0 = int(np.sum(cal[0] < train[1]))
@@ -82,10 +147,15 @@ def every_prefix(values, cal, train, kw):
     assert ms == 0
     ev = assert_is_batch(model, state, ms, values, cal, k0, train, kw, fit)
     assert np.isnan(ev["state"]).all() and not ev["break_date"].any()
-    seen = dict(short=0, pending=0, breaks=0, recoveries=0, provisional=0)
+    seen = dict(short=0, pending=0, breaks=0, recoveries=0, provisional=0, again=0, losing=0)
+    pending = pending_losses(values, cal, train, kw)
+    assert_is_latest(state, ms, ev, values, cal, k0, train, kw, pending)
     for k in range(k0, len(cal[0])):
         state, ms = update(model, state, ms, values, cal, k, k + 1, train, **kw)
         ev = assert_is_batch(model, state, ms, values, cal, k + 1, train, kw)
+        assert_is_latest(state, ms, ev, values, cal, k + 1, train, kw, pending)
+        seen["again"] += int(np.sum(ev["latest_date"] > ev["break_date"]))
+        seen["losing"] += int(np.sum(ev["n_pending"] > 0))
         seen["short"] += int(np.sum((state["count"] > 0) & (state["count"] <= 3)))
         seen["pending"] += int(np.sum((state["count"] > 3) & (state["n_pending"] > 0)))
         seen["breaks"] += int(np.sum(ev["break_date"] > 0))
@@ -116,8 +186,9 @@ CASES = [
 def test_every_prefix_is_the_batch(case):
     cal = calendar(seed=case)
     seen = every_prefix(synthetic(300, cal, seed=100 + case), cal, (2005, 2008), CASES[case])
-    assert seen["breaks"] > 0
+    assert seen["breaks"] > 0 and seen["again"] > 0
     assert seen["pending"] > 0 or CASES[case]["persistence"] == 1
+    assert (seen["losing"] > 0) == (CASES[case]["persistence"] > 1)
 
 
 @pytest.mark.parametrize("persistence", [1, 2, 3, 6])
@@ -247,6 +318,12 @@ def test_recovery_and_a_second_drop():
     assert ev["state"][0] == 1 and ev["break_date"][0] < ev["recovery_date"][0] < cal[3][-1]
     assert ev["severity"][0] < 0 and ev["confirm_date"][0] > ev["break_date"][0]
     assert ev["last_date"][0] == cal[3][-1]
+    # the first loss stays in break_date; the second is the latest episode, still open
+    assert ev["break_date"][0] < cal[3][np.searchsorted(cal[2], 2010)]
+    assert ev["latest_date"][0] >= cal[3][np.searchsorted(cal[2], 2011.5)] > ev["recovery_date"][0]
+    assert ev["latest_end"][0] == 0 and ev["latest_severity"][0] < 0
+    assert ev["latest_confirm"][0] >= ev["latest_date"][0]
+    assert ev["n_pending"][0] == 0 and ev["pending_date"][0] == 0
 
 
 def _splits(rng, a, b):
@@ -299,7 +376,8 @@ def test_float32_against_float64():
             out.append(M.monitor_events(model, state, ms))
         a, b = out
         dates = np.zeros(len(v), bool)
-        for key in ("break_date", "recovery_date", "gain_date", "confirm_date", "last_date"):
+        for key in ("break_date", "recovery_date", "gain_date", "confirm_date", "last_date", "latest_date",
+                    "latest_confirm", "latest_end", "pending_date", "n_pending"):
             dates |= a[key] != b[key]
         dates |= np.nan_to_num(a["state"], nan=-1) != np.nan_to_num(b["state"], nan=-1)
         severity = ~np.isclose(a["severity"], b["severity"], rtol=1e-4, atol=0, equal_nan=True)
@@ -344,3 +422,11 @@ def test_errors():
         M.monitor_events(model, dict(state, n_pending=np.full(3, 9, np.uint16)), ms)
     with pytest.raises(ValueError, match="persistence"):
         start(v, cal, 50, train, persistence=70000)
+    with pytest.raises(ValueError, match="no column 'latest_end'"):
+        M.monitor_events(model, {k: c for k, c in state.items() if k != "latest_end"}, ms)
+    with pytest.raises(ValueError, match="float32"):
+        M.monitor_events(model, dict(state, latest_severity=state["latest_severity"].astype(np.float64)), ms)
+    for bad in (dict(latest_date=np.zeros(3, np.uint16), latest_end=np.full(3, 9, np.uint16)),
+                dict(latest_date=np.full(3, 9, np.uint16), break_date=np.zeros(3, np.uint16))):
+        with pytest.raises(ValueError, match="latest_date"):
+            M.monitor_events(model, dict(state, **bad), ms)

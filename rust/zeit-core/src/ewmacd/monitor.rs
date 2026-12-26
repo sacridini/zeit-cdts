@@ -12,6 +12,10 @@
 //! flags) or the sign changes (they take `last`, the last sustained flag). The batch only applies
 //! persistence to charts of more than 3 dates, so until the 4th the flags wait there as they are.
 //!
+//! Beyond the batch, whose break is the first loss alone, the state keeps the most recent episode
+//! of loss: from a negative flag until the flag is back at 0 or above, so that a pixel that
+//! recovers and drops again is seen again.
+//!
 //! A date left out of the chart writes nothing. In the batch it carries the flag before it, which
 //! only shows at the first monitoring date; `Pixel::enter` adds that one later, at the next date
 //! charted or when the events are read.
@@ -82,6 +86,12 @@ pub struct State<R> {
     /// the last date in the chart
     pub last_date: Vec<u16>,
     pub severity: Vec<R>,
+    /// the most recent episode of loss: its first date, the date at which its run had lasted, the
+    /// date of the recovery (0 while open) and its most negative flag
+    pub latest_date: Vec<u16>,
+    pub latest_confirm: Vec<u16>,
+    pub latest_end: Vec<u16>,
+    pub latest_severity: Vec<R>,
 }
 
 /// The rows of `pending`: a run waits for at most `persistence - 1` dates, a chart of up to 3 for 3.
@@ -120,12 +130,16 @@ impl<R: Real> State<R> {
             confirm_date: vec![0; n],
             last_date: vec![0; n],
             severity: vec![zero; n],
+            latest_date: vec![0; n],
+            latest_confirm: vec![0; n],
+            latest_end: vec![0; n],
+            latest_severity: vec![zero; n],
         }
     }
 
-    /// Whether the pending dates agree with the counts, as this module writes them (a state from
-    /// elsewhere would otherwise index out of its columns). Without `persistence`, only what
-    /// `events` relies on.
+    /// Whether the pending dates agree with the counts and the latest episode with the break, as
+    /// this module writes them (a state from elsewhere would otherwise index out of its columns).
+    /// Without `persistence`, only what `events` relies on.
     pub fn check(&self, persistence: Option<usize>) -> Result<(), String> {
         let n = self.z.len();
         let cap = self.pending_flag.len() / n.max(1);
@@ -144,6 +158,22 @@ impl<R: Real> State<R> {
                      (a state of other parameters, or damaged)"
                 ));
             }
+            let (date, confirm, end) = (self.latest_date[i], self.latest_confirm[i], self.latest_end[i]);
+            let ok = if date == 0 {
+                confirm == 0 && end == 0
+            } else {
+                self.break_date[i] > 0
+                    && date >= self.break_date[i]
+                    && (confirm == 0 || confirm >= date)
+                    && (end == 0 || end > date)
+            };
+            if !ok {
+                return Err(format!(
+                    "pixel {i}: latest_date {date}, latest_confirm {confirm} and latest_end {end} disagree \
+                     with break_date {} (a damaged state)",
+                    self.break_date[i]
+                ));
+            }
         }
         Ok(())
     }
@@ -157,10 +187,15 @@ struct Settled {
     gain: u16,
     confirm: u16,
     severity: f64,
+    latest_date: u16,
+    latest_confirm: u16,
+    latest_end: u16,
+    latest_severity: f64,
 }
 
 impl Settled {
-    /// The rules of `events` at one monitoring date; `confirm` if the break starts here.
+    /// The rules of `events` at one monitoring date, and those of the latest episode; `confirm`
+    /// if the break or an episode starts here.
     fn add(&mut self, flag: f64, date: u16, confirm: u16) {
         if flag > 0.0 && self.gain == 0 {
             self.gain = date;
@@ -177,6 +212,19 @@ impl Settled {
             } else {
                 self.severity = self.severity.min(flag);
             }
+        }
+        let open = self.latest_date > 0 && self.latest_end == 0;
+        if flag < 0.0 {
+            if open {
+                self.latest_severity = self.latest_severity.min(flag);
+            } else {
+                self.latest_date = date;
+                self.latest_confirm = confirm;
+                self.latest_end = 0;
+                self.latest_severity = flag;
+            }
+        } else if open {
+            self.latest_end = date;
         }
     }
 }
@@ -315,6 +363,10 @@ impl Pixel {
             gain: c.gain_date[j],
             confirm: c.confirm_date[j],
             severity: c.severity[j].to_f64(),
+            latest_date: c.latest_date[j],
+            latest_confirm: c.latest_confirm[j],
+            latest_end: c.latest_end[j],
+            latest_severity: c.latest_severity[j].to_f64(),
         };
         self.last_date = c.last_date[j];
     }
@@ -335,6 +387,10 @@ impl Pixel {
         c.gain_date[j] = self.settled.gain;
         c.confirm_date[j] = self.settled.confirm;
         c.severity[j] = R::from_f64(self.settled.severity);
+        c.latest_date[j] = self.settled.latest_date;
+        c.latest_confirm[j] = self.settled.latest_confirm;
+        c.latest_end[j] = self.settled.latest_end;
+        c.latest_severity[j] = R::from_f64(self.settled.latest_severity);
         c.last_date[j] = self.last_date;
     }
 }
@@ -358,6 +414,10 @@ struct Chunk<'a, R> {
     confirm_date: &'a mut [u16],
     last_date: &'a mut [u16],
     severity: &'a mut [R],
+    latest_date: &'a mut [u16],
+    latest_confirm: &'a mut [u16],
+    latest_end: &'a mut [u16],
+    latest_severity: &'a mut [R],
 }
 
 /// The rows of a (rows x n) column, each in chunks of pixels.
@@ -385,6 +445,10 @@ fn chunks<R: Real>(s: &mut State<R>) -> Vec<Chunk<'_, R>> {
     let mut confirm_date = s.confirm_date.chunks_mut(CHUNK);
     let mut last_date = s.last_date.chunks_mut(CHUNK);
     let mut severity = s.severity.chunks_mut(CHUNK);
+    let mut latest_date = s.latest_date.chunks_mut(CHUNK);
+    let mut latest_confirm = s.latest_confirm.chunks_mut(CHUNK);
+    let mut latest_end = s.latest_end.chunks_mut(CHUNK);
+    let mut latest_severity = s.latest_severity.chunks_mut(CHUNK);
     let message = "one value per pixel in every column";
     s.z.chunks_mut(CHUNK)
         .enumerate()
@@ -403,6 +467,10 @@ fn chunks<R: Real>(s: &mut State<R>) -> Vec<Chunk<'_, R>> {
             confirm_date: confirm_date.next().expect(message),
             last_date: last_date.next().expect(message),
             severity: severity.next().expect(message),
+            latest_date: latest_date.next().expect(message),
+            latest_confirm: latest_confirm.next().expect(message),
+            latest_end: latest_end.next().expect(message),
+            latest_severity: latest_severity.next().expect(message),
         })
         .collect()
 }
@@ -644,6 +712,15 @@ pub struct Maps {
     pub confirm_date: Vec<u16>,
     /// the last date in the chart
     pub last_date: Vec<u16>,
+    /// the most recent episode of loss, as in the state (`latest_severity` NaN without one)
+    pub latest_date: Vec<u16>,
+    pub latest_confirm: Vec<u16>,
+    pub latest_end: Vec<u16>,
+    pub latest_severity: Vec<f64>,
+    /// a run of negative flags still too short to count, after no sustained loss: its first
+    /// monitoring date and its length, `persistence` less which it needs to last (both 0 without)
+    pub pending_date: Vec<u16>,
+    pub n_pending: Vec<u16>,
 }
 
 /// The events at the last date: the settled ones and the pending flags as they stand, without
@@ -652,9 +729,10 @@ pub fn events<R: Real>(model: &Model<R>, state: &State<R>, monitor_start: u16, n
     let n = model.sigma.len();
     assert_eq!(state.z.len(), n, "the state and the model are not of the same pixels");
     let cap = state.pending_flag.len() / n.max(1);
-    let one = |px: &mut Pixel, i: usize| -> (Settled, f64) {
+    // the settled events, the state and the pending loss
+    let one = |px: &mut Pixel, i: usize| -> (Settled, f64, (u16, u16)) {
         if monitor_start == 0 || model.sigma[i].to_f64().is_nan() {
-            return (Settled::default(), f64::NAN);
+            return (Settled::default(), f64::NAN, (0, 0));
         }
         let count = state.count[i];
         px.last = state.last[i].to_f64();
@@ -669,10 +747,20 @@ pub fn events<R: Real>(model: &Model<R>, state: &State<R>, monitor_start: u16, n
             gain: state.gain_date[i],
             confirm: state.confirm_date[i],
             severity: state.severity[i].to_f64(),
+            latest_date: state.latest_date[i],
+            latest_confirm: state.latest_confirm[i],
+            latest_end: state.latest_end[i],
+            latest_severity: state.latest_severity[i].to_f64(),
         };
         if state.last_date[i] < monitor_start {
             px.enter(monitor_start);
         }
+        // read after `enter`, which may move the pending date
+        let pending = if count > 3 && px.n_pending > 0 && px.flags[0] < 0.0 && px.last >= 0.0 {
+            (px.dates[0].max(monitor_start), px.n_pending as u16)
+        } else {
+            (0, 0)
+        };
         for k in 0..px.n_pending {
             // a chart of up to 3 dates has no persistence
             let flag = if count <= 3 { px.flags[k] } else { px.last };
@@ -692,10 +780,10 @@ pub fn events<R: Real>(model: &Model<R>, state: &State<R>, monitor_start: u16, n
         } else {
             STABLE
         };
-        (e, now)
+        (e, now, pending)
     };
     let threads = parallel::threads(n_jobs);
-    let rows: Vec<(Settled, f64)> = if threads == 1 {
+    let rows: Vec<(Settled, f64, (u16, u16))> = if threads == 1 {
         let mut px = Pixel::new(cap);
         (0..n).map(|i| one(&mut px, i)).collect()
     } else {
@@ -707,16 +795,25 @@ pub fn events<R: Real>(model: &Model<R>, state: &State<R>, monitor_start: u16, n
         })
     };
     Maps {
-        break_date: rows.iter().map(|(e, _)| e.brk).collect(),
+        break_date: rows.iter().map(|(e, _, _)| e.brk).collect(),
         severity: rows
             .iter()
-            .map(|(e, _)| if e.brk > 0 { e.severity } else { f64::NAN })
+            .map(|(e, _, _)| if e.brk > 0 { e.severity } else { f64::NAN })
             .collect(),
-        recovery_date: rows.iter().map(|(e, _)| e.recovery).collect(),
-        gain_date: rows.iter().map(|(e, _)| e.gain).collect(),
-        state: rows.iter().map(|&(_, s)| s).collect(),
-        confirm_date: rows.iter().map(|(e, _)| e.confirm).collect(),
+        recovery_date: rows.iter().map(|(e, _, _)| e.recovery).collect(),
+        gain_date: rows.iter().map(|(e, _, _)| e.gain).collect(),
+        state: rows.iter().map(|&(_, s, _)| s).collect(),
+        confirm_date: rows.iter().map(|(e, _, _)| e.confirm).collect(),
         last_date: state.last_date.clone(),
+        latest_date: rows.iter().map(|(e, _, _)| e.latest_date).collect(),
+        latest_confirm: rows.iter().map(|(e, _, _)| e.latest_confirm).collect(),
+        latest_end: rows.iter().map(|(e, _, _)| e.latest_end).collect(),
+        latest_severity: rows
+            .iter()
+            .map(|(e, _, _)| if e.latest_date > 0 { e.latest_severity } else { f64::NAN })
+            .collect(),
+        pending_date: rows.iter().map(|&(_, _, p)| p.0).collect(),
+        n_pending: rows.iter().map(|&(_, _, p)| p.1).collect(),
     }
 }
 

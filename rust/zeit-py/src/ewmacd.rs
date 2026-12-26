@@ -268,6 +268,10 @@ fn get_state<R: Real + Element>(d: &Bound<'_, PyDict>, n: usize, cap: Option<usi
         confirm_date: column(d, "state", "confirm_date", &one)?,
         last_date: column(d, "state", "last_date", &one)?,
         severity: column(d, "state", "severity", &one)?,
+        latest_date: column(d, "state", "latest_date", &one)?,
+        latest_confirm: column(d, "state", "latest_confirm", &one)?,
+        latest_end: column(d, "state", "latest_end", &one)?,
+        latest_severity: column(d, "state", "latest_severity", &one)?,
     })
 }
 
@@ -302,6 +306,10 @@ fn state_dict<R: Real + Element>(py: Python<'_>, s: State<R>) -> PyResult<Bound<
     d.set_item("confirm_date", PyArray1::from_vec(py, s.confirm_date))?;
     d.set_item("last_date", PyArray1::from_vec(py, s.last_date))?;
     d.set_item("severity", PyArray1::from_vec(py, s.severity))?;
+    d.set_item("latest_date", PyArray1::from_vec(py, s.latest_date))?;
+    d.set_item("latest_confirm", PyArray1::from_vec(py, s.latest_confirm))?;
+    d.set_item("latest_end", PyArray1::from_vec(py, s.latest_end))?;
+    d.set_item("latest_severity", PyArray1::from_vec(py, s.latest_severity))?;
     Ok(d)
 }
 
@@ -537,11 +545,20 @@ fn run_events<'py, R: Real + Element>(
     d.set_item("state", PyArray1::from_vec(py, m.state))?;
     d.set_item("confirm_date", PyArray1::from_vec(py, m.confirm_date))?;
     d.set_item("last_date", PyArray1::from_vec(py, m.last_date))?;
+    d.set_item("latest_date", PyArray1::from_vec(py, m.latest_date))?;
+    d.set_item("latest_confirm", PyArray1::from_vec(py, m.latest_confirm))?;
+    d.set_item("latest_end", PyArray1::from_vec(py, m.latest_end))?;
+    d.set_item("latest_severity", PyArray1::from_vec(py, m.latest_severity))?;
+    d.set_item("pending_date", PyArray1::from_vec(py, m.pending_date))?;
+    d.set_item("n_pending", PyArray1::from_vec(py, m.n_pending))?;
     Ok(d)
 }
 
 /// The maps at the last date: break_date, severity, recovery_date, gain_date,
-/// state, confirm_date (0: the break is still provisional) and last_date.
+/// state, confirm_date (0: the break is still provisional) and last_date; the
+/// most recent episode of loss (latest_date, latest_confirm, latest_end: 0
+/// while open, latest_severity) and the loss still too short to count
+/// (pending_date, n_pending).
 #[pyfunction]
 #[pyo3(name = "monitor_events")]
 #[pyo3(signature = (model, state, monitor_start, n_jobs = -1))]

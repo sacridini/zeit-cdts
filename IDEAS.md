@@ -5964,6 +5964,9 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
 - **`float32` contra `float64`**, no mesmo dado real: 2 diferenças em 77,8 milhões, nenhuma na última data.
 - **Velocidade** (i5-13600K, por pixel e data, com a cópia do estado): uma data, 56 ns com 1 thread e 13 ns com 8; trinta datas
   de uma vez, 27 e 4 ns. O lote ficou igual ou um pouco mais rápido (138 → 135 ms no benchmark).
+- **Depois, para os alertas:** o estado guarda também a perda **mais recente** (o lote só dá a primeira) e a saída, a sequência
+  de perda ainda provisória. São mais 10 bytes por pixel sem compressão (84 com o modelo) e ~5 ns por pixel com 8 threads.
+  Conferida contra os sinais do lote, data a data, em dois recortes do Chaco: 0 divergências.
 - **Fica para a 34c:** guardar a lista de datas usadas (o motor não reconhece a repetição de uma data toda nublada), gravar e
   conferir os parâmetros (o estado não os carrega) e evitar a cópia do estado, que pesa quando entra uma data só.
 
