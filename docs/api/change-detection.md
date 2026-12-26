@@ -809,6 +809,70 @@ Writes the state into a folder and goes on there: the next updates read and writ
 
 </div>
 
+### `start_monitors` { .api #start_monitors }
+
+<!-- sig: zeit.start_monitors -->
+```python
+zeit.start_monitors(
+    images, root, *, mask=None, alerts=None, shard=None, n_jobs=-1,
+    verbose=True, **monitor_options,
+)
+```
+
+One [`monitor`](#monitor) per tile, in `root/<tile>/`. **Experimental.** A tile that has its monitor is kept (unless `overwrite=True`), so running it again creates only what is missing. The tiles are processed one after another, sorted by name, each on all the threads; a tile that fails is recorded in `root/.zeit-monitor/<tile>.json` and the others go on.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `images` | path or `dict` | required | A folder: tile `<name>` is `<name>.tif` (dates in the band names) or a subfolder `<name>/` of `.tif` files, joined in time (each with its dates, or a date in its name). Or `{name: anything monitor takes}`. Read lazily, in chunks of 512 x 512. |
+| `root` | path | required | The folder of the monitors. |
+| `mask` | path or `dict` | `None` | A folder with `<name>.tif` per tile, or `{name: mask}`. A tile without its mask fails; it is never monitored unmasked. |
+| `alerts` | path | `None` | Writes `alerts/<tile>/<variable>.tif` and a mosaic `alerts/<variable>.vrt` per variable (`<variable>_EPSG<code>.vrt` when the tiles have several CRS). |
+| `shard` | `str` | `None` | `"i/n"`: only part `i` (from 0) of `n` of the tiles. Automatic in a Slurm job array. |
+| `n_jobs` | `int` | `-1` | Threads, as in `ewmacd`. |
+| `verbose` | `bool` | `True` | One line per tile and a summary. |
+| `**monitor_options` | | | The options of [`monitor`](#monitor) (`train_end` required), the same for every tile. |
+
+</div>
+
+**Returns** an object with the lists `done`, `unchanged`, `kept`, `no_images` and `without_monitor`, the dicts `failed` (tile: message) and `last_dates`, and `ok` (nothing failed).
+
+### `update_monitors` { .api #update_monitors }
+
+<!-- sig: zeit.update_monitors -->
+```python
+zeit.update_monitors(
+    root, images, *, alerts=None, late="error", band=None, shard=None,
+    n_jobs=-1, verbose=True,
+)
+```
+
+Gives the new images of each tile to its monitor. **Experimental.** The state of a tile records the dates used and ignores them when they come again, so `images` may keep every image: a run again changes nothing, and a tile that failed or was left out takes all it missed the next time.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `root` | path | required | The folder of the monitors. |
+| `images` | path or `dict` | required | As for `start_monitors`. A monitor without images is listed in `no_images`; images without a monitor in `without_monitor`, with a warning. |
+| `alerts` | path | `None` | As for `start_monitors`, written for the tiles with new dates. |
+| `late` | `str` | `"error"` | As in [`Monitor.update`](#monitor-update). |
+| `band` | `str` or `int` | `None` | As in `Monitor.update`. |
+| `shard` | `str` | `None` | `"i/n"`: part of the monitors in `root`, or the task's in a Slurm job array. Adding tiles changes the split, which is harmless. |
+| `n_jobs` | `int` | `-1` | Threads, as in `ewmacd`. |
+| `verbose` | `bool` | `True` | One line per tile and a summary. |
+
+</div>
+
+```python
+zeit.start_monitors("history", "states", train_end=2025, mask="forest")   # once
+res = zeit.update_monitors("states", "new", alerts="alerts")              # every day
+res.failed                                                                # {tile: message}
+```
+
+The tiles share no state: several machines can work on one `root` on a common disk, each with its `shard`, and only one process writes a tile at a time. From the command line, [`zeit monitor ... --tiles`](../cli.md#27-continuous-monitoring-zeit-monitor).
+
 ### `spatial_normalize` { .api #spatial_normalize }
 
 <!-- sig: zeit.spatial_normalize -->

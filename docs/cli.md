@@ -752,6 +752,35 @@ The inputs are rasters with one band per date, the dates in the band names (as `
 
 `start` and `update` also take `--alerts PATH`, `--chunk-size` (default 512) and `--jobs` (default `-1`, as in the other commands). `status` takes the folder alone. Errors (a folder already taken, a late image, another grid) are printed and the exit code is 1.
 
+#### Many tiles
+
+With `--tiles`, the input is a folder of tiles and the state folder holds one monitor per tile, `states/<tile>/` ([`start_monitors` and `update_monitors`](api/change-detection.md#start_monitors)). Tile `<name>` is `<name>.tif` or a subfolder `<name>/` of `.tif` files, joined in time. Experimental.
+
+```bash
+# once: one monitor per tile; --mask is a folder with <tile>.tif
+zeit monitor start history states --tiles --train-end 2025 --mask forest
+
+# every day: copy the new images into new/<tile>/, then
+zeit monitor update states new --tiles --alerts alerts
+
+zeit monitor status states           # the tiles behind the newest date, the failed ones, the size
+```
+
+The folder of new images may keep growing: dates already used are ignored, so a run again changes nothing, and a tile that failed (a broken file, a missing mask) takes all it missed once it is fixed. The tiles are processed one after another, each on all the `--jobs` threads. One failing tile does not stop the others; the exit code is 1 if any failed. `start` keeps the monitors already there (unless `--overwrite`), so it can be run again for new tiles. With `--alerts`, each tile has `alerts/<tile>/<variable>.tif` and there is one mosaic per variable, `alerts/<variable>.vrt` (one per CRS, `<variable>_EPSG<code>.vrt`, when the tiles have several). `status` exits with 3 when a tile failed.
+
+An image that arrives after a later one was used stops its tile, in this run and the next ones, until you choose: `--late skip` leaves it out for good, or update that tile alone with `--at` and every image since. With sources that deliver out of order, such as HLS from two satellites, give the images some days to arrive or use `--late skip`.
+
+`--shard i/n` (implies `--tiles`) takes only part `i` (from 0) of `n` of the tiles; a Slurm job array does it by itself:
+
+```bash
+#!/bin/bash
+#SBATCH --array=0-9
+#SBATCH --cpus-per-task=8
+zeit monitor update states new --tiles --alerts alerts
+```
+
+The tiles are split among the tasks of the array that is running, so its size can change from one day to the next; an array with gaps (`--array=3,7`) is refused, because it would leave tiles out: submit the whole range again. Adding tiles changes which task takes which, which is harmless. Several machines need a common disk, and only one process writes a tile at a time.
+
 ---
 
 ## Note on AI Tools (Deep Learning)

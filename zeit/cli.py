@@ -402,20 +402,37 @@ def _monitor_report(mon, args: argparse.Namespace) -> None:
         print(f"Saved the alerts to {args.alerts}")
 
 
+def _monitor_options(args: argparse.Namespace) -> dict:
+    """The options of ``zeit monitor start`` as those of ``zeit.monitor``."""
+    return dict(train_end=args.train_end, train_start=args.train_start, order=args.order, lmbda=args.lmbda,
+                sigmas=args.sigmas, persistence=args.persistence, xbar_train=args.xbar_train,
+                xbar_monitor=args.xbar_monitor, xbar_sustained=args.xbar_sustained, low=args.low,
+                direction=args.direction, band=_monitor_band(args.band), keep=args.keep,
+                compression=None if args.compression == "none" else args.compression, overwrite=args.overwrite,
+                precision=args.precision)
+
+
+def _monitor_tiles_start_cli(args: argparse.Namespace) -> None:
+    from ._monitor_tiles import _start
+
+    result = _start(args.input, args.folder, mask=args.mask, alerts=args.alerts, shard=args.shard, n_jobs=args.jobs,
+                    verbose=True, chunk=args.chunk_size, options=_monitor_options(args))
+    if not result.ok:
+        sys.exit(1)
+
+
 def _monitor_start_cli(args: argparse.Namespace) -> None:
     from ._load import load_raster
     from ._monitor import monitor
 
+    if args.tiles or args.shard is not None:
+        _monitor_tiles_start_cli(args)
+        return
     mask = None
     if args.mask is not None:  # NoData in the mask: not monitored
         mask = load_raster(args.mask, masked=True).fillna(0)
-    mon = monitor(_monitor_cube(args.input, args.chunk_size), path=args.folder, train_end=args.train_end,
-                  train_start=args.train_start, order=args.order, lmbda=args.lmbda, sigmas=args.sigmas,
-                  persistence=args.persistence, xbar_train=args.xbar_train, xbar_monitor=args.xbar_monitor,
-                  xbar_sustained=args.xbar_sustained, low=args.low, direction=args.direction, mask=mask,
-                  band=_monitor_band(args.band),
-                  keep=args.keep, compression=None if args.compression == "none" else args.compression,
-                  overwrite=args.overwrite, precision=args.precision, n_jobs=args.jobs)
+    mon = monitor(_monitor_cube(args.input, args.chunk_size), path=args.folder, mask=mask, n_jobs=args.jobs,
+                  **_monitor_options(args))
     print(f"Created the monitor in {mon.path} with {len(mon.dates)} dates")
     _monitor_report(mon, args)
 
@@ -425,6 +442,16 @@ def _monitor_update_cli(args: argparse.Namespace) -> None:
 
     from ._monitor import open_monitor
 
+    if args.tiles or args.shard is not None:
+        if args.at is not None:
+            raise ValueError("--at opens one monitor; it is not taken with --tiles")
+        from ._monitor_tiles import _update
+
+        result = _update(args.folder, args.input, alerts=args.alerts, late=args.late, band=_monitor_band(args.band),
+                         shard=args.shard, n_jobs=args.jobs, verbose=True, chunk=args.chunk_size)
+        if not result.ok:
+            sys.exit(1)
+        return
     mon = open_monitor(args.folder, at=args.at, n_jobs=args.jobs)
     before = len(mon.dates)
     cube = _monitor_cube(args.input, args.chunk_size)
@@ -440,10 +467,20 @@ def _monitor_update_cli(args: argparse.Namespace) -> None:
 
 
 def _monitor_status_cli(args: argparse.Namespace) -> None:
+    import os
+
     from rasterio.crs import CRS
 
     from ._monitor import open_monitor
 
+    if not os.path.exists(os.path.join(args.folder, "current.json")):
+        from ._monitor_tiles import describe, monitors_status
+
+        if os.path.isdir(args.folder):
+            table = monitors_status(args.folder)
+            if len(table):
+                print(describe(args.folder, table))
+                sys.exit(3 if table["error"].notna().any() else 0)
     mon = open_monitor(args.folder)
     p, grid = mon.params, mon._grid
     print(f"Monitor in {mon.path}")
@@ -525,9 +562,14 @@ def _add_monitor_args(subparsers) -> None:
     update.add_argument("--at", default=None, help="Go on from the latest generation kept that ends on this date "
                         "or before, to take a late image (give it with every date since)")
     update.add_argument("--band", default=None, help="The index in an input with several bands per date")
-    status = mo_sub.add_parser("status", help="What a monitor folder holds: parameters, grid, dates, generations")
-    status.add_argument("folder", help="The folder of the state")
+    status = mo_sub.add_parser("status", help="What a monitor folder holds: parameters, grid, dates, generations; "
+                                              "or a table of a folder of monitors")
+    status.add_argument("folder", help="The folder of the state, or of many (see --tiles)")
     for p in (start, update):
+        p.add_argument("--tiles", action="store_true", help="Many tiles: the input is a folder of <tile>.tif files or "
+                       "<tile>/ folders, the state folder holds one monitor per tile (--mask and --alerts are folders)")
+        p.add_argument("--shard", default=None, metavar="I/N", help="Only part I (from 0) of N of the tiles (implies "
+                       "--tiles; automatic in a Slurm job array)")
         p.add_argument("--alerts", default=None, help="Write the maps of alerts here: a folder of GeoTIFFs, one per "
                        "variable, or a .tif of all")
         p.add_argument("--chunk-size", type=int, default=512, help="Size of the image chunks read (default: 512)")
@@ -1196,8 +1238,8 @@ def main(argv: Optional[List[str]] = None) -> None:
             run_tiles_status_cli(args)
         else:
             parser.zeit_commands["tiles"].print_help()
-    elif (getattr(args, "tiles", False) is True or getattr(args, "helpers", False) is True
-            or getattr(args, "no_local", False) or getattr(args, "shard", None)):
+    elif args.command != "monitor" and (getattr(args, "tiles", False) is True or getattr(args, "helpers", False) is True
+            or getattr(args, "no_local", False) or getattr(args, "shard", None)):  # monitor has its own --tiles
         run_tiles_cli(args, parser)
     elif args.command == "worker":
         run_worker_cli(args)
