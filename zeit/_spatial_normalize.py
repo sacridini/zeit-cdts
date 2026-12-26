@@ -22,6 +22,7 @@ from ._threads import resolve
 METHODS = ("difference", "ratio", "zscore")
 MIN_PIXELS = 25     # the fewest clear reference pixels that give a reference (the core's MIN_PIXELS)
 MAX_CLASSES = 32
+WINDOW_METRES = 3000    # the default window
 
 
 class _Spec(NamedTuple):
@@ -40,7 +41,8 @@ def _whole(value: Any) -> bool:
 def _spec(window: Any, region: Any, percentile: Any, method: str, min_valid: Any, step: Any) -> _Spec:
     """The parameters checked, with the defaults filled in."""
     if (window is None) == (region is None):
-        raise ValueError("give one of window= and region=, both in pixels")
+        raise ValueError("give one of window= and region=, both in pixels" + (
+            " (the default window of 3 km needs a projected CRS)" if window is None else ""))
     if window is not None and not (_whole(window) and window >= 3 and window % 2 == 1):
         raise ValueError(f"window= must be an odd number of pixels of at least 3, got {window!r}")
     if region is not None and not (_whole(region) and region >= 2):
@@ -69,6 +71,15 @@ def _spec(window: Any, region: Any, percentile: Any, method: str, min_valid: Any
         step = max(1, window // 8)
     return _Spec(None if window is None else int(window), None if region is None else int(region), percentile,
                  method, float(min_valid), None if step is None else int(step))
+
+
+def _default_window(cube: xr.DataArray) -> Optional[int]:
+    """The odd number of pixels nearest above ``WINDOW_METRES`` (at least 9), None without a projected CRS."""
+    crs = cube.rio.crs
+    if crs is None or not crs.is_projected:
+        return None
+    pixels = WINDOW_METRES / (abs(cube.rio.transform().a) * crs.linear_units_factor[1])
+    return max(9, round(pixels) | 1)
 
 
 def _classes_of(classes: Any, grid: _Grid) -> Tuple[np.ndarray, int]:
@@ -169,11 +180,12 @@ def spatial_normalize(
 
     Use it before a detector::
 
-        ndvi_n = zeit.spatial_normalize(ndvi, window=101, mask=forest)
-        zeit.monitor(ndvi_n, ..., sigmas=...)
+        ndvi_n = zeit.spatial_normalize(ndvi, mask=forest)
+        zeit.monitor(ndvi_n, ..., mask=forest)
 
-    It lowers the noise of each pixel, so a threshold counted in sigmas must be raised: in one dry Chaco scene, to
-    about 11 to 15 in the EWMACD, instead of the default 3. A clearing larger than the window lowers its own
+    It lowers the noise of each pixel, so a threshold counted in sigmas must be raised: in two windows of the Chaco,
+    to about 11 to 15 in the EWMACD. ``zeit.monitor`` takes 11 by itself on this result; ``zeit.ewmacd`` keeps 3, so
+    pass ``sigmas=11`` there. A clearing larger than the window lowers its own
     reference. Do not use it before :func:`zeit.ccdc` or :func:`zeit.sccd`, which expect reflectance.
 
     Parameters
@@ -183,7 +195,8 @@ def spatial_normalize(
         a ``(time, band, y, x)`` cube or Dataset with ``band``, or a numpy ``(time, y, x)`` with ``dates``.
     window
         The reference of a pixel comes from the window of this side, in pixels (odd, at least 3), centred on it and
-        truncated at the border of the image. Give ``window`` or ``region``.
+        truncated at the border of the image. Default, without ``region``: 3 km (101 pixels at 30 m, 301 at 10 m;
+        at least 9), which needs a projected CRS.
     region
         The reference comes from square blocks of this side, in pixels (at least 2), from the first row and column of
         the cube; the last ones may be partial.
@@ -227,10 +240,12 @@ def spatial_normalize(
     from ._embeddings import refuse
 
     refuse(data, "zeit.spatial_normalize")
-    spec = _spec(window, region, percentile, method, min_valid, step)
     cube, pixel = _series_cube(data, dates=dates, band=band, chunks=chunks, nodata=nodata, single_date=True)
     if pixel:
         raise ValueError("zeit.spatial_normalize needs images (time, y, x), not the series of one pixel")
+    if window is None and region is None and method != "zscore":
+        window = _default_window(cube)
+    spec = _spec(window, region, percentile, method, min_valid, step)
     grid = _grid_of(cube, False)
     if mask is None:
         reference = np.ones(grid.shape, dtype=bool)

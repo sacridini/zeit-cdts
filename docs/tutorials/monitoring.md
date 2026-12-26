@@ -212,13 +212,13 @@ A drought lowers the NDVI of the whole forest, a clearing lowers a part of it. [
 
 ```python
 def normalized(ndvi):
-    return zeit.spatial_normalize(ndvi, window=101, mask=forest)
+    return zeit.spatial_normalize(ndvi, mask=forest)   # a window of 3 km
 
-mon = zeit.monitor(normalized(history), train_end=2026, mask=forest, sigmas=11)
+mon = zeit.monitor(normalized(history), train_end=2026, mask=forest)   # sigmas=11
 alerts = mon.update(normalized(recent))
 ```
 
-**Raise `sigmas` with it.** `sigmas` counts standard deviations of the pixel's own series, and the normalized series has a much smaller one: with `sigmas=4` it gave more false alerts than the plain NDVI in 2025 and 2026. We trained on three years, monitored the next one, and simulated clearings of 40% of a pixel on 1 June. Each cell is 2024 / 2025 / 2026:
+**`sigmas` goes up with it.** The monitor uses 11 by default for a normalized series, and 3 for any other. `sigmas` counts standard deviations of the pixel's own series, and the normalized series has a much smaller one: with `sigmas=4` it gave more false alerts than the plain NDVI in 2025 and 2026. We trained on three years, monitored the next one, and simulated clearings of 40% of a pixel on 1 June. Each cell is 2024 / 2025 / 2026:
 
 | Series | `sigmas` | Intact forest confirmed at some time | Simulated clearings confirmed at the end |
 | :--- | ---: | ---: | ---: |

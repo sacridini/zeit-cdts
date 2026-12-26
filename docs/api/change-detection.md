@@ -673,7 +673,7 @@ Trains EWMACD on the history and returns a [`Monitor`](#monitor-class). The imag
 | `train_start` | `int` | `None` | The first year of the training. Default: the first year. |
 | `order` | `int` | `2` | As in `ewmacd`. |
 | `lmbda` | `float` | `0.3` | As in `ewmacd`. |
-| `sigmas` | `float` | `3.0` | As in `ewmacd`. |
+| `sigmas` | `float` | `None` | As in `ewmacd`. Default: `11` for a series of [`spatial_normalize`](#spatial_normalize), told by its attribute, and `3` for any other. |
 | `persistence` | `int` | `3` | As in `ewmacd`: the dates a loss must last to be confirmed. |
 | `xbar_train` | `float` | `1.5` | As in `ewmacd`. |
 | `xbar_monitor` | `float` | `20.0` | As in `ewmacd`. |
@@ -823,13 +823,13 @@ zeit.spatial_normalize(
 Compares each pixel, on each date, with the forest around it: what the whole neighbourhood shares (a drought, a season) disappears from the series, and a local change such as a clearing stays. The idea is that of Hamunyela et al. (2016); this is not their exact method. Each date is computed alone, so its result does not depend on the other dates of the cube.
 
 ```python
-ndvi_n = zeit.spatial_normalize(ndvi, window=101, mask=forest)   # before the detector
-mon = zeit.monitor(ndvi_n, train_end=2025, mask=forest, sigmas=11)
+ndvi_n = zeit.spatial_normalize(ndvi, mask=forest)   # before the detector; a window of 3 km
+mon = zeit.monitor(ndvi_n, train_end=2025, mask=forest)   # sigmas=11, the default for this series
 ```
 
 Keep in mind:
 
-- It lowers the noise of each pixel, so a threshold counted in sigmas must be raised: in one dry Chaco scene, to about 11 to 15 in the EWMACD, instead of the default 3.
+- It lowers the noise of each pixel, so a threshold counted in sigmas must be raised: in two windows of the Chaco, to about 11 to 15 in the EWMACD. [`monitor`](#monitor) takes 11 by itself on this result; [`ewmacd`](#ewmacd) keeps 3, so pass `sigmas=11` there.
 - A clearing larger than the window lowers its own reference.
 - It is not for [`ccdc`](#ccdc) or [`sccd`](#sccd), which expect reflectance.
 
@@ -838,7 +838,7 @@ Keep in mind:
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `data` | `DataArray`, `Dataset`, path or `ndarray` | required | One index `(time, y, x)`, in memory or dask, or one dated image; a `(time, band, y, x)` cube or `Dataset` with `band`; a numpy array with `dates`. |
-| `window` | `int` | `None` | The side, in pixels (odd, at least 3), of the window centred on each pixel, truncated at the border. Give `window` or `region`. |
+| `window` | `int` | `None` | The side, in pixels (odd, at least 3), of the window centred on each pixel, truncated at the border. Default, without `region`: 3 km (101 pixels at 30 m, 301 at 10 m; at least 9), which needs a projected CRS. |
 | `region` | `int` | `None` | The side, in pixels (at least 2), of square blocks from the first row and column; the last ones may be partial. |
 | `percentile` | `float` | `None` | The reference is this percentile (as `numpy.nanpercentile`) of the clear reference pixels. Default: 95 with `window`, 50 with `region`. |
 | `mask` | `DataArray` or array | `None` | Boolean or 0/1 `(y, x)` on the grid of the data: the pixels that form the reference (e.g. forest). Every pixel gets a result. |

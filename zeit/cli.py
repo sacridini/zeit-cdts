@@ -497,7 +497,8 @@ def _add_monitor_args(subparsers) -> None:
     start.add_argument("--train-start", type=int, default=None, help="First year of the training (default: the first)")
     start.add_argument("--order", type=int, default=2, help="Sine and cosine pairs of the model (default: 2)")
     start.add_argument("--lmbda", type=float, default=0.3, help="Weight of each new residual in the EWMA (default: 0.3)")
-    start.add_argument("--sigmas", type=float, default=3.0, help="Control limits, in standard deviations (default: 3)")
+    start.add_argument("--sigmas", type=float, default=None, help="Control limits, in standard deviations (default: 3, or "
+                       "11 if the input comes from zeit.spatial_normalize)")
     start.add_argument("--persistence", type=int, default=3, help="Dates a signal must last (default: 3)")
     start.add_argument("--xbar-train", type=float, default=1.5, help="X-bar screen of the training (default: 1.5)")
     start.add_argument("--xbar-monitor", type=float, default=20.0, help="X-bar screen of later dates (default: 20)")

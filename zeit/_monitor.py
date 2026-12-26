@@ -30,6 +30,7 @@ ALERTS = ("none", "provisional", "confirmed", "recovered")
 NONE, PROVISIONAL, CONFIRMED, RECOVERED = range(4)
 NO_MODEL = 255
 DIRECTIONS = ("loss", "gain")
+SIGMAS, SIGMAS_NORMALIZED = 3.0, 11.0   # the defaults for a plain series (Brooks') and a normalized one (measured)
 BLOCK = 512             # the side of the blocks of a new monitor's state
 MEMORY = 2 << 30        # the values of the blocks read at once: blocks x pixels x dates x 8 bytes
 _MAPS = {"alert": (np.uint8, NO_MODEL), "alert_date": ("datetime64[ns]", np.datetime64("NaT", "ns")),
@@ -59,7 +60,7 @@ def monitor(
     train_start: Optional[int] = None,
     order: int = 2,
     lmbda: float = 0.3,
-    sigmas: float = 3.0,
+    sigmas: Optional[float] = None,
     persistence: int = 3,
     xbar_train: float = 1.5,
     xbar_monitor: float = 20.0,
@@ -102,8 +103,13 @@ def monitor(
         ``band=``. It may end before ``train_end`` (nothing monitored yet).
     method
         ``"ewmacd"`` (``"sccd"`` is not implemented yet).
-    train_end, train_start, order, lmbda, sigmas, persistence, xbar_train, xbar_monitor, rounding
+    train_end, train_start, order, lmbda, persistence, xbar_train, xbar_monitor, rounding
         As for ``zeit.ewmacd``.
+    sigmas
+        As for ``zeit.ewmacd``. Default: 11 for a series of ``zeit.spatial_normalize`` (told by its
+        attribute), 3 for any other. Normalize first when you can: in two windows of the Chaco no
+        threshold on the plain NDVI worked in both dry and wet years, and 11 on the normalized one
+        did.
     xbar_sustained
         As for ``zeit.ewmacd``, but True by default here, the only default that differs: an alert
         is for open land that stays open, and a clearcut of a stable forest is often beyond
@@ -198,11 +204,14 @@ def monitor(
     start, end = _training_years(years, train_start, train_end)
     grid = _grid_of(cube, pixel)
     mask_values = _mask_of(mask, grid)
+    normalization = _normalization(cube)
+    if sigmas is None:
+        sigmas = SIGMAS if normalization is None else SIGMAS_NORMALIZED
     params = dict(train_start=start, train_end=end, order=int(order), lmbda=float(lmbda), sigmas=float(sigmas),
                   persistence=int(persistence), xbar_train=float(xbar_train), xbar_monitor=float(xbar_monitor),
                   xbar_sustained=bool(xbar_sustained), rounding=bool(rounding),
                   low=None if low is None else float(low), direction=direction,
-                  precision=precision, spatial_normalize=_normalization(cube))
+                  precision=precision, spatial_normalize=normalization)
 
     monitor_start = _monitor_start(0, years, days, end)
     mon = Monitor(method, params, grid, mask_values, names, days.copy(), monitor_start, n_jobs)

@@ -230,7 +230,7 @@ def test_output_and_inputs():
 def test_errors():
     cube = _cube(2)
     for kwargs, message in [
-        ({}, "one of window"), ({"window": 9, "region": 9}, "one of window"), ({"window": 8}, "odd"),
+        ({"method": "zscore"}, "one of window"), ({"window": 9, "region": 9}, "one of window"), ({"window": 8}, "odd"),
         ({"window": 1}, "odd"), ({"window": 9.0}, "odd"), ({"region": 1}, "at least 2"),
         ({"window": 9, "method": "other"}, "method"), ({"window": 9, "method": "zscore"}, "region"),
         ({"region": 9, "method": "zscore", "percentile": 50}, "percentile"),
@@ -248,8 +248,23 @@ def test_errors():
         zeit.spatial_normalize(cube, window=9, mask=shifted)
     with pytest.raises(ValueError, match="another grid than the data"):
         zeit.spatial_normalize(cube, window=9, classes=shifted.astype(int))
+    with pytest.raises(ValueError, match="projected CRS"):
+        zeit.spatial_normalize(cube.values, dates=cube.time.values)
     with pytest.raises(ValueError, match="one pixel"):
         zeit.spatial_normalize(cube.isel(x=0, y=0), window=9)
+
+
+@pytest.mark.parametrize("metres, crs, window", [(30, "EPSG:32720", 101), (10, "EPSG:32720", 301),
+                                                 (250, "EPSG:32720", 13), (1000, "EPSG:32720", 9)])
+def test_default_window_is_3_km(metres, crs, window):
+    cube = xr.DataArray(np.random.default_rng(1).random((1, 30, 30)), dims=("time", "y", "x"),
+                        coords={"time": pd.date_range("2024", periods=1), "y": -metres * (np.arange(30) + 0.5),
+                                "x": metres * (np.arange(30) + 0.5)}).rio.write_crs(crs)
+    out = zeit.spatial_normalize(cube)
+    assert json.loads(out.attrs["spatial_normalize"])["window"] == window
+    np.testing.assert_array_equal(out, zeit.spatial_normalize(cube, window=window))
+    with pytest.raises(ValueError, match="projected CRS"):
+        zeit.spatial_normalize(cube.rio.write_crs("EPSG:4326"))
 
 
 def test_monitor_refuses_another_normalization(tmp_path):
@@ -273,7 +288,11 @@ def test_monitor_refuses_another_normalization(tmp_path):
     from_file = mon.update(zeit.load_raster(tmp_path / "new.tif")).compute()
     whole = zeit.monitor(zeit.spatial_normalize(cube, **kwargs), train_end=2022, mask=forest).alerts
     np.testing.assert_array_equal(from_file.alert, whole.alert)
+    # the default threshold is the one measured for each kind of series
+    assert mon.params["sigmas"] == 11
+    assert zeit.monitor(zeit.spatial_normalize(history, **kwargs), train_end=2022, sigmas=4).params["sigmas"] == 4
     raw = zeit.monitor(history, train_end=2022)
+    assert raw.params["sigmas"] == 3
     assert raw.params["spatial_normalize"] is None
     with pytest.raises(ValueError, match="was normalized with"):
         raw.update(zeit.spatial_normalize(new, **kwargs))
