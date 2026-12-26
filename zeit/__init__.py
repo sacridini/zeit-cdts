@@ -51,6 +51,7 @@ from ._cva import cva, cva_table
 from ._omnibus import omnibus, estimate_enl
 from ._radar import to_db, from_db
 from ._speckle import speckle_filter
+from ._spatial_normalize import spatial_normalize
 from ._correlation import lagged_correlation, fdr
 from .segmentation import snic_grid, snic_to_polygons
 from ._snic_api import snic
@@ -178,7 +179,7 @@ __all__ = [
     "fuse_estarfm",
     "fusion_plan",
     "imad", "imad_table", "radcal", "radcal_table", "cva", "cva_table", "omnibus", "estimate_enl",
-    "to_db", "from_db", "speckle_filter",
+    "to_db", "from_db", "speckle_filter", "spatial_normalize",
     "mnf",
     "mnf_fit",
     "inverse_mnf",

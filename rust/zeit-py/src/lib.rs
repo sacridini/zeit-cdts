@@ -63,6 +63,7 @@ mod smooth;
 mod snic;
 mod som;
 mod specadjust;
+mod spatial_normalize;
 mod speckle;
 mod tasseled;
 mod texture;
@@ -119,6 +120,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_submodule(m, &imad::module(m.py())?)?;
     add_submodule(m, &omnibus::module(m.py())?)?;
     add_submodule(m, &speckle::module(m.py())?)?;
+    add_submodule(m, &spatial_normalize::module(m.py())?)?;
     add_submodule(m, &correlation::module(m.py())?)?;
     add_submodule(m, &sccd::module(m.py())?)?;
     add_submodule(m, &beast::module(m.py())?)?;

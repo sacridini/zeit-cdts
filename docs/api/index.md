@@ -163,6 +163,7 @@
 | [`monitor`](change-detection.md#monitor) | Continuous monitoring from a saved state: EWMACD trained once, each new image gives the map of alerts (experimental) |
 | [`open_monitor`](change-detection.md#open_monitor) | The monitor saved in a folder, at its last state or an earlier one |
 | [`Monitor`](change-detection.md#monitor-class) | The saved state: `update`, `save`, `alerts` |
+| [`spatial_normalize`](change-detection.md#spatial_normalize) | Each date compared with the forest around each pixel, to run before a detector: a common drought or season disappears, a clearing stays |
 | [`beast`](change-detection.md#beast) | Bayesian changepoints, season and trend (BEAST): their probabilities and credible intervals |
 | [`cva`](change-detection.md#cva) | Change vector analysis of two dates: magnitude and direction (compressed, polar or sign sectors), fixed, Otsu or EM threshold |
 | [`imad`](change-detection.md#imad) | Iteratively re-weighted MAD (iMAD) between two dates: change images and the probability of no change, no radiometric normalization needed |

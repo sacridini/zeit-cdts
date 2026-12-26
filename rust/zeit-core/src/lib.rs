@@ -80,6 +80,7 @@ pub mod snic;
 pub mod solpos;
 pub mod som;
 pub mod spatial;
+pub mod spatial_normalize;
 pub mod specadjust;
 mod specadjust_tables;
 pub mod speckle;

@@ -809,6 +809,55 @@ Writes the state into a folder and goes on there: the next updates read and writ
 
 </div>
 
+### `spatial_normalize` { .api #spatial_normalize }
+
+<!-- sig: zeit.spatial_normalize -->
+```python
+zeit.spatial_normalize(
+    data, *, window=None, region=None, percentile=None, mask=None,
+    classes=None, method="difference", min_valid=0.01, step=None,
+    dates=None, band=None, chunks=None, nodata="auto", n_jobs=-1,
+)
+```
+
+Compares each pixel, on each date, with the forest around it: what the whole neighbourhood shares (a drought, a season) disappears from the series, and a local change such as a clearing stays. The idea is that of Hamunyela et al. (2016); this is not their exact method. Each date is computed alone, so its result does not depend on the other dates of the cube.
+
+```python
+ndvi_n = zeit.spatial_normalize(ndvi, window=101, mask=forest)   # before the detector
+mon = zeit.monitor(ndvi_n, train_end=2025, mask=forest, sigmas=11)
+```
+
+Keep in mind:
+
+- It lowers the noise of each pixel, so a threshold counted in sigmas must be raised: in one dry Chaco scene, to about 11 to 15 in the EWMACD, instead of the default 3.
+- A clearing larger than the window lowers its own reference.
+- It is not for [`ccdc`](#ccdc) or [`sccd`](#sccd), which expect reflectance.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `data` | `DataArray`, `Dataset`, path or `ndarray` | required | One index `(time, y, x)`, in memory or dask, or one dated image; a `(time, band, y, x)` cube or `Dataset` with `band`; a numpy array with `dates`. |
+| `window` | `int` | `None` | The side, in pixels (odd, at least 3), of the window centred on each pixel, truncated at the border. Give `window` or `region`. |
+| `region` | `int` | `None` | The side, in pixels (at least 2), of square blocks from the first row and column; the last ones may be partial. |
+| `percentile` | `float` | `None` | The reference is this percentile (as `numpy.nanpercentile`) of the clear reference pixels. Default: 95 with `window`, 50 with `region`. |
+| `mask` | `DataArray` or array | `None` | Boolean or 0/1 `(y, x)` on the grid of the data: the pixels that form the reference (e.g. forest). Every pixel gets a result. |
+| `classes` | `DataArray` or array | `None` | Integer `(y, x)`, at most 32 classes: the reference uses the pixels of `mask` of the pixel's own class. Class 0 or negative has no result. |
+| `method` | `str` | `"difference"` | `"difference"` (value - reference), `"ratio"` (value / reference, missing where the reference is not positive) or `"zscore"` (`region` only: (value - mean) / population standard deviation, missing where it is 0). |
+| `min_valid` | `float` | `0.01` | The share of the reference pixels of the window or block that must be clear on the date. At least 25 clear pixels are needed too, so a `window` or `region` below 5 gives no result. |
+| `step` | `int` | `None` | With `window`: the percentile is computed every `step` pixels (and on the last row and column) and interpolated bilinearly. Default `max(1, window // 8)`; `1` is exact everywhere and much slower. |
+| `dates` | list | `None` | The dates of a series that has none. |
+| `band` | `str` or `int` | `None` | The index in a `(time, band, y, x)` cube or a `Dataset`. |
+| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory. |
+| `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. |
+| `n_jobs` | `int` | `-1` | Threads, as in `ewmacd` (lazy cubes use dask's). |
+
+</div>
+
+**Returns** an `xarray.DataArray` `(time, y, x)`, float32 for float32 input and float64 otherwise, with the coordinates and CRS of the input, `NaN` where the input or the reference is missing. `attrs["spatial_normalize"]` is a JSON record of the parameters. A lazy cube stays lazy and gives the same values as in memory.
+
+Reference: Hamunyela, E., Verbesselt, J., & Herold, M. (2016). Using spatial context to improve early detection of deforestation from Landsat time series. *Remote Sensing of Environment*, 172, 126-138.
+
 ## BFAST family
 
 Ports of R's `bfast` package: [`bfast_monitor`](#bfast_monitor) (near-real-time monitoring), [`bfast_lite`](#bfast_lite) (multiple breakpoints in one pass) and [`bfast`](#bfast) (classic iterative trend and season breaks). Tutorials: [BFAST Monitor](../tutorials/bfast_monitor.md), [BFAST Lite](../tutorials/bfast_lite.md), [BFAST](../tutorials/bfast.md).

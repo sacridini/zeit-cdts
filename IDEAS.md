@@ -6144,6 +6144,15 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
   DI (este só na forma por região, que faz parte dele). Roda com o `ewmacd` em lote, sem esperar o `zeit.monitor`. O padrão
   sai desses números.
 
+- **Feito (2026-12-26): a função** (`zeit/_spatial_normalize.py`, `rust/zeit-core/src/spatial_normalize.rs`), com `window=` ou `region=`
+  em pixels, `classes=`, `method="difference" | "ratio" | "zscore"` e `min_valid=`. O percentil é exato em nós a cada `step`
+  pixels (`window // 8`) e interpolado entre eles. Na cena real: igual ao `numpy.nanpercentile` nos nós, o cubo lazy com os
+  mesmos bits do em memória, e a tabela abaixo repetida com a função no lugar do protótipo. 20 datas de 1024 × 1024 em 0,69 s
+  com 8 threads (`step=1`: 4,4 s por data).
+  - **Falta:** o monitor guardar os parâmetros da normalização e recusar imagens com outros; o Chaco úmido, o NBR, o DI e os
+    tipos de floresta no experimento; e só então a recomendação no tutorial.
+  - O z-score da região detectou menos que a mediana da região (cortes de 40% com `sigmas=15`: 60 / 90 / 38% contra 71 / 94 / 73%).
+
 - **O experimento, primeira parte (2026-12-26): vale, com o limite recalibrado.** A cena do tutorial (Chaco seco do Paraguai, 12 km,
   HLS, NDVI), com 3 anos de treino e um de monitoramento: 2024 (floresta até 0,19 abaixo da mediana dos anos de treino), 2025 (até
   0,26 acima) e 2026 (até 0,11 abaixo). Cortes simulados em 1º de junho, de 100% e de 40% do pixel, espalhados. Na tabela, 2024 / 2025 /
