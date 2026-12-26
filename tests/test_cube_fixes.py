@@ -344,3 +344,34 @@ def test_unopenable_file_warns(monkeypatch):
 def test_build_time_series_uses_the_reporting_reader(monkeypatch):
     got = _stack_kwargs(monkeypatch, ITEMS, bbox=[0, 0, 1, 1])
     assert got["reader"] is _ZeitReader and got["errors_as_nodata"] is cube_mod.ERRORS_AS_NODATA
+
+
+def test_the_grid_is_read_from_a_file_when_no_item_tells_it(tmp_path):
+    """Else the bounds are snapped to multiples of the resolution, 10 m off the scenes of a
+    southern HLS tile, which are then resampled and on another grid than the other product's."""
+    import rasterio
+    from rasterio.transform import from_origin
+
+    file = tmp_path / "scene.tif"
+    # the CRS of the HLS files, which rasterio does not match to an EPSG code
+    crs = ('PROJCS["UTM Zone 20, Northern Hemisphere",GEOGCS["Unknown datum based upon the WGS 84 ellipsoid",'
+           'DATUM["Not specified (based on WGS 84 spheroid)",SPHEROID["WGS 84",6378137,298.257223563]],'
+           'PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],'
+           'PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",-63],PARAMETER["scale_factor",0.9996],'
+           'PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["metre",1]]')
+    assert rasterio.crs.CRS.from_wkt(crs).to_epsg() is None
+    with rasterio.open(file, "w", driver="GTiff", width=4, height=4, count=1, dtype="int16", crs=crs,
+                       transform=from_origin(699960, -2400000, 30, 30)) as dst:
+        dst.write(np.ones((1, 4, 4), "int16"))
+
+    def item(*hrefs):
+        return SimpleNamespace(id="x", properties={"proj:code": "EPSG:32620"},
+                               assets={f"B{i}": SimpleNamespace(href=str(h), extra_fields={}) for i, h in enumerate(hrefs)})
+
+    missing = tmp_path / "missing.tif"
+    assert _native_lattice([item(file)], 32720, 30, ["B0"]) == (0.0, 10.0)
+    assert _native_lattice([item(missing), item(file)], 32720, 30) == (0.0, 10.0)
+    assert _native_lattice([item(missing)], 32720, 30) is None
+    assert _native_lattice([item(file)], 4326, 30) is None
+    told = SimpleNamespace(id="y", properties={"proj:code": "EPSG:32720", "proj:transform": [30, 0, 15, 0, -30, 25]}, assets={})
+    assert _native_lattice([item(missing), told], 32720, 30) == (15.0, 25.0)  # no file is opened

@@ -774,17 +774,46 @@ def _item_native(item) -> Optional[Tuple[int, Tuple[float, ...]]]:
     return None
 
 
-def _native_lattice(items, epsg: int, resolution: float) -> Optional[Tuple[float, float]]:
+def _file_native(items, names: Optional[Sequence[str]]) -> Optional[Tuple[int, Tuple[float, ...]]]:
+    """``(epsg, transform)`` of the first of the items whose raster opens, from its header: for the
+    catalogs that leave ``proj:transform`` out of some items (Planetary Computer's older HLS). The
+    item's own code comes first: HLS files have a CRS without one ("Unknown datum based upon...")."""
+    import rasterio
+
+    for item in items[:3]:
+        props = _item_props(item)
+        told = str(props.get("proj:epsg") or props.get("proj:code") or "").split(":")[-1]
+        assets = getattr(item, "assets", None) or {}
+        for name in names or list(assets):
+            href = getattr(assets.get(name), "href", None)
+            if not href or not str(href).split("?")[0].lower().endswith((".tif", ".tiff", ".jp2")):
+                continue
+            try:
+                with GDAL_ENV.open, rasterio.open(href) as src:
+                    code = int(told) if told.isdigit() else src.crs.to_epsg() if src.crs else None
+                    if code is not None:
+                        return code, tuple(src.transform)[:6]
+            except rasterio.errors.RasterioError:
+                pass
+            break  # one file per item
+    return None
+
+
+def _native_lattice(items, epsg: int, resolution: float,
+                    names: Optional[Sequence[str]] = None) -> Optional[Tuple[float, float]]:
     """The offsets ``(x, y)``, in ``[0, resolution)``, of the pixel edges of the items' own grid expressed in
     ``epsg``, or None when the items are not on a grid of ``resolution`` in (a CRS equivalent to) ``epsg``.
 
     Equivalent CRSs: the same one, or the two hemispheres of one UTM zone (326zz and 327zz differ by a false
     northing of 10,000,000 m, so a scene in one is a pure shift of the other: Planetary Computer keeps the
     Southern Hemisphere's Landsat scenes in the northern zone, with negative northings). Landsat's pixel edges
-    are at 15 mod 30 m in x and y of its own zone. When the items disagree the most common lattice wins."""
+    are at 15 mod 30 m in x and y of its own zone. When the items disagree the most common lattice wins.
+    When no item tells its grid, the header of one of the rasters ``names`` does."""
     offsets = Counter()
-    for item in items:
-        native = _item_native(item)
+    natives = [_item_native(item) for item in items]
+    if items and not any(natives):
+        natives = [_file_native(items, names)]
+    for native in natives:
         if native is None:
             continue
         code, t = native
@@ -1215,7 +1244,9 @@ def build_time_series(
         stack_kwargs.update(rescale=False, fill_value=np.dtype(dtype).type(np.nan))
     if bbox is not None:
         stack_kwargs["bounds_latlon"] = bbox
-        lattice = _native_lattice(items_list, epsg, resolution) if align == "native" and resolution else None
+        lattice = None
+        if align == "native" and resolution:
+            lattice = _native_lattice(items_list, epsg, resolution, stack_kwargs.get("assets"))
         if lattice is not None:
             # The scenes' own pixel edges, not multiples of the resolution: stackstac takes the bounds as given.
             from stackstac.geom_utils import reproject_bounds
