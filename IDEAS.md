@@ -6208,6 +6208,7 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
   - O DI, o melhor no úmido, não é o melhor aqui. Nenhum índice ganha nas duas cenas; janela e região empatam.
 - **Padrões decididos pelo usuário (2026-12-26): os que foram melhor nos testes.** `zeit.monitor` usa `sigmas=11` numa série normalizada
   (pelo registro nos atributos) e 3 nas outras; `zeit.spatial_normalize`, janela de 3 km. O `zeit.ewmacd` fica com os de Brooks.
+  O `zeit.monitor` **não** normaliza sozinho: a normalização fica como função separada (também decisão do usuário).
 
 - **Referência: Jaggy et al. (2026)**, *Towards a near real-time remote sensing monitoring system of forest canopy cover loss
   in Bavaria, Germany*, Forestry 99(2), cpag022, doi:10.1093/forestry/cpag022 (CC BY 4.0). A Baviera inteira a 10 m, com
