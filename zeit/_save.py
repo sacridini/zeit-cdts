@@ -268,9 +268,10 @@ def _stack_layers(layers: Dict[str, Any]) -> Tuple[Any, List[str]]:
     common = np.result_type(*[np.asarray(a).dtype if not isinstance(a, xr.DataArray) else a.dtype for a in arrays])
     first = next((a for a in arrays if isinstance(a, xr.DataArray)), None)
     if first is not None:
-        stacked = xr.concat([(a if isinstance(a, xr.DataArray) else first.copy(data=np.asarray(a))).astype(common)
-                             .drop_vars([c for c in first.coords if c not in ("x", "y", "spatial_ref")], errors="ignore")
-                             for a in arrays], dim="band", coords="minimal", compat="override")
+        maps = [(a if isinstance(a, xr.DataArray) else first.copy(data=np.asarray(a))).astype(common) for a in arrays]
+        # each map's own labels: that of its band (the magnitude of S-CCD alerts), which the others do not have
+        maps = [m.drop_vars([c for c in m.coords if c not in ("x", "y", "spatial_ref")]) for m in maps]
+        stacked = xr.concat(maps, dim="band", coords="minimal", compat="override")
         stacked = stacked.drop_vars("band", errors="ignore")
         if first.rio.crs is not None and stacked.rio.crs is None:
             stacked = stacked.rio.write_crs(first.rio.crs)

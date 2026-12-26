@@ -119,10 +119,11 @@ def extract_events(result: Any, event_type: Optional[str] = None, sort_by: str =
             above it, a gain at or below it (0: no threshold).
         rmse_map (np.ndarray, optional): numpy stacks only: (rows, cols) RMSE of each pixel's
             fit. A LandTrendr Dataset brings its own (`rmse`).
-        band: CCDC only: the band whose change is measured (e.g. "nir"). Without it, and
-            with several bands, the magnitude is the length of the change vector over the
-            CCDC run's detection bands (the event type is then "any" and `pre_val`/`post_val`
-            are NaN).
+        band: CCDC, and the alerts of `zeit.monitor(method="sccd")`: the band whose change is
+            measured (e.g. "nir"). Without it, and with several bands, the magnitude is the
+            length of the change vector over the CCDC run's detection bands (the event type is
+            then "any" and `pre_val`/`post_val` are NaN), or over all the bands of the S-CCD
+            alerts (still losses of vegetation).
 
     Returns:
         For a Dataset, an `xarray.Dataset` with the same grid and CRS holding:
@@ -136,7 +137,7 @@ def extract_events(result: Any, event_type: Optional[str] = None, sort_by: str =
         - 'magnitude' (positive, in the direction of `event_type`), 'pre_val' and
           'post_val' (the fitted values before and after; NaN for BFAST, whose results keep
           no model, as for `zeit.monitor`, whose magnitude is in multiples of the control
-          limit and has no 'dsnr'), 'rate' (magnitude per year) and 'dsnr'; NaN without an
+          limit (S-CCD: in the units of the bands) and has no 'dsnr'), 'rate' (magnitude per year) and 'dsnr'; NaN without an
           event;
         - 'duration' in years (1 for the algorithms that find abrupt breaks); 0 without an
           event.
@@ -341,9 +342,7 @@ def _break_candidates(result: xr.Dataset, band: Any) -> Optional[Dict[str, Any]]
     if "t_break" in result and "coefs" in result:
         return _ccdc_candidates(result, band)
     if "alert" in result and "alert_date" in result and "confirm_date" in result and "magnitude" in result:
-        if band is not None:
-            raise ValueError("band= is for CCDC results; zeit.monitor runs on one index")
-        return _alert_candidates(result)
+        return _alert_candidates(result, band)
     if band is not None:
         raise ValueError("band= is for CCDC results; BFAST runs on one index")
     if "breakpoint" in result and "has_break" in result:
@@ -459,18 +458,30 @@ def _bfast_monitor_candidates(result: xr.Dataset) -> Dict[str, Any]:
                 any_only=False, band=None)
 
 
-def _alert_candidates(result: xr.Dataset) -> Dict[str, Any]:
+def _alert_candidates(result: xr.Dataset, band: Any = None) -> Dict[str, Any]:
     """The alerts of ``zeit.monitor``: each pixel's latest loss, when confirmed."""
     first = _dates_to_days(result.alert_date)
     exists = ((result.alert == 2) | (result.alert == 3)) & np.isfinite(first)
-    # A loss of vegetation in either direction of the monitor: with "gain" the index rose and
-    # the magnitude is positive, but the change stays a loss.
-    change = -abs(result.magnitude.astype(np.float64))
+    magnitude = result.magnitude.astype(np.float64)
+    algorithm = str(result.attrs.get("algorithm", "EWMACD"))
+    if "band" in magnitude.dims:   # S-CCD: one band's change, or the length of the change of them all
+        if band is None:
+            sign = 1 if result.attrs.get("direction") == "gain" else -1
+            change = sign * np.sqrt((magnitude ** 2).sum("band", skipna=False))
+        else:
+            change = magnitude.isel(band=band) if isinstance(band, (int, np.integer)) else magnitude.sel(band=band)
+            change = change.drop_vars("band", errors="ignore")
+    else:
+        if band is not None:
+            raise ValueError("band= is for CCDC and S-CCD results; this monitor runs on one index")
+        # A loss of vegetation in either direction of the monitor: with "gain" the index rose and
+        # the magnitude is positive, but the change stays a loss.
+        change = -abs(magnitude)
     nan = xr.full_like(first, np.nan)
     # The alerts keep no date of the observation before: the day before the first of the loss.
     events = _events(change.where(exists), nan, nan, nan, (first - 1).where(exists), first.where(exists))
-    return dict(events={k: v.expand_dims(event=1) for k, v in events.items()}, algorithm="EWMACD",
-                any_only=False, band=None, no_dsnr=True)
+    return dict(events={k: v.expand_dims(event=1) for k, v in events.items()}, algorithm=algorithm,
+                any_only=False, band=band, no_dsnr=True)
 
 
 def _indexed_candidates(result: xr.Dataset, idx_prefix: str, date_prefix: str, mag_prefix: str,

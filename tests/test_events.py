@@ -279,6 +279,26 @@ def test_monitor_alerts_events():
     assert one.yod.ndim == 0 and int(one.yod) == int(ev.yod[3, 4])
 
 
+def test_monitor_sccd_alerts_events():
+    from test_confirm_alerts import _bands
+    cut = np.zeros((6, 8), bool)
+    cut[1:4, 2:6] = True
+    alerts = zeit.monitor(_bands(cut=cut), method="sccd", n_jobs=2).alerts
+    ev = zeit.extract_events(alerts, event_type="loss")
+    assert list(ev.data_vars) == VARIABLES and ev.yod.dims == ("y", "x") and ev.attrs["algorithm"] == "S-CCD"
+    confirmed = np.isin(alerts.alert.values, (2, 3))
+    assert confirmed[cut].all()
+    np.testing.assert_array_equal(_changed(ev), confirmed)
+    np.testing.assert_array_equal(ev.date.values[confirmed], alerts.alert_date.values[confirmed])
+    length = np.sqrt((alerts.magnitude.values.astype("f8") ** 2).sum(axis=0))
+    np.testing.assert_allclose(ev.magnitude.values[confirmed], length[confirmed], rtol=1e-6)
+    assert not _changed(zeit.extract_events(alerts, event_type="gain")).any()
+    # one band: its own sign, NIR falls and SWIR1 rises
+    nir = zeit.extract_events(alerts, event_type="loss", band="nir").magnitude.values
+    np.testing.assert_array_equal(nir[cut], -alerts.magnitude.sel(band="nir").values[cut])
+    assert _changed(zeit.extract_events(alerts, event_type="gain", band="swir1"))[cut].all()
+
+
 def test_monitor_events_are_the_breaks_of_ewmacd():
     cube = _cube(ny=20, nx=20, seed=7)
     ev = zeit.extract_events(zeit.monitor(cube, **MONITOR).alerts, event_type="loss")
