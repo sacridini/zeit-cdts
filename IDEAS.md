@@ -5879,6 +5879,13 @@ estado/20LKP/
 - **Data já usada:** ignorada, com a contagem no log. Assim, rodar duas vezes a mesma rotina não muda nada.
 - **Imagem atrasada** (mais antiga que a última usada): erro por padrão, com a lista das datas. `late="skip"` a descarta
   com um aviso. Para incluí-la, abre-se uma geração anterior com `at=` e atualiza-se de novo a partir dali.
+- **Quanto a imagem demora** (medido em 2026-12-26, 30 dias sobre o Chaco, da passagem à publicação; mediana e percentil 90):
+  HLS na NASA 35 h e 83 h, e o Planetary Computer publica junto (36 h); Sentinel-2 L2A 4 a 5 h e 6 h no Copernicus e no Earth
+  Search, 36 h no Planetary Computer; Sentinel-1 GRD 2 a 3 h e 8 a 9 h; Landsat L2 30 h e 156 h na USGS, 139 h e 379 h no
+  Planetary Computer. O pior caso do HLS passou de 10 dias.
+- **Por isso, a imagem atrasada é rotina, não exceção:** a cena de um dia pode sair depois da do dia seguinte. O tutorial tem
+  de mostrar a folga (só usar datas de mais de ~4 dias) e um `keep` maior com `at=`. A medir na 34g: quantas cenas se perdem
+  com cada folga, e quanto isso atrasa a confirmação.
 - **Cena reprocessada:** o estado não desfaz uma observação. O caminho é o mesmo do `at=`; se não houver geração
   guardada, treina-se de novo. O tutorial deve dizer para esperar o produto definitivo quando o provisório é trocado depois.
 - **Cenas da mesma passagem** têm de ser juntadas antes (`merge_granules`), ou contam como duas observações na
