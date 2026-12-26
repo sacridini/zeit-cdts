@@ -5697,7 +5697,7 @@ atualizar só com ela e receber o mapa de alertas. Hoje cada imagem nova exige l
 inteiro, em muitos tiles e muitas máquinas. O que custaria caro mudar depois (o tamanho do estado, o formato em disco e a
 divisão do trabalho) é decidido agora; o resto se otimiza medindo.
 
-**Situação (2026-12-26):** 34a, 34b e 34c prontas; 34i com a função pronta; 34f pronta, menos a rede. Os tamanhos e tempos
+**Situação (2026-12-26):** 34a, 34b, 34c e 34d prontas; 34i com a função pronta; 34f pronta, menos a rede; 34e por decidir. Os tamanhos e tempos
 marcados como estimativa são contas feitas sobre o código e sobre os benchmarks que já existiam.
 
 ### O que já existe
@@ -6072,7 +6072,22 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
   Os padrões do `sccd` ficam (são os do artigo); a tabela está no tutorial. A 34e precisa de padrões próprios no `zeit.monitor`.
   A janela de 80 dias do artigo equivale aqui a `conse` 14.
 
-**34e: o S-CCD com estado** (`sccd.rs` e `method="sccd"`)
+**34e: o S-CCD com estado** (`sccd.rs` e `method="sccd"`): **a decidir se vale a pena** (medido em 2026-12-26, antes de começar)
+
+- Os dois métodos nos mesmos 2000 pixels de floresta do Chaco, corte simulado de 40% do pixel em 2025-06; falsos de 2025-01 a
+  2026-05. S-CCD causal com 6 bandas, EWMACD com NDVI, normalizados na janela de 3 km:
+
+  | úmido / seco | falsos | cortes achados | confirmado em (dias) |
+  |---|---|---|---|
+  | S-CCD, `conse` 6, p 0,999999 | 5,0 / 2,5% | 78 / 63% | 34 / 52 |
+  | S-CCD normalizado, idem | 5,8 / 3,1% | 87 / 85% | 34 / 52 |
+  | S-CCD normalizado, `conse` 10 | 5,0 / 2,1% | 94 / 78% | 55 / 78 |
+  | EWMACD normalizado, `sigmas` 11 | 0,4 / 0,3% | 95 / 91% | 26 / 38 |
+
+  O EWMACD normalizado ganha em tudo, com uma banda e ~40 bytes por pixel contra ~900. A favor do S-CCD: sem normalização ele
+  resiste melhor a um ano seco como 2024 (10 a 11% de falsos, contra 88 a 99% do EWMACD com `sigmas` 3).
+- "Achado" é, no S-CCD, uma quebra a até 3 observações do corte; no EWMACD, estar em alerta no fim. Corte simulado, não real.
+- **Recomendação:** não fazer agora. O papel do S-CCD fica o de conferir, em lote e sem estado, só os pixels alertados.
 
 - O estado: os filtros de Kalman, o `adj_rmse`, as contagens dos 25%, a janela de `conse` observações, o início do
   segmento, a última quebra e o número de quebras. Os segmentos encerrados saem no resultado da atualização.
