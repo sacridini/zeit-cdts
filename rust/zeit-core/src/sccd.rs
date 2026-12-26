@@ -58,6 +58,9 @@
 //! start or the last change), frozen while it lasts. Of the alternatives, keeping the first model's
 //! or updating it at every observation, neither was clearly better (Rondonia and the Chaco).
 //!
+//! A causal run can stop after any date and go on later from each pixel's state (`monitor`).
+//! There `max_queue` bounds the observations a pixel without a model waits with.
+//!
 //! Dates are the Python ordinal days of `ccdc.rs`; the coefficients are on CCDC's time axis
 //! (MATLAB datenum, ordinal + 366; c1 per day).
 
@@ -69,6 +72,8 @@ use crate::ccdc::{
 };
 use crate::parallel;
 use crate::robustfit::median_of;
+
+pub mod monitor;
 
 /// Coefficients of the model: a0, c1, a1, b1, a2, b2.
 pub const NUM_C: usize = 6;
@@ -98,6 +103,9 @@ pub struct Params {
     /// Decide each change with the observations up to the end of its peek window only, so that later ones never
     /// change it: the clear share and the adjusted RMSE are those known when a model starts, not the whole series'.
     pub causal: bool,
+    /// With `causal`, the most observations a pixel without a model keeps waiting for one, the oldest dropped
+    /// first (0: no limit; else at least 18 + `conse`).
+    pub max_queue: i32,
 }
 
 impl Default for Params {
@@ -112,11 +120,19 @@ impl Default for Params {
             valid_min: 0.0,
             valid_max: 10000.0,
             causal: false,
+            max_queue: 0,
         }
     }
 }
 
 impl Params {
+    fn check(&self) -> Fit<()> {
+        if self.causal && self.max_queue != 0 && self.max_queue < N_MIN.saturating_add(self.conse) {
+            return Err("max_queue must be 0 (no limit) or at least 18 + conse");
+        }
+        Ok(())
+    }
+
     /// CCDC's parameters for the steps S-CCD shares with it.
     fn ccdc(&self) -> ccdc::Params {
         ccdc::Params {
@@ -316,6 +332,20 @@ impl Kalman {
         }
     }
 
+    /// The float32 rounding of what an observation changes.
+    fn round_update(&mut self) {
+        self.a.iter_mut().for_each(|v| *v = single(*v));
+        self.p.iter_mut().flatten().for_each(|v| *v = single(*v));
+        self.ss = single(self.ss);
+    }
+
+    /// The float32 rounding of the whole state.
+    fn round(&mut self) {
+        self.round_update();
+        self.h = single(self.h);
+        self.q.iter_mut().for_each(|v| *v = single(*v));
+    }
+
     /// The level at datenum `t`, the annual and semiannual cycles there.
     fn components(&self, terms: &[f64; 8], t: f64) -> (f64, f64, f64) {
         let a = &self.a;
@@ -443,8 +473,10 @@ impl Peek {
     fn fill(&mut self, s: &Series, c: &Ctx, kf: &[Kalman], scale: &[f64], obs: &[usize]) {
         let nb = c.nb;
         let n = obs.len();
-        self.diff.resize(n, Vec::new());
-        self.scv.resize(n, Vec::new());
+        if self.diff.len() < n {
+            self.diff.resize(n, Vec::new());
+            self.scv.resize(n, Vec::new());
+        }
         self.mag.clear();
         for (k, &r) in obs.iter().enumerate() {
             let t = s.sdate[r];
@@ -463,8 +495,6 @@ impl Peek {
             }
             self.mag.push(c.vec_row(scv));
         }
-        self.diff.truncate(n);
-        self.scv.truncate(n);
     }
 
     /// Mean angle (degrees) between each standardized vector and their median vector, over
@@ -498,17 +528,397 @@ fn scales(kf: &[Kalman], adj_rmse: &[f64], out: &mut Vec<f64>) {
     out.extend(kf.iter().zip(adj_rmse).map(|(k, &a)| cmax(a, k.rmse())));
 }
 
-/// The segment of models `kf` that started at `t_start`.
-fn segment_of(kf: &[Kalman], t_start: f64, t_end: f64) -> Segment {
+/// The open segment of the models `kf`: from their first observation to the last one in them.
+fn segment_of(kf: &[Kalman]) -> Segment {
     Segment {
-        t_start: t_start as i32,
-        t_end: t_end as i32,
+        t_start: kf.first().map_or(0, |k| k.t_ref as i32),
+        t_end: kf.first().map_or(0, |k| k.t_last as i32),
         t_break: 0,
         num_obs: kf.first().map_or(0, |k| k.n),
         change_prob: 0.0,
         coefs: kf.iter().map(|k| k.coefs()).collect(),
         rmse: kf.iter().map(|k| k.rmse()).collect(),
         magnitude: vec![0.0; kf.len()],
+    }
+}
+
+/// The rounding of a state stored in float32.
+#[inline]
+fn single(v: f64) -> f64 {
+    v as f32 as f64
+}
+
+/// Where the loop of a pixel stands: what `advance` starts from and leaves.
+struct Carry {
+    /// the models of the bands; none while the pixel waits for one
+    kf: Vec<Kalman>,
+    adj_rmse: Vec<f64>,
+    /// the next peek window starts after observation `i` (1-based in the observations given)
+    i: i32,
+    /// the first observation of the next model
+    i_start: i32,
+    /// the last observation in the models (1-based; 0: none of those given)
+    last_assim: i32,
+    /// models made (the first one may look back to the start)
+    n_fc: i32,
+    /// datenum of the last change, 0 without one
+    last_break: f64,
+    /// the state is stored in float32: rounded each time it changes
+    compact: bool,
+}
+
+impl Carry {
+    fn new(nb: usize) -> Carry {
+        Carry {
+            kf: Vec::new(),
+            adj_rmse: vec![0.0; nb],
+            i: N_MIN,
+            i_start: 1,
+            last_assim: 0,
+            n_fc: 0,
+            last_break: 0.0,
+            compact: false,
+        }
+    }
+}
+
+/// Buffers of the loop, reused from pixel to pixel.
+struct Work {
+    m: Models,
+    peek: Peek,
+    scale: Vec<f64>,
+    obs: Vec<usize>,
+    diffs: Vec<f64>,
+}
+
+impl Work {
+    fn new(nb: usize, conse: i32) -> Work {
+        Work {
+            m: Models::new(nb),
+            peek: Peek::new(),
+            scale: Vec::with_capacity(nb),
+            obs: Vec::with_capacity(conse.max(0) as usize),
+            diffs: Vec::new(),
+        }
+    }
+}
+
+/// The median absolute difference of the consecutive observations `of` the series, per band.
+fn adj_rmse_of(s: &Series, of: &[usize], diffs: &mut Vec<f64>, adj_rmse: &mut [f64]) {
+    let nb = adj_rmse.len();
+    for b in 0..nb {
+        diffs.clear();
+        for w in of.windows(2) {
+            diffs.push((s.line[w[1] * nb + b] - s.line[w[0] * nb + b]).abs());
+        }
+        adj_rmse[b] = if diffs.is_empty() { 0.0 } else { median_of(diffs) };
+    }
+}
+
+/// Whether too few of the observations (clear, all) are clear for a model.
+fn cloudy((clr, all): (i32, i32)) -> bool {
+    (clr as f64) / (all as f64) < T_CLR
+}
+
+/// The first of the observations `d` (1-based) at or after datenum `t`.
+fn first_at_or_after(s: &Series, d: &[usize], t: f64) -> i32 {
+    for k in 1..=d.len() as i32 {
+        if s.sdate[d[(k - 1) as usize]] >= t {
+            return k;
+        }
+    }
+    d.len() as i32 + 1
+}
+
+/// The loop of a pixel over its clear observations `d` (rows of `s`), from where `at` stands, until
+/// fewer than `conse` are left to examine. `seen`: per row of `s`, the (clear, all) observations up to
+/// its date (causal only). Each segment ended by a change goes to `closed`, with the datenum of the
+/// observation that confirmed it (None for the segment before the first model).
+fn advance(
+    s: &Series,
+    c: &Ctx,
+    p: &Params,
+    seen: &[(i32, i32)],
+    d: &mut Vec<usize>,
+    at: &mut Carry,
+    work: &mut Work,
+    mut trace: Option<&mut Trace>,
+    closed: &mut dyn FnMut(Segment, Option<f64>),
+) -> Fit<()> {
+    let nb = c.nb;
+    let conse = c.conse;
+    let causal = p.causal;
+    let Work {
+        m,
+        peek,
+        scale,
+        obs,
+        diffs,
+    } = work;
+    let x = |d: &[usize], i: i32| s.sdate[d[(i - 1) as usize]];
+    let y = |d: &[usize], i: i32, b: usize| s.line[d[(i - 1) as usize] * nb + b];
+    let pred4 = |d: &[usize], i: i32, cft: &[f64; 8]| {
+        let tm = &s.terms[d[(i - 1) as usize]];
+        let mut v = 0.0;
+        for k in 0..8 {
+            v += tm[k] * cft[k];
+        }
+        v
+    };
+    let mark = |tr: &mut Option<&mut Trace>, r: usize, st: i32| {
+        if let Some(tr) = tr.as_deref_mut() {
+            tr.status[r] = st;
+        }
+    };
+
+    while at.i <= d.len() as i32 - conse {
+        if at.kf.is_empty() {
+            if causal && p.max_queue > 0 {
+                let first = if at.n_fc == 0 {
+                    1
+                } else {
+                    first_at_or_after(s, d, at.last_break)
+                };
+                let excess = at.i + conse - first + 1 - p.max_queue;
+                if excess > 0 {
+                    d.drain((first - 1) as usize..(first - 1 + excess) as usize);
+                    at.i -= excess;
+                    at.i_start = (at.i_start - excess).max(first);
+                }
+            }
+            let mut i_span = at.i - at.i_start + 1;
+            let time_span = (x(d, at.i) - x(d, at.i_start)) / NUM_YRS;
+            if i_span < N_MIN || time_span < MINI_YRS {
+                at.i += 1;
+                continue;
+            }
+            if causal {
+                // what a run that ends at observation i + conse knows
+                let known = (at.i + conse) as usize;
+                // always a new one: a state never has to remember the counts of an earlier date
+                debug_assert!(seen[d[known - 1]].0 >= 0);
+                if cloudy(seen[d[known - 1]]) {
+                    at.i += 1;
+                    continue;
+                }
+                // the adjusted RMSE of the queue: from the start or the last change, frozen while the model lasts
+                let first = if at.n_fc == 0 {
+                    1
+                } else {
+                    first_at_or_after(s, d, at.last_break)
+                };
+                adj_rmse_of(s, &d[(first - 1) as usize..known], diffs, &mut at.adj_rmse);
+            }
+            // Tmask over i_start .. i + conse
+            let bl = auto_tmask(
+                s,
+                c,
+                &d[(at.i_start - 1) as usize..(at.i + conse) as usize],
+                (x(d, at.i + conse) - x(d, at.i_start)) / NUM_YRS,
+                at.adj_rmse[c.b1],
+                at.adj_rmse[c.b2],
+            );
+            let n_ids = bl.len() as i32;
+            let mut rm_ids = Vec::new();
+            i_span = 0;
+            for k in 0..n_ids - conse {
+                if bl[k as usize] {
+                    rm_ids.push(at.i_start + k);
+                } else {
+                    i_span += 1;
+                }
+            }
+            if i_span < N_MIN {
+                at.i += 1;
+                continue;
+            }
+            let mut cp = d.clone();
+            for &id in rm_ids.iter().rev() {
+                cp.remove((id - 1) as usize);
+            }
+            let i_rec = at.i;
+            at.i = at.i_start + i_span - 1;
+            if (x(&cp, at.i) - x(&cp, at.i_start)) / NUM_YRS < MINI_YRS {
+                at.i = i_rec + 1;
+                continue;
+            }
+            for &id in &rm_ids {
+                mark(&mut trace, d[(id - 1) as usize], status::OUTLIER);
+            }
+            *d = cp;
+            // the stability test of a 4-coefficient model
+            m.fit_all(s, rows(d, at.i_start, at.i), MIN_NUM_C, true)?;
+            let last = (at.i - at.i_start) as usize * nb;
+            let mut vd = vec![0.0; nb];
+            for &b in &c.b_detect {
+                let mini_rmse = cmax(at.adj_rmse[b], m.rmse[b]);
+                let v_start = m.rec_v_dif[b] / mini_rmse;
+                let v_end = m.rec_v_dif[last + b] / mini_rmse;
+                let v_slope = m.fit_cft[b][1] * (x(d, at.i) - x(d, at.i_start)) / mini_rmse;
+                // COLD's test (Zhu et al. 2020, Eq. 5): the slope and the larger end residual
+                vd[b] = v_slope.abs() + cmax(v_start.abs(), v_end.abs());
+            }
+            if c.vec_row(&vd) > c.t_cg {
+                at.i_start += 1;
+                at.i += 1;
+                continue;
+            }
+
+            // look back, toward the start or the last change
+            let i_break = if at.n_fc == 0 {
+                1
+            } else {
+                first_at_or_after(s, d, at.last_break)
+            };
+            let mut v_dif_mag: Vec<Vec<f64>> = Vec::new();
+            if at.i_start > i_break {
+                let mut i_ini = at.i_start - 1;
+                while i_ini >= i_break {
+                    let ini_conse = (at.i_start - i_break).min(conse);
+                    let mut v_dif = vec![vec![0.0; nb]; ini_conse as usize];
+                    v_dif_mag = v_dif.clone();
+                    let mut vec_mag = vec![0.0; ini_conse as usize];
+                    for ic in 1..=ini_conse {
+                        let o = i_ini - ic + 1;
+                        let r = (ic - 1) as usize;
+                        for b in 0..nb {
+                            v_dif_mag[r][b] = y(d, o, b) - pred4(d, o, &m.fit_cft[b]);
+                            if c.is_detect[b] {
+                                v_dif[r][b] = v_dif_mag[r][b] / cmax(at.adj_rmse[b], m.rmse[b]);
+                            }
+                        }
+                        vec_mag[r] = c.vec_row(&v_dif[r]);
+                    }
+                    if min_element(&vec_mag) > c.t_cg {
+                        break;
+                    } else if vec_mag[0] > c.tmax_cg {
+                        mark(&mut trace, d[(i_ini - 1) as usize], status::OUTLIER);
+                        d.remove((i_ini - 1) as usize);
+                        at.i -= 1;
+                    }
+                    at.i_start = i_ini;
+                    i_ini -= 1;
+                }
+            }
+            // the observations before the first model: a model of their own, ended by a change
+            if at.n_fc == 0 && at.i_start - i_break >= conse {
+                let win = rows(d, i_break, at.i_start - 1);
+                m.fit_all(s, win, MIN_NUM_C, false)?;
+                let med = median_rows(&v_dif_mag, 0, v_dif_mag.len(), nb);
+                let before = Segment {
+                    t_start: x(d, 1) as i32,
+                    t_end: x(d, at.i_start - 1) as i32,
+                    t_break: x(d, at.i_start) as i32,
+                    num_obs: at.i_start - i_break,
+                    change_prob: 1.0,
+                    coefs: m
+                        .fit_cft
+                        .iter()
+                        .map(|c8| [c8[0], c8[1], c8[2], c8[3], c8[4], c8[5]])
+                        .collect(),
+                    rmse: m.rmse.clone(),
+                    magnitude: med.iter().map(|v| -v).collect(),
+                };
+                closed(before, None);
+                for &r in win {
+                    mark(&mut trace, r, status::MODEL);
+                }
+            }
+
+            // the state-space models
+            let win = rows(d, at.i_start, at.i);
+            at.kf = init_models(s, win, m, trace.as_deref_mut())?;
+            if at.compact {
+                at.kf.iter_mut().for_each(Kalman::round);
+                at.adj_rmse.iter_mut().for_each(|v| *v = single(*v));
+            }
+            at.last_assim = at.i;
+            at.n_fc += 1;
+        }
+
+        // bring the models up to observation i
+        let kf = &mut at.kf;
+        while at.last_assim < at.i {
+            at.last_assim += 1;
+            let r = d[(at.last_assim - 1) as usize];
+            let t = s.sdate[r];
+            for b in 0..nb {
+                let z = z_row(&s.terms[r], t, kf[b].t_ref);
+                kf[b].update(&z, t, s.line[r * nb + b]);
+                if at.compact {
+                    kf[b].round_update();
+                }
+                if let Some(tr) = trace.as_deref_mut() {
+                    let (level, annual, semi) = kf[b].components(&s.terms[r], t);
+                    tr.trend[r * nb + b] = level;
+                    tr.annual[r * nb + b] = annual;
+                    tr.semiannual[r * nb + b] = semi;
+                }
+            }
+            mark(&mut trace, r, status::MODEL);
+        }
+
+        // the peek window: observations i + 1 ..= i + conse
+        obs.clear();
+        obs.extend_from_slice(&d[at.i as usize..(at.i + conse) as usize]);
+        scales(kf, &at.adj_rmse, scale);
+        peek.fill(s, c, kf, scale, obs);
+        let first = obs[0];
+        if let Some(tr) = trace.as_deref_mut() {
+            tr.statistic[first] = peek.mag[0];
+            for b in 0..nb {
+                tr.predicted[first * nb + b] = s.line[first * nb + b] - peek.diff[0][b];
+            }
+        }
+        if min_element(&peek.mag) > c.t_cg && peek.angle(c, 0, conse as usize) < p.max_angle {
+            let mut seg = segment_of(kf);
+            seg.t_break = x(d, at.i + 1) as i32;
+            seg.change_prob = 1.0;
+            seg.magnitude = median_rows(&peek.diff, 0, conse as usize, nb);
+            at.last_break = x(d, at.i + 1);
+            at.i_start = at.i + 1;
+            kf.clear();
+            closed(seg, Some(x(d, at.i + conse)));
+            mark(&mut trace, first, status::BREAK);
+        } else if peek.mag[0] > c.tmax_cg {
+            mark(&mut trace, first, status::OUTLIER);
+            d.remove(at.i as usize);
+            at.i -= 1;
+        }
+        at.i += 1;
+    }
+
+    Ok(())
+}
+
+/// The latest observations `obs`, those after the last one in the models `kf`, against them: how many
+/// of the last ones depart from the models, and by how much (the datenum of the first in `mon`).
+fn latest(
+    s: &Series,
+    c: &Ctx,
+    kf: &[Kalman],
+    adj_rmse: &[f64],
+    obs: &[usize],
+    peek: &mut Peek,
+    scale: &mut Vec<f64>,
+    mon: &mut Monitor,
+) {
+    let n = obs.len();
+    if n == 0 {
+        return;
+    }
+    scales(kf, adj_rmse, scale);
+    peek.fill(s, c, kf, scale, obs);
+    let mut n_anom = 0;
+    while n_anom < n && peek.mag[n - 1 - n_anom] > c.t_cg {
+        n_anom += 1;
+    }
+    mon.last_statistic = peek.mag[n - 1];
+    mon.n_anomalies = n_anom as i32;
+    if n_anom > 0 {
+        mon.anomaly_start = s.sdate[obs[n - n_anom]] as i32;
+        mon.anomaly_statistic = min_element(&peek.mag[n - n_anom..n]);
+        mon.anomaly_magnitude = median_rows(&peek.diff, n - n_anom, n, c.nb);
     }
 }
 
@@ -540,7 +950,6 @@ fn fit_pixel(s: &Series, c: &Ctx, p: &Params, mut trace: Option<&mut Trace>) -> 
             seen.push((n_clr, n_all));
         }
     }
-    let cloudy = |(clr, all): (i32, i32)| (clr as f64) / (all as f64) < T_CLR;
     let mut d: Vec<usize> = (0..num_t).filter(|&t| idclr[t]).collect();
     if let Some(&last) = d.last() {
         mon.last_date = s.sdate[last] as i32;
@@ -558,282 +967,39 @@ fn fit_pixel(s: &Series, c: &Ctx, p: &Params, mut trace: Option<&mut Trace>) -> 
     if conse < 1 {
         return Err("conse must be at least 1");
     }
-    let x = |d: &[usize], i: i32| s.sdate[d[(i - 1) as usize]];
-    let y = |d: &[usize], i: i32, b: usize| s.line[d[(i - 1) as usize] * nb + b];
-    let pred4 = |d: &[usize], i: i32, cft: &[f64; 8]| {
-        let tm = &s.terms[d[(i - 1) as usize]];
-        let mut v = 0.0;
-        for k in 0..8 {
-            v += tm[k] * cft[k];
-        }
-        v
-    };
-    let first_at_or_after = |d: &[usize], t: f64| {
-        for k in 1..=d.len() as i32 {
-            if x(d, k) >= t {
-                return k;
-            }
-        }
-        d.len() as i32 + 1
-    };
-
-    let mut adj_rmse = vec![0.0; nb];
-    let mut diffs = Vec::with_capacity(d.len());
-    // the median absolute difference of the consecutive observations `of` the series
-    let mut set_adj_rmse = |adj_rmse: &mut [f64], of: &[usize]| {
-        for b in 0..nb {
-            diffs.clear();
-            for w in of.windows(2) {
-                diffs.push((s.line[w[1] * nb + b] - s.line[w[0] * nb + b]).abs());
-            }
-            adj_rmse[b] = if diffs.is_empty() { 0.0 } else { median_of(&diffs) };
-        }
-    };
+    let mut at = Carry::new(nb);
+    let mut work = Work::new(nb, conse);
     if !causal {
-        set_adj_rmse(&mut adj_rmse, &d);
+        adj_rmse_of(s, &d, &mut work.diffs, &mut at.adj_rmse);
     }
-
-    let mut m = Models::new(nb);
-    let mut i = N_MIN;
-    let mut i_start = 1;
-    let mut bl_train = false;
-    let mut kf: Vec<Kalman> = Vec::new();
-    let mut last_assim = 0; // the last observation (1-based in d) in the models
-    let mut seg_start = 0.0;
-    let mut n_fc = 0; // models made (the first one may look back to the start)
-    let mut last_break = 0.0;
-    let mut peek = Peek::new();
-    let mut scale = Vec::with_capacity(nb);
-    let mut obs = Vec::with_capacity(conse as usize);
-
-    let mark = |tr: &mut Option<&mut Trace>, r: usize, st: i32| {
-        if let Some(tr) = tr.as_deref_mut() {
-            tr.status[r] = st;
-        }
-    };
-
-    while i <= d.len() as i32 - conse {
-        if !bl_train {
-            let mut i_span = i - i_start + 1;
-            let time_span = (x(&d, i) - x(&d, i_start)) / NUM_YRS;
-            if i_span < N_MIN || time_span < MINI_YRS {
-                i += 1;
-                continue;
-            }
-            if causal {
-                // what a run that ends at observation i + conse knows
-                let known = (i + conse) as usize;
-                if cloudy(seen[d[known - 1]]) {
-                    i += 1;
-                    continue;
-                }
-                // the adjusted RMSE of the queue: from the start or the last change, frozen while the model lasts
-                let first = if n_fc == 0 {
-                    1
-                } else {
-                    first_at_or_after(&d, last_break)
-                };
-                set_adj_rmse(&mut adj_rmse, &d[(first - 1) as usize..known]);
-            }
-            // Tmask over i_start .. i + conse
-            let bl = auto_tmask(
-                s,
-                c,
-                &d[(i_start - 1) as usize..(i + conse) as usize],
-                (x(&d, i + conse) - x(&d, i_start)) / NUM_YRS,
-                adj_rmse[c.b1],
-                adj_rmse[c.b2],
-            );
-            let n_ids = bl.len() as i32;
-            let mut rm_ids = Vec::new();
-            i_span = 0;
-            for k in 0..n_ids - conse {
-                if bl[k as usize] {
-                    rm_ids.push(i_start + k);
-                } else {
-                    i_span += 1;
-                }
-            }
-            if i_span < N_MIN {
-                i += 1;
-                continue;
-            }
-            let mut cp = d.clone();
-            for &id in rm_ids.iter().rev() {
-                cp.remove((id - 1) as usize);
-            }
-            let i_rec = i;
-            i = i_start + i_span - 1;
-            if (x(&cp, i) - x(&cp, i_start)) / NUM_YRS < MINI_YRS {
-                i = i_rec + 1;
-                continue;
-            }
-            for &id in &rm_ids {
-                mark(&mut trace, d[(id - 1) as usize], status::OUTLIER);
-            }
-            d = cp;
-            // the stability test of a 4-coefficient model
-            m.fit_all(s, rows(&d, i_start, i), MIN_NUM_C, true)?;
-            let last = (i - i_start) as usize * nb;
-            let mut vd = vec![0.0; nb];
-            for &b in &c.b_detect {
-                let mini_rmse = cmax(adj_rmse[b], m.rmse[b]);
-                let v_start = m.rec_v_dif[b] / mini_rmse;
-                let v_end = m.rec_v_dif[last + b] / mini_rmse;
-                let v_slope = m.fit_cft[b][1] * (x(&d, i) - x(&d, i_start)) / mini_rmse;
-                // COLD's test (Zhu et al. 2020, Eq. 5): the slope and the larger end residual
-                vd[b] = v_slope.abs() + cmax(v_start.abs(), v_end.abs());
-            }
-            if c.vec_row(&vd) > c.t_cg {
-                i_start += 1;
-                i += 1;
-                continue;
-            }
-
-            // look back, toward the start or the last change
-            let i_break = if n_fc == 0 {
-                1
-            } else {
-                first_at_or_after(&d, last_break)
-            };
-            let mut v_dif_mag: Vec<Vec<f64>> = Vec::new();
-            if i_start > i_break {
-                let mut i_ini = i_start - 1;
-                while i_ini >= i_break {
-                    let ini_conse = (i_start - i_break).min(conse);
-                    let mut v_dif = vec![vec![0.0; nb]; ini_conse as usize];
-                    v_dif_mag = v_dif.clone();
-                    let mut vec_mag = vec![0.0; ini_conse as usize];
-                    for ic in 1..=ini_conse {
-                        let o = i_ini - ic + 1;
-                        let r = (ic - 1) as usize;
-                        for b in 0..nb {
-                            v_dif_mag[r][b] = y(&d, o, b) - pred4(&d, o, &m.fit_cft[b]);
-                            if c.is_detect[b] {
-                                v_dif[r][b] = v_dif_mag[r][b] / cmax(adj_rmse[b], m.rmse[b]);
-                            }
-                        }
-                        vec_mag[r] = c.vec_row(&v_dif[r]);
-                    }
-                    if min_element(&vec_mag) > c.t_cg {
-                        break;
-                    } else if vec_mag[0] > c.tmax_cg {
-                        mark(&mut trace, d[(i_ini - 1) as usize], status::OUTLIER);
-                        d.remove((i_ini - 1) as usize);
-                        i -= 1;
-                    }
-                    i_start = i_ini;
-                    i_ini -= 1;
-                }
-            }
-            // the observations before the first model: a model of their own, ended by a change
-            if n_fc == 0 && i_start - i_break >= conse {
-                let win = rows(&d, i_break, i_start - 1);
-                m.fit_all(s, win, MIN_NUM_C, false)?;
-                let med = median_rows(&v_dif_mag, 0, v_dif_mag.len(), nb);
-                segs.push(Segment {
-                    t_start: x(&d, 1) as i32,
-                    t_end: x(&d, i_start - 1) as i32,
-                    t_break: x(&d, i_start) as i32,
-                    num_obs: i_start - i_break,
-                    change_prob: 1.0,
-                    coefs: m
-                        .fit_cft
-                        .iter()
-                        .map(|c8| [c8[0], c8[1], c8[2], c8[3], c8[4], c8[5]])
-                        .collect(),
-                    rmse: m.rmse.clone(),
-                    magnitude: med.iter().map(|v| -v).collect(),
-                });
-                for &r in win {
-                    mark(&mut trace, r, status::MODEL);
-                }
-            }
-
-            // the state-space models
-            let win = rows(&d, i_start, i);
-            kf = init_models(s, win, &mut m, trace.as_deref_mut())?;
-            seg_start = x(&d, i_start);
-            last_assim = i;
-            n_fc += 1;
-            bl_train = true;
-        }
-
-        // bring the models up to observation i
-        while last_assim < i {
-            last_assim += 1;
-            let r = d[(last_assim - 1) as usize];
-            let t = s.sdate[r];
-            for b in 0..nb {
-                let z = z_row(&s.terms[r], t, kf[b].t_ref);
-                kf[b].update(&z, t, s.line[r * nb + b]);
-                if let Some(tr) = trace.as_deref_mut() {
-                    let (level, annual, semi) = kf[b].components(&s.terms[r], t);
-                    tr.trend[r * nb + b] = level;
-                    tr.annual[r * nb + b] = annual;
-                    tr.semiannual[r * nb + b] = semi;
-                }
-            }
-            mark(&mut trace, r, status::MODEL);
-        }
-
-        // the peek window: observations i + 1 ..= i + conse
-        obs.clear();
-        obs.extend_from_slice(&d[i as usize..(i + conse) as usize]);
-        scales(&kf, &adj_rmse, &mut scale);
-        peek.fill(s, c, &kf, &scale, &obs);
-        let first = obs[0];
-        if let Some(tr) = trace.as_deref_mut() {
-            tr.statistic[first] = peek.mag[0];
-            for b in 0..nb {
-                tr.predicted[first * nb + b] = s.line[first * nb + b] - peek.diff[0][b];
-            }
-        }
-        if min_element(&peek.mag) > c.t_cg && peek.angle(c, 0, conse as usize) < p.max_angle {
-            let mut seg = segment_of(&kf, seg_start, x(&d, i));
-            seg.t_break = x(&d, i + 1) as i32;
-            seg.change_prob = 1.0;
-            seg.magnitude = median_rows(&peek.diff, 0, conse as usize, nb);
-            segs.push(seg);
-            mark(&mut trace, first, status::BREAK);
-            last_break = x(&d, i + 1);
-            i_start = i + 1;
-            bl_train = false;
-            kf.clear();
-        } else if peek.mag[0] > c.tmax_cg {
-            mark(&mut trace, first, status::OUTLIER);
-            d.remove(i as usize);
-            i -= 1;
-        }
-        i += 1;
-    }
+    let trace_of = trace.as_deref_mut();
+    advance(s, c, p, &seen, &mut d, &mut at, &mut work, trace_of, &mut |seg, _| {
+        segs.push(seg)
+    })?;
 
     let len = d.len() as i32;
-    if bl_train {
+    if !at.kf.is_empty() {
         // the open model and the latest observations, after the last one in it
-        obs.clear();
-        obs.extend_from_slice(&d[last_assim as usize..]);
-        let mut seg = segment_of(&kf, seg_start, x(&d, last_assim));
+        let obs = &d[at.last_assim as usize..];
+        let mut seg = segment_of(&at.kf);
+        latest(
+            s,
+            c,
+            &at.kf,
+            &at.adj_rmse,
+            obs,
+            &mut work.peek,
+            &mut work.scale,
+            &mut mon,
+        );
         if !obs.is_empty() {
-            scales(&kf, &adj_rmse, &mut scale);
-            peek.fill(s, c, &kf, &scale, &obs);
-            let n = obs.len();
-            let mut n_anom = 0;
-            while n_anom < n && peek.mag[n - 1 - n_anom] > c.t_cg {
-                n_anom += 1;
-            }
+            let (n, n_anom) = (obs.len(), mon.n_anomalies as usize);
             if n_anom < n {
                 seg.t_end = s.sdate[obs[n - 1 - n_anom]] as i32;
             }
             seg.change_prob = (n_anom as f64 / conse as f64).min(1.0);
-            mon.last_statistic = peek.mag[n - 1];
-            mon.n_anomalies = n_anom as i32;
-            if n_anom > 0 {
-                mon.anomaly_start = s.sdate[obs[n - n_anom]] as i32;
-                mon.anomaly_statistic = min_element(&peek.mag[n - n_anom..]);
-                mon.anomaly_magnitude = median_rows(&peek.diff, n - n_anom, n, nb);
-            }
             if let Some(tr) = trace {
+                let peek = &work.peek;
                 for (k, &r) in obs.iter().enumerate() {
                     tr.status[r] = status::PEEK;
                     tr.statistic[r] = peek.mag[k];
@@ -846,11 +1012,11 @@ fn fit_pixel(s: &Series, c: &Ctx, p: &Params, mut trace: Option<&mut Trace>) -> 
         segs.push(seg);
         mon.mode = 1;
     } else {
-        if causal && n_fc == 0 && cloudy((n_clr, n_all)) {
+        if causal && at.n_fc == 0 && cloudy((n_clr, n_all)) {
             return Ok((segs, mon));
         }
         mon.mode = 2;
-        mon.n_queue = (len - i_start + 1).max(0);
+        mon.n_queue = (len - at.i_start + 1).max(0);
     }
     Ok((segs, mon))
 }
@@ -893,6 +1059,7 @@ pub fn sccd(dates: &[i32], bands: &[Vec<f64>], qa: &[i32], params: &Params) -> F
     if nb == 0 {
         return Err("no band");
     }
+    params.check()?;
     let cp = params.ccdc();
     let c = Ctx::new(&cp, nb)?;
     let (order, sdate, terms) = date_order(dates);
@@ -972,6 +1139,7 @@ pub fn sccd_batch(
     if params.conse < 1 {
         return Err("conse must be at least 1");
     }
+    params.check()?;
     let (order, sdate, terms) = date_order(dates);
     let pps = segment_width(nb);
     let seg_width = max_segments * pps;
