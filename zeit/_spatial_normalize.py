@@ -7,6 +7,7 @@ the core where it lies in the image, so that the nodes and the blocks are those 
 
 import functools
 import json
+import zlib
 from typing import Any, NamedTuple, Optional, Tuple, Union
 
 import numpy as np
@@ -215,7 +216,8 @@ def spatial_normalize(
     xarray.DataArray
         ``(time, y, x)``, float32 for float32 input, else float64, with the coordinates and CRS of the input, NaN
         where the input or the reference is missing. ``attrs["spatial_normalize"]`` is a JSON record of the
-        parameters.
+        parameters and of a checksum of ``mask`` and ``classes``: ``zeit.monitor`` keeps it and refuses an update
+        normalized in another way, or not normalized.
 
     References
     ----------
@@ -258,7 +260,9 @@ def spatial_normalize(
     if spec.method != "difference":   # no unit is left
         dropped |= {"scale_factor", "units"}
     result.attrs = {k: v for k, v in cube.attrs.items() if k not in dropped}
-    result.attrs["spatial_normalize"] = json.dumps(spec._asdict())
+    # the checksum tells apart the references of two masks or maps of classes (None: every pixel, one class)
+    checksum = None if mask is None and classes is None else zlib.crc32((of_class * reference).tobytes())
+    result.attrs["spatial_normalize"] = json.dumps({**spec._asdict(), "reference_crc32": checksum})
     if cube.rio.crs is not None:
         result = result.rio.write_crs(cube.rio.crs)
     if cube.rio.nodata is not None:   # the missing values are NaN now

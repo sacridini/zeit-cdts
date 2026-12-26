@@ -854,7 +854,7 @@ Keep in mind:
 
 </div>
 
-**Returns** an `xarray.DataArray` `(time, y, x)`, float32 for float32 input and float64 otherwise, with the coordinates and CRS of the input, `NaN` where the input or the reference is missing. `attrs["spatial_normalize"]` is a JSON record of the parameters. A lazy cube stays lazy and gives the same values as in memory.
+**Returns** an `xarray.DataArray` `(time, y, x)`, float32 for float32 input and float64 otherwise, with the coordinates and CRS of the input, `NaN` where the input or the reference is missing. `attrs["spatial_normalize"]` is a JSON record of the parameters and of a checksum of `mask` and `classes`: [`monitor`](#monitor) keeps it and refuses an update normalized in another way, or not normalized. A lazy cube stays lazy and gives the same values as in memory.
 
 Reference: Hamunyela, E., Verbesselt, J., & Herold, M. (2016). Using spatial context to improve early detection of deforestation from Landsat time series. *Remote Sensing of Environment*, 172, 126-138.
 

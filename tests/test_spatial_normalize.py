@@ -211,7 +211,8 @@ def test_output_and_inputs():
     assert out.rio.transform() == cube.rio.transform()
     np.testing.assert_array_equal(out.time, cube.time)
     assert json.loads(out.attrs["spatial_normalize"]) == {
-        "window": 17, "region": None, "percentile": 95.0, "method": "difference", "min_valid": 0.01, "step": 2}
+        "window": 17, "region": None, "percentile": 95.0, "method": "difference", "min_valid": 0.01, "step": 2,
+        "reference_crc32": None}
     record = json.loads(zeit.spatial_normalize(cube, region=5, method="zscore").attrs["spatial_normalize"])
     assert record["percentile"] is None and record["step"] is None
     # mask and classes as DataArrays on the grid, numpy data with dates, integers with nodata
@@ -249,3 +250,30 @@ def test_errors():
         zeit.spatial_normalize(cube, window=9, classes=shifted.astype(int))
     with pytest.raises(ValueError, match="one pixel"):
         zeit.spatial_normalize(cube.isel(x=0, y=0), window=9)
+
+
+def test_monitor_refuses_another_normalization(tmp_path):
+    rng = np.random.default_rng(5)
+    dates = pd.date_range("2020-01-05", "2022-06-30", freq="16D")
+    cube = xr.DataArray((0.7 + rng.normal(0, 0.02, (len(dates), 24, 26))).astype("float32"), dims=("time", "y", "x"),
+                        coords={"time": dates, "y": -15.0 - 30 * np.arange(24), "x": 15.0 + 30 * np.arange(26)}
+                        ).rio.write_crs("EPSG:32720")
+    forest = np.ones((24, 26), dtype=bool)
+    forest[:, :6] = False
+    history, new = cube.sel(time=slice(None, "2021")), cube.sel(time="2022")
+    kwargs = dict(window=9, mask=forest)
+    zeit.monitor(zeit.spatial_normalize(history, **kwargs), train_end=2022, mask=forest, path=tmp_path / "state")
+    mon = zeit.open_monitor(tmp_path / "state")
+    assert mon.params["spatial_normalize"]["window"] == 9
+    for other in (new, zeit.spatial_normalize(new, window=11, mask=forest), zeit.spatial_normalize(new, window=9)):
+        with pytest.raises(ValueError, match="was normalized with"):
+            mon.update(other)
+    # the record goes with the file
+    zeit.save_raster(zeit.spatial_normalize(new, **kwargs), tmp_path / "new.tif")
+    from_file = mon.update(zeit.load_raster(tmp_path / "new.tif")).compute()
+    whole = zeit.monitor(zeit.spatial_normalize(cube, **kwargs), train_end=2022, mask=forest).alerts
+    np.testing.assert_array_equal(from_file.alert, whole.alert)
+    raw = zeit.monitor(history, train_end=2022)
+    assert raw.params["spatial_normalize"] is None
+    with pytest.raises(ValueError, match="was normalized with"):
+        raw.update(zeit.spatial_normalize(new, **kwargs))

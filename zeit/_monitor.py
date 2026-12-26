@@ -202,7 +202,7 @@ def monitor(
                   persistence=int(persistence), xbar_train=float(xbar_train), xbar_monitor=float(xbar_monitor),
                   xbar_sustained=bool(xbar_sustained), rounding=bool(rounding),
                   low=None if low is None else float(low), direction=direction,
-                  precision=precision)
+                  precision=precision, spatial_normalize=_normalization(cube))
 
     monitor_start = _monitor_start(0, years, days, end)
     mon = Monitor(method, params, grid, mask_values, names, days.copy(), monitor_start, n_jobs)
@@ -214,6 +214,12 @@ def monitor(
 
     mon._fill(store, overwrite, train, len(images))
     return mon
+
+
+def _normalization(cube: xr.DataArray) -> Optional[Dict[str, Any]]:
+    """The record that ``zeit.spatial_normalize`` leaves on its result, None without one."""
+    record = cube.attrs.get("spatial_normalize")
+    return None if record is None else json.loads(record)
 
 
 def open_monitor(path: Any, *, at: Any = None, n_jobs: int = -1) -> "Monitor":
@@ -406,6 +412,11 @@ class Monitor:
         for label, trained, new in zip(("band", "scale_factor", "add_offset"), self._names, names):
             if trained is not None and new is not None and trained != new:
                 raise ValueError(f"the new data has the {label} {new!r} and the training had {trained!r}")
+        trained, new = self._params.get("spatial_normalize"), _normalization(cube)
+        if trained != new:
+            raise ValueError(f"the new data was normalized with {new} and the training with {trained} (the record "
+                             "attrs['spatial_normalize'], None: not normalized): give both the same "
+                             "zeit.spatial_normalize, or copy the attribute if an operation dropped it")
 
         used = np.isin(days, self._used)
         older = ~used & (days < self._used[-1])

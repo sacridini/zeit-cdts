@@ -419,7 +419,10 @@ def _prepare(data: Any, path: Path, *, like: Any, crs: Any, transform: Optional[
         profile.update(_gtiff_options(out_dtype, compress, height, width))
     from ._embeddings import tags_of
 
-    return _Job(array, path, target, profile, names, times, final_driver, compress, tags_of(da))
+    tags = dict(tags_of(da) or {})
+    if "spatial_normalize" in da.attrs:   # zeit.monitor compares it, and load_raster gives the tags as attrs
+        tags["spatial_normalize"] = str(da.attrs["spatial_normalize"])
+    return _Job(array, path, target, profile, names, times, final_driver, compress, tags)
 
 
 def _run(jobs: List[_Job]) -> None:
