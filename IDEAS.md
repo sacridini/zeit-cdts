@@ -5688,6 +5688,331 @@ RTC pronta do Planetary Computer cobre o uso. **Não começar sem pedido explíc
 
 33a → 33b → 33c → 33d → 33e. As três primeiras já dão o fluxo completo.
 
+## Fase 34: monitoramento contínuo, com o estado salvo entre uma imagem e a próxima (proposta de 2026-12-26)
+
+Objetivo: treinar uma vez sobre o histórico, guardar o estado de cada pixel em disco e, a cada imagem nova,
+atualizar só com ela e receber o mapa de alertas. Hoje cada imagem nova exige ler e reprocessar a série inteira.
+
+**Escala é requisito, não etapa final** (pedido de 2026-12-26): o desenho tem de servir de uma área pequena a um bioma
+inteiro, em muitos tiles e muitas máquinas. O que custaria caro mudar depois (o tamanho do estado, o formato em disco e a
+divisão do trabalho) é decidido agora; o resto se otimiza medindo.
+
+**Situação:** só o plano; nada foi implementado nem medido. Os tamanhos e tempos marcados como estimativa são contas
+feitas sobre o código e sobre os benchmarks que já existem.
+
+### O que já existe
+
+- **`zeit.sccd`** já devolve o estado de quase tempo real: `nrt_mode`, `n_anomalies`, `anomaly_start`,
+  `anomaly_statistic`, `anomaly_magnitude`, `last_statistic`, `last_observation`, `n_queue`. O filtro de Kalman que
+  permitiria continuar (`struct Kalman` em `sccd.rs`) existe só na memória e é descartado no fim.
+- **`zeit.ewmacd`** treina antes de `train_end` e monitora o resto com um modelo fixo.
+- **`zeit.bfast_monitor`** monitora a partir de `monitor_start`, também com o modelo do histórico fixo.
+- **`build_time_series`** (Landsat, Sentinel-2, HLS, Sentinel-1) já traz as imagens novas, e o `level2_series` já tem o
+  padrão de gravação segura a copiar: pasta `.part`, `os.replace` e marcador JSON.
+- **Lacuna no `extract_events`:** no CCDC e no S-CCD ele só conta a quebra que tem um modelo depois dela
+  (`_ccdc_candidates`). Uma quebra recém-confirmada não vira evento, e é justamente a que interessa num alerta.
+
+### O que se achou lendo o código
+
+- **EWMACD: a persistência reescreve o passado recente.** Uma sequência de sinais mais curta que `persistence` recebe o
+  sinal da última que durou; quando ela completa o mínimo, as datas dela voltam ao valor próprio, e o `break_time` é a
+  **primeira** data da sequência. O estado precisa guardar a sequência pendente, não só o último valor da carta.
+- **EWMACD: falta um número na saída.** O filtro das datas novas (`xbar_monitor`) usa `s0`, o desvio dos resíduos de
+  todo o treino, e não o `sigma` que a função devolve. O `s0` tem de entrar no estado.
+- **S-CCD: não é causal.** Duas contas usam a série inteira, inclusive o futuro:
+  - o `adj_rmse` de cada banda é a mediana das diferenças entre observações vizinhas de **toda** a série; ele limita por
+    baixo o RMSE do teste e entra no Tmask;
+  - o corte de 25% de observações limpas (`T_CLR`) é decidido com a contagem final.
+
+  Uma imagem nova pode, portanto, mudar uma decisão antiga. Isso não é erro do `sccd` em lote, mas impede que o modo
+  contínuo dê os mesmos números sem um modo causal.
+- **S-CCD: a fila não tem tamanho fixo.** Sem modelo (no começo ou depois de uma quebra), o pixel precisa das
+  observações cruas até juntar 18 delas em pelo menos um ano, e a busca para trás vai até a última quebra.
+- **BFAST Monitor não cabe num estado pequeno.** O MOSUM precisa de uma janela de resíduos, e a `magnitude` é a mediana
+  dos resíduos de **todo** o monitoramento. Fica fora: ele já é rápido, e roda-se de novo.
+
+### Quanto custa, e onde está o gargalo (estimativa)
+
+**O estado, com tudo em `float64`:**
+- **EWMACD:** ~20 números por pixel, ~160 bytes: 5 coeficientes, `s0`, `sigma`, a média móvel, a contagem, o último sinal
+  sustentado, a sequência pendente com as datas e os eventos. Só ~104 bytes mudam a cada imagem.
+- **S-CCD com 6 bandas:** ~1,8 KB por pixel. Por banda são 32 números (6 do estado, 21 da covariância simétrica, `h`, 3
+  ruídos e a soma dos quadrados), mais o `adj_rmse` e a janela de `conse` observações. A fila não está na conta.
+
+| | EWMACD, 160 B | EWMACD compacto, ~60 B | S-CCD, 1,8 KB |
+|---|---|---|---|
+| Tile HLS (3660 x 3660, 30 m) | 2,1 GB | 0,8 GB | 24 GB |
+| Tile Sentinel-2 (10980 x 10980, 10 m) | 19 GB | 7 GB | 217 GB |
+| Gran Chaco a 30 m (~1,1 milhão de km²) | 0,2 TB | 0,07 TB | 2,2 TB |
+| Gran Chaco a 10 m | 1,8 TB | 0,66 TB | 20 TB |
+
+**O cálculo é pouco.** Pelos benchmarks que existem, com 1 thread: o EWMACD gasta 77 ns por pixel e data (~1 s por imagem
+de um tile HLS) e o S-CCD 4,4 µs (~1 min), já com a inicialização dos modelos dentro.
+
+**O gargalo é ler e gravar o estado.** Uma imagem HLS de 6 bandas e QA tem ~0,17 GB sem compressão; o estado ingênuo do
+S-CCD são 24 GB lidos e 24 GB gravados para incorporá-la. No mesmo disco, isso equivale a reler o histórico de umas **280
+datas**; no EWMACD, umas 50. Ou seja: **a versão ingênua pode ser mais lenta que rodar tudo de novo.** O estado só compensa
+se for pequeno, se só os blocos com dado novo forem tocados e se várias datas entrarem numa gravação só; ou quando o
+histórico está na rede e o estado está perto.
+
+### Regras da fase
+
+- **Incremental igual ao de uma vez.** Para qualquer divisão das datas em atualizações, o resultado é, **bit a bit**, o do
+  mesmo `Monitor` com a série inteira de uma vez. É o teste central; sem ele não há como confiar no estado salvo. Vale
+  também com o estado compacto, porque ele é arredondado a cada observação nos dois caminhos.
+- Com `precision="float64"`, o resultado é também o da função em lote, bit a bit. Com o compacto, a diferença é medida e
+  publicada.
+- **Escala:** a memória depende do tamanho do bloco e do número de threads, nunca da área; o custo de uma atualização
+  depende dos blocos com dado novo, não do tile; nenhum tile depende de outro.
+- Nenhuma otimização entra sem número antes e depois, e sem o teste de igualdade passar.
+- Os padrões e os resultados do `sccd` e do `ewmacd` atuais não mudam.
+- Uma falha no meio nunca corrompe o estado: o anterior continua válido até o novo estar completo.
+- O motor fica no `zeit-core`, em Rust, para o Janus poder usá-lo. O disco e as datas ficam no Python.
+- Cenas reais só de fontes gratuitas. No máximo 8 threads.
+- Cada etapa termina com testes, documentação, a nota do que foi feito aqui e um commit. Push, tag e versão, só a pedido.
+
+### A API proposta
+
+```python
+# uma vez: treina no histórico e grava o estado
+mon = zeit.monitor(ndvi, method="ewmacd", train_end=2026)
+mon.save("estado/20LKP")
+
+# a cada rodada
+mon = zeit.open_monitor("estado/20LKP")
+novas = zeit.build_time_series(..., start_date=mon.last_date)
+alertas = mon.update(novas)                  # Dataset; o estado novo já está gravado
+zeit.save_raster(alertas, "alertas_2026-12-26")
+```
+
+- `zeit.monitor(cube, *, method="ewmacd" | "sccd", **parâmetros do método)` devolve um `Monitor`. Os parâmetros são os da
+  função em lote, com os mesmos nomes e padrões.
+- `Monitor.update(cube)` recebe uma ou várias datas. Aberto do disco, trabalha bloco a bloco e grava a geração nova no
+  fim; criado em memória, fica em memória até o `save`.
+- `Monitor.alerts` (os alertas atuais, sem imagem nova), `.last_date`, `.dates`, `.params`, `.method`.
+- `zeit.open_monitor(path, *, at=None)`: `at="2026-10-01"` abre a última geração guardada até aquela data.
+- Um pixel só (`pd.Series` ou `DataFrame`) também funciona, em memória, como nas outras funções.
+
+**O mapa de alertas**, igual para os dois métodos:
+
+- `alert`: 0 nada, 1 provisório, 2 confirmado, 3 recuperado (só o EWMACD distingue o 3);
+- `alert_date`: a primeira observação que mostra a mudança; `confirm_date`: a que a confirmou. A diferença entre as duas
+  é o atraso da confirmação;
+- `new`: confirmado nesta atualização, o que uma rotina semanal quer listar;
+- `n_anomalies`, `magnitude` (por banda no S-CCD), `direction` (perda ou ganho);
+- `last_observation`: a última observação limpa. Sem ela, "nada" e "nublado há três meses" parecem iguais no mapa.
+
+Um alerta confirmado fica no mapa com a data dele até haver outro; quem quer só os recentes filtra por data.
+
+### Desempenho e escala: as decisões
+
+**1. Estado compacto por padrão.** `float32` para os números, `uint16` para as datas (dias desde uma época), `uint8` para
+contagens e sinais. O EWMACD cai para ~60 bytes por pixel, uns 33 deles alterados a cada imagem. `precision="float64"`
+fica para conferir.
+
+**2. Só os pixels que interessam.** `mask=` (floresta, por exemplo) no `zeit.monitor`: fora dela não há estado, cálculo nem
+leitura. Bloco sem nenhum pixel na máscara não existe em disco.
+
+**3. Só os blocos com dado novo.** A atualização lê primeiro a banda de QA. Bloco sem observação limpa não tem as outras
+bandas lidas, nem o estado lido ou gravado. Para isso, uma data nublada não pode alterar o estado:
+- no EWMACD, a data que falta só repete o sinal anterior; o caso da primeira data de monitoramento sai do cabeçalho;
+- no S-CCD, a contagem dos 25% só importa enquanto o pixel não tem modelo, e fica junto da fila.
+
+**4. Várias datas, uma gravação.** `update` recebe quantas datas houver, e cada bloco é lido e gravado uma vez só.
+
+**5. Diário para o S-CCD.** Uma imagem nova custa ~13 bytes por pixel, e o estado, centenas. O bloco acumula as observações
+novas num diário pequeno e só a cada `consolidate=` datas o filtro as incorpora. Entre uma consolidação e outra, os alertas
+**provisórios** saem dos coeficientes e do RMSE, sem ler as covariâncias. A quebra confirmada sai na consolidação, com o
+resultado exato. Entra na 34e, se a 34a mostrar que compensa.
+
+**6. O núcleo em Rust por bloco, não por pixel.** O estado em colunas (uma matriz por variável), para o compilador
+vetorizar; os harmônicos calculados uma vez por data; nenhuma alocação por pixel. Sem FMA nem instruções que mudem o
+resultado entre máquinas. Intrínsecos à mão, só se o perfil mostrar que o cálculo pesa.
+
+**7. Leitura, cálculo e gravação ao mesmo tempo,** com uma fila curta entre eles, para o disco e a rede não esperarem o
+processador. Um pool de threads só, com o total respeitando `n_jobs`: a 20b mediu que dividir threads por bloco piora.
+
+**8. Blocos alinhados aos dos COGs** de entrada, para não descompactar o mesmo pedaço duas vezes.
+
+**9. Um tile, uma pasta, uma tarefa.** Não há trava nem índice global. A divisão entre máquinas é a que já existe:
+`run_tiles`, os ajudantes na rede local, `--shard` e o `zeit slurm`.
+
+**10. Pronto para armazenamento em nuvem.** Arquivos que nunca são alterados e um ponteiro trocado no fim funcionam em disco
+e em S3 ou GCS, onde não há rename atômico. A primeira versão só grava em disco, mas o formato não impede o resto.
+
+**GPU fica fora:** com ~1 s de cálculo por imagem no EWMACD, ela esperaria pelo disco.
+
+### O estado em disco
+
+```
+estado/20LKP/
+  current.json                 aponta para o manifesto que vale
+  manifest-000042.json         método, parâmetros, grade, bandas, datas usadas, formato e a versão de cada bloco
+  manifest-000041.json         a geração anterior
+  model/r03_c05.arrow          o que não muda depois do treino (só no EWMACD)
+  state/r03_c05-000042.arrow   bloco tocado pela última atualização
+  state/r03_c06-000039.arrow   bloco sem dado novo desde a 39: as duas gerações usam este mesmo arquivo
+```
+
+- **Um arquivo por bloco** (512 x 512 para começar), nunca alterado depois de gravado. São 64 blocos num tile HLS e 484 num
+  Sentinel-2 a 10 m.
+- **Uma geração é um manifesto.** Só os blocos tocados são gravados; os outros são compartilhados. Guardar mais gerações
+  fica barato, e a atualização não copia o tile inteiro.
+- **Atômico:** gravam-se os blocos, depois o manifesto e, por último, troca-se o `current.json` com `os.replace`. Uma queda
+  antes disso deixa a geração anterior valendo; os arquivos órfãos são apagados na próxima.
+- **Formato: Arrow com zstd ou lz4, a confirmar na 34a contra o Zarr.** O `pyarrow` já é dependência. Uma coluna por
+  variável e uma linha por pixel da máscara; colunas de lista guardam a fila do S-CCD sem tamanho fixo, e só as colunas
+  pedidas são lidas. O Zarr regrava o chunk no lugar, o que atrapalha a gravação atômica e as gerações.
+- **Soma de verificação** por bloco no manifesto: um arquivo truncado é detectado, não lido.
+- **Gerações:** as últimas `keep=2`, com limpeza do que nenhum manifesto usa. O espaço livre é conferido antes.
+- **Trava por tile** contra duas atualizações ao mesmo tempo na mesma pasta.
+- **`format_version`:** um estado de um formato desconhecido dá um erro claro, nunca é lido pela metade.
+- **Conferência na atualização:** grade (CRS, transform, tamanho), nomes e ordem das bandas, escala, máscara e
+  harmonização iguais às do treino. Diferente, é erro: uma troca de máscara ou de calibração parece mudança na floresta.
+
+### As datas
+
+- **Data já usada:** ignorada, com a contagem no log. Assim, rodar duas vezes a mesma rotina não muda nada.
+- **Imagem atrasada** (mais antiga que a última usada): erro por padrão, com a lista das datas. `late="skip"` a descarta
+  com um aviso. Para incluí-la, abre-se uma geração anterior com `at=` e atualiza-se de novo a partir dali.
+- **Cena reprocessada:** o estado não desfaz uma observação. O caminho é o mesmo do `at=`; se não houver geração
+  guardada, treina-se de novo. O tutorial deve dizer para esperar o produto definitivo quando o provisório é trocado depois.
+- **Cenas da mesma passagem** têm de ser juntadas antes (`merge_granules`), ou contam como duas observações na
+  persistência e no `conse`.
+
+### Etapas
+
+**34a: medir, e fechar o formato**
+
+- Protótipo fora do pacote, em dois tiles HLS do Gran Chaco (um no seco, um no úmido) com fonte gratuita, com estados
+  falsos do tamanho certo.
+- **O que se mede:** o tempo e os bytes lidos e gravados por imagem, para refazer tudo (histórico na rede e em disco local)
+  e para atualizar o estado, ingênuo e compacto; a fração de blocos sem dado novo por imagem, que diz quanto a decisão 3
+  poupa; Arrow contra Zarr; zstd, lz4 e sem compressão; blocos de 256, 512 e 1024.
+- **Para o S-CCD:** o diário com consolidação a cada 1, 4, 8 e 16 datas.
+- **Meta, a rever com os números:** no EWMACD, atualizar um tile com uma imagem custa no máximo o dobro de só ler essa
+  imagem. No S-CCD, menos que refazer um histórico de 100 datas em disco local.
+- **Aceite:** os números anotados aqui e o formato, o tamanho do bloco e a precisão escolhidos por eles. E a decisão: seguir,
+  ou seguir só com o EWMACD.
+
+**34b: o motor do EWMACD com estado** (`ewmacd.rs`)
+
+- Separar `ewmacd()` em treino (passos 1 e 2) e carta (passos 3 a 6), com um `State` por pixel e um `step` por
+  observação. A função em lote passa a ser treino mais uma sequência de `step`, para haver um código só.
+- O estado guarda a sequência pendente: até `persistence - 1` sinais e as datas deles.
+- O núcleo trabalha num bloco de pixels por data, com o estado em colunas, `float32` ou `float64`.
+- **Casos de borda a testar:** o treino que termina antes de `train_end`, sem nenhuma data de monitoramento; a primeira
+  data de monitoramento nublada, que herda o sinal do treino; o pixel sem modelo; `persistence=1`; `rounding=False`.
+- **Aceite:** os testes atuais do `ewmacd` passam sem mudança, e centenas de séries sintéticas com lacunas, cortadas em
+  posições aleatórias, dão os mesmos bits que em lote (`float64`) e que de uma vez (`float32`). Os sinais do compacto contra os
+  do `float64`, medidos no dado real. A velocidade em lote não piora, e a do `step` por pixel e data entra no
+  `benchmarks/bench_core.py`.
+
+**34c: `zeit.monitor`, o disco e os alertas** (`zeit/_monitor.py`, só com o EWMACD)
+
+- `Monitor`, `open_monitor`, o formato em disco, as regras das datas e o mapa de alertas descritos acima.
+- `extract_events` aceita o mapa de alertas, para comparar com os outros algoritmos no `agreement`.
+- **Aceite:** o cubo dask dá os mesmos bits que em memória; um processo morto no meio da gravação deixa a geração
+  anterior legível (testado de verdade, em mais de um ponto); repetir a atualização não muda nada; grade, bandas ou
+  máscara diferentes dão erro; um bloco sem dado novo não é lido nem gravado (contado no teste); o pico de memória é o
+  mesmo num tile e em quatro vezes a área dele.
+
+**34d: o S-CCD causal** (`zeit.sccd(..., causal=False)`)
+
+- Com `causal=True`, cada decisão usa só o que havia até a última observação da janela examinada: o corte dos 25% e o
+  `adj_rmse` são calculados quando o modelo inicia, e o `adj_rmse` fica congelado enquanto ele durar.
+- **A decidir medindo:** depois de uma quebra, o `adj_rmse` vem só da fila nova ou continua o do primeiro modelo.
+- Serve também sozinho: rodado no histórico, mostra que alertas teriam saído em cada data e com que atraso, que é como se
+  escolhem `conse` e `prob_threshold` para uma região.
+- **Aceite:** os números de Rondônia nos três casos (lote atual, causal, pyxccd): pixels com o mesmo número de quebras e
+  quebras a até uma observação. Hoje o lote tem 85% e 75% contra o pyxccd. Se o causal ficar bem pior, parar e discutir.
+  Rondônia fica aqui porque é onde a comparação com o pyxccd já existe; repetir num tile do Chaco.
+
+**34e: o S-CCD com estado** (`sccd.rs` e `method="sccd"`)
+
+- O estado: os filtros de Kalman, o `adj_rmse`, as contagens dos 25%, a janela de `conse` observações, o início do
+  segmento, a última quebra e o número de quebras. Os segmentos encerrados saem no resultado da atualização.
+- **A fila** fica fora do vetor de tamanho fixo: por bloco, uma lista compacta só dos pixels sem modelo. Um pixel que
+  nunca estabiliza (lavoura, por exemplo) a faria crescer para sempre: um `max_queue` descarta as mais antigas, e essa é
+  a única diferença permitida em relação ao lote causal, dita na documentação e contada nos `attrs`.
+- `float32` cai para ~0,9 KB por pixel; é o padrão só se a medida mostrar quebras iguais ou quase. A covariância em
+  `float32` pode deixar de ser positiva ao longo de anos: testar séries de 35 anos.
+- As covariâncias ficam em colunas à parte, para o alerta provisório não as ler, e o diário entra conforme a 34a.
+- **Referência a conferir:** o pyxccd parece ter uma atualização incremental própria (`sccd_update`). Se existir na versão
+  usada, rodá-la em caixa-preta como o `sccd_detect`, sem ler o código.
+- **Aceite:** igual, bit a bit, ao `sccd(causal=True)` da série inteira em qualquer divisão das datas, enquanto a fila
+  não passar do `max_queue`.
+
+**34f: muitos tiles**
+
+- `zeit monitor update` em vários tiles pelo caminho do `run_tiles`, com retomada, `--shard` e `zeit slurm`. Ver antes o que
+  muda: hoje um tile é um arquivo de entrada e uma saída, e aqui a saída é um estado que evolui.
+- Um tile que falha não segura os outros, e a próxima rodada o põe em dia com as datas que faltaram.
+- `zeit monitor status pasta/`: por tile, a última data, as falhas, o tamanho em disco e os atrasados.
+- Os alertas saem em um COG por tile, só com os blocos tocados preenchidos, e um VRT junta todos.
+- **Aceite:** a vazão (pixels por segundo) medida com 1, 2, 4 e 8 threads numa máquina, e com 1 e 2 máquinas na rede local; o
+  ponto em que o disco passa a limitar anotado. Dela sai a estimativa para o Chaco inteiro, dita como estimativa.
+
+**34g: cena real, tutorial e CLI**
+
+- **Área de teste: o Gran Chaco**, seco e úmido, a 30 m. Treino até uma data e depois as imagens uma a uma, como se
+  chegassem hoje, comparadas com o lote e com uma amostra interpretada (`zeit` já tem a interpretação por ponto). Levantar
+  antes que mapas de desmatamento da região servem de segunda referência.
+- Anotar o atraso da confirmação, não só o acerto, e os falsos alertas num ano de seca e em áreas queimadas: a floresta
+  seca perde folhas e varia muito de um ano para o outro, o pior caso para um modelo fixo como o do EWMACD.
+- **A triagem em dois passos** (o EWMACD vigia tudo, o S-CCD confere só os alertados) ainda é uma hipótese. A medir, contra
+  a mesma amostra interpretada:
+  - quantos falsos alertas do EWMACD o S-CCD elimina, no total e separados por ano de seca, queimada e floresta que perde
+    folhas;
+  - quantas mudanças reais ele descarta por engano, e quantas o EWMACD já não tinha visto (essas o S-CCD não recupera);
+  - o EWMACD mais sensível (`sigmas`, `lmbda`, `persistence`): até onde dá para alertar demais sem a conferência pesar;
+  - o atraso: o S-CCD pede 6 observações limpas (`conse`), o EWMACD 3 (`persistence`);
+  - o custo: a fração de pixels e de **blocos** alertados por rodada. Alertas espalhados obrigam a reler quase tudo;
+  - as três opções lado a lado: só EWMACD, só S-CCD, e os dois.
+- `docs/tutorials/monitoring.md`: do treino à rotina semanal, com o que fazer com uma imagem atrasada. Dizer que, para uma
+  área pequena com o cubo em disco, rodar o `sccd` de novo é mais simples.
+- CLI: `zeit monitor start`, `zeit monitor update` e `zeit monitor status`, para o agendador de cada um chamar.
+- `examples/`, o guia de escolha de algoritmo e o README.
+
+**34h: alerta bayesiano com Sentinel-1 — só se pedida**
+
+- Um método novo, na linha do RADD (Reiche et al.): a probabilidade de não floresta de cada passagem atualiza a do pixel,
+  que passa de provisório a confirmado. O estado é pequeno, e o radar vê através das nuvens, o que vale muito na Amazônia.
+- Usa a leitura e o filtro de speckle da Fase 33. O `quegan` usa outras datas para filtrar cada uma: para o modo contínuo
+  é preciso o Lee, ou uma versão que só olhe para trás.
+- Antes de começar: ler os artigos, ver a licença das implementações e definir a máscara de floresta e o treino das duas
+  distribuições. Ótico e radar juntos no mesmo alerta seria um passo depois deste.
+
+### O que não entra
+
+- BFAST Monitor, CCDC e LandTrendr com estado: precisam da série (ver acima) ou a reajustam por construção.
+- Agendamento, e-mail, painel e servidor: o zeit devolve o mapa, e cada um usa o agendador que tem.
+- Monitoramento dentro do Earth Engine.
+- Desfazer uma observação já incorporada.
+
+### Riscos
+
+- **O ganho pode não compensar** com o cubo em disco local, sobretudo no S-CCD. A 34a responde antes de haver
+  estado em disco no pacote.
+- **O estado do S-CCD a 10 m é enorme.** Saídas, nesta ordem: máscara de floresta, `float32`, diário, 20 ou 30 m, menos
+  bandas. Uma covariância comum a todas as bandas o reduziria muito mais, mas é outro algoritmo: só com a fidelidade medida.
+- **Alternativa ao estado do S-CCD: o EWMACD vigia tudo e o S-CCD só confere.** O EWMACD, barato e com um índice só, roda em
+  todos os pixels; o S-CCD em lote, com todas as bandas, roda do zero só nos alertados, sem estado salvo. Se a 34a for ruim
+  para o S-CCD, este é o caminho, e a 34e não é feita. Dois limites: o que o EWMACD não vê, o S-CCD não recupera, então o
+  EWMACD tem de ser ajustado para errar por excesso; e a conferência relê o histórico dos blocos com alerta.
+- **Falsos alertas em floresta seca:** o modelo fixo não acompanha secas longas. Os números saem da 34g.
+- **Muitos arquivos pequenos** pesam em Lustre e NFS: o bloco maior ou vários blocos por arquivo, se aparecer.
+- **O custo da confiança:** um estado errado erra em silêncio por meses. Daí a igualdade bit a bit como regra, e um
+  `mon.verify(cube)` que refaz uma amostra de pixels em lote e compara, se couber na 34c.
+- **Compatibilidade:** depois de publicado, o formato em disco vira contrato. Publicar a 34c como experimental.
+
+### Ordem
+
+34b → 34a → 34c → 34f (com o EWMACD) → 34d → 34e. A 34b vem primeiro porque serve qualquer que seja o resultado da 34a; a
+34a decide o formato em disco, de que a 34c depende. A 34g acompanha: o tutorial e a CLI do EWMACD saem com a 34c, e os do
+S-CCD com a 34e. A 34c já dá uma função completa para um índice só, e a 34f a leva a muitos tiles antes do S-CCD, que é o
+mais caro. A 34d vale por si, mesmo que a 34e não venha.
+
 ## Para depois
 
 - Fase 19: `zeit.ai.predict` com fp16 na GPU (2,4× no Siamese, medido) vale para todos os
