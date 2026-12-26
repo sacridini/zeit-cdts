@@ -1,10 +1,15 @@
 """``zeit.monitor``: continuous monitoring that goes on from each pixel's saved state. The model
 is trained once; every new image is taken alone and gives the map of alerts. Experimental.
 
+Two methods, EWMACD (here) and S-CCD (``_monitor_sccd``): what differs between them is in one
+object each (``_Ewmacd``, ``_monitor_sccd.Sccd``, chosen by ``_how``); the generations, the blocks,
+the threads, the dates and the grid are common.
+
 The state is kept per spatial block of ``BLOCK`` x ``BLOCK`` pixels, in memory or in a folder
 (``_monitor_store``): for each block with pixels in the mask, a dictionary of columns, one value
 (or a few rows) per pixel of the mask, row by row. The functions that compute take and return
-such columns and keep nothing. The engine is ``_core.ewmacd.monitor_*``, in Rust.
+such columns and keep nothing. The engines are ``_core.ewmacd.monitor_*`` and
+``_core.sccd.monitor_*``, in Rust.
 """
 
 import json
@@ -56,7 +61,7 @@ def monitor(
     data: Any,
     *,
     method: str = "ewmacd",
-    train_end: int,
+    train_end: Optional[int] = None,
     train_start: Optional[int] = None,
     order: int = 2,
     lmbda: float = 0.3,
@@ -79,17 +84,35 @@ def monitor(
     keep: int = 2,
     compression: Optional[str] = "lz4",
     overwrite: bool = False,
+    qa: Any = None,
+    bands: Any = None,
+    conse: Optional[int] = None,
+    prob_threshold: Optional[float] = None,
+    outlier_prob: Optional[float] = None,
+    max_angle: Optional[float] = None,
+    detection_bands: Any = None,
+    tmask_bands: Any = None,
+    valid_range: Optional[tuple] = None,
+    scale: Union[float, str, None] = None,
+    max_queue: Optional[int] = None,
 ) -> "Monitor":
-    """Continuous monitoring from a saved state: train once on the history, then give each new
-    image to :meth:`Monitor.update`, which returns the map of alerts without reading the past
-    again. **Experimental**: the interface and the maps may still change.
+    """Continuous monitoring from a saved state: give the history once, then each new image to
+    :meth:`Monitor.update`, which returns the map of alerts without reading the past again.
+    **Experimental**: the interface and the maps may still change.
 
-    The method is EWMACD (``zeit.ewmacd``: a harmonic model of the training years and an EWMA
-    control chart of its residuals), with the same parameters. The model is fitted on the data
-    given here, so it holds the whole training period: the updates bring dates of ``train_end``
-    on only. After any split of those dates into updates the alerts are the same as those of all
-    the dates at once, and the events are those of ``zeit.ewmacd`` with the same
-    ``xbar_sustained`` (with ``precision="float64"``, exactly).
+    Two methods. ``"ewmacd"`` (``zeit.ewmacd``: a harmonic model of the training years and an EWMA
+    control chart of its residuals) watches one index. The model is fitted on the data given here,
+    so it holds the whole training period: the updates bring dates of ``train_end`` on only. After
+    any split of those dates into updates the alerts are the same as those of all the dates at
+    once, and the events are those of ``zeit.ewmacd`` with the same ``xbar_sustained`` (with
+    ``precision="float64"``, exactly).
+
+    ``"sccd"`` (``zeit.sccd``: a harmonic state-space model of every band, updated by a Kalman
+    filter) watches every pixel of the mask on several bands, has no training period, and finds
+    the changes of the whole series given. After any split of the dates into updates the state is
+    the same, bit for bit. With ``precision="float64"``, and while the queue does not pass
+    ``max_queue``, the breaks are those of ``zeit.sccd(causal=True)`` with the same parameters and
+    one image per day.
 
     The images of one day count as one observation, the mean of the clear ones (HLS has Landsat
     and Sentinel-2 on some days), and must arrive together: a day already used takes no more.
@@ -99,11 +122,44 @@ def monitor(
     Parameters
     ----------
     data
-        The history, one index: as for ``zeit.ewmacd``, or a ``pandas.DataFrame`` with
-        ``band=``. It may end before ``train_end`` (nothing monitored yet).
+        The history. ``"ewmacd"``: one index, as for ``zeit.ewmacd``, or a ``pandas.DataFrame``
+        with ``band=``; it may end before ``train_end`` (nothing monitored yet). ``"sccd"``: the
+        bands, as for ``zeit.sccd`` (a ``(time, band, y, x)`` cube, or one pixel as a
+        ``pandas.DataFrame`` or ``(time, band)`` DataArray).
     method
-        ``"ewmacd"`` (``"sccd"`` is not implemented yet).
-    train_end, train_start, order, lmbda, persistence, xbar_train, xbar_monitor, rounding
+        ``"ewmacd"`` or ``"sccd"``.
+
+    **Both methods**
+
+    train_end
+        ``"ewmacd"``: required, as for ``zeit.ewmacd``. ``"sccd"``: optional, a year; only breaks
+        from 1 January of it on are alerts (all of them without it).
+    direction
+        ``"loss"``: a loss of vegetation is watched. ``"gain"``: the opposite. ``"ewmacd"``: a loss
+        lowers the index (NDVI, NBR), a gain raises it (a disturbance index): the sign is changed
+        before the model, and ``magnitude`` comes out positive. ``"sccd"``: a break with red < 0,
+        NIR > 0 and SWIR1 < 0 is a gain, any other a loss. The bands are found by their names
+        (``red``, ``nir``, ``swir1``, ``B04``, ``B8A``, ``B11``, ...) or, with 6 bands, by the
+        order Blue, Green, Red, NIR, SWIR1, SWIR2. When they are not known, ``"loss"`` makes every
+        break an alert (with a warning in the log) and ``"gain"`` is an error.
+    mask
+        Boolean (or 0/1) ``(y, x)`` of the pixels to monitor, on the grid of the data; the others
+        have no state and are not computed (default: all).
+    precision
+        ``"float32"`` (compact state) or ``"float64"``.
+    dates, nodata, chunks, n_jobs
+        As for ``zeit.ewmacd`` or ``zeit.sccd``. The data is read and computed block by block of
+        512 x 512 pixels, several at once on ``n_jobs`` threads.
+    path
+        A folder for the state (new, empty or of an earlier crash): the creation writes each
+        block as it is done and never holds the whole state.
+    keep, compression, overwrite
+        With ``path``, as in :meth:`Monitor.save`: the generations kept (2), ``"lz4"``,
+        ``"zstd"`` or None, and whether to replace the monitor already in the folder.
+
+    **method="ewmacd" only**
+
+    train_start, order, lmbda, persistence, xbar_train, xbar_monitor, rounding, band
         As for ``zeit.ewmacd``.
     sigmas
         As for ``zeit.ewmacd``. Default: 11 for a series of ``zeit.spatial_normalize`` (told by its
@@ -120,45 +176,47 @@ def monitor(
         Engine.
     low
         Values not above it are missing, on the data as given (before ``direction``).
-    direction
-        ``"loss"``: a loss of vegetation lowers the index (NDVI, NBR). ``"gain"``: it raises it
-        (a disturbance index): the sign is changed before the model, and ``magnitude`` comes out
-        positive.
-    mask
-        Boolean (or 0/1) ``(y, x)`` of the pixels to monitor, on the grid of the data; the others
-        have no state and are not computed (default: all).
-    precision
-        ``"float32"`` (compact state) or ``"float64"``.
-    dates, band, nodata, chunks, n_jobs
-        As for ``zeit.ewmacd``. The data is read and computed block by block of 512 x 512 pixels,
-        several at once on ``n_jobs`` threads.
-    path
-        A folder for the state (new, empty or of an earlier crash): the training writes each
-        block as it is done and never holds the whole state.
-    keep, compression, overwrite
-        With ``path``, as in :meth:`Monitor.save`: the generations kept (2), ``"lz4"``,
-        ``"zstd"`` or None, and whether to replace the monitor already in the folder.
+
+    **method="sccd" only**
+
+    qa, bands, scale
+        As for ``zeit.sccd``: the Fmask codes (without them every date is clear), the spectral
+        bands to use and the units of the values.
+    conse, prob_threshold, outlier_prob, max_angle, detection_bands, tmask_bands, valid_range
+        As for ``zeit.sccd``, with other defaults: ``conse=6``, ``prob_threshold=0.999999``,
+        ``outlier_prob = 1 - (1 - prob_threshold) / 10`` (at least 0.99999), ``max_angle=30`` and
+        ``valid_range=(0, 10000)``. With the paper's 0.99, most forest pixels of a dense series
+        have a false break (measured in the Chaco and in Rondonia).
+    max_queue
+        The most observations a pixel keeps while it waits for a model (300; 0: no limit).
 
     Returns
     -------
     Monitor
         Its ``alerts`` (and what ``update`` returns) is a ``Dataset`` ``(y, x)``:
 
-        - ``alert``: 0 none, 1 provisional (a loss too short to count yet, held anomalies of
-          ``xbar_sustained`` included), 2 confirmed, 3
-          recovered (the latest loss is over), 255 no model or outside the mask (NoData);
+        - ``alert``: 0 none, 1 provisional, 2 confirmed, 3 recovered (the latest loss is over),
+          255 no model or outside the mask (NoData);
         - ``alert_date``: the first observation of the latest loss (of the pending one, when
           provisional), NaT without;
         - ``confirm_date``: the observation that confirmed it (NaT while provisional);
         - ``last_observation``: the last clear observation used (NaT without a model);
         - ``new``: a loss was confirmed in this update (the creation counts as the first one).
           With ``alert`` 1, that loss is already over and another one is pending;
-        - ``n_anomalies``: the observations of the provisional loss so far, 0 otherwise (with
-          ``xbar_sustained``, those in the chart and those held, which can add up to more than
-          ``persistence``);
-        - ``magnitude``: the most extreme flag of the loss, in multiples of the control limit
-          (negative, or positive with ``direction="gain"``); NaN for a provisional loss that is
-          still pending and without one.
+        - ``n_anomalies``: the observations of the provisional loss so far, 0 otherwise;
+        - ``magnitude``: see below.
+
+        With ``"ewmacd"``, provisional is a loss too short to count yet (held anomalies of
+        ``xbar_sustained`` included, so ``n_anomalies`` can add up to more than
+        ``persistence``), and ``magnitude`` is the most extreme flag of the loss, in multiples of
+        the control limit (negative, or positive with ``direction="gain"``); NaN for a
+        provisional loss that is still pending and without one.
+
+        With ``"sccd"``, provisional is a pixel whose latest observations depart from its model
+        in the watched sense, ``magnitude`` is ``(band, y, x)``, the median difference from the
+        model in the units of ``zeit.sccd`` (NaN without an alert), and there is also
+        ``mode``: 0 waiting for the observations to start a model (after a break a pixel is not
+        watched for about a year), 1 monitoring, 255 outside the mask or a failed pixel.
 
     Examples
     --------
@@ -173,19 +231,40 @@ def monitor(
     >>> zeit.monitor(ndvi, train_end=2025, path="state/20LKP")    # once
     >>> mon = zeit.open_monitor("state/20LKP")                    # every time
     >>> alerts = mon.update(new_images)                           # lazy (dask), one chunk per block
+
+    S-CCD on every pixel of the mask, with no training period:
+
+    >>> mon = zeit.monitor(cube, method="sccd", qa="fmask", train_end=2025)
+    >>> alerts = mon.update(new_cube, qa="fmask")
     """
     from ._embeddings import refuse
 
     refuse(data, "zeit.monitor")
-    if method == "sccd":
-        raise NotImplementedError("zeit.monitor: method='sccd' is not implemented yet; use method='ewmacd'")
-    if method != "ewmacd":
-        raise ValueError(f"method must be 'ewmacd', got {method!r}")
+    if method not in ("ewmacd", "sccd"):
+        raise ValueError(f"method must be 'ewmacd' or 'sccd', got {method!r}")
     if direction not in DIRECTIONS:
         raise ValueError(f"direction must be 'loss' or 'gain', got {direction!r}")
     if precision not in ("float32", "float64"):
         raise ValueError(f"precision must be 'float32' or 'float64', got {precision!r}")
-    _check_model(lmbda, order)
+    of_ewmacd = dict(train_start=(train_start, None), order=(order, 2), lmbda=(lmbda, 0.3), sigmas=(sigmas, None),
+                     persistence=(persistence, 3), xbar_train=(xbar_train, 1.5), xbar_monitor=(xbar_monitor, 20.0),
+                     xbar_sustained=(xbar_sustained, True), rounding=(rounding, True), low=(low, None),
+                     band=(band, None))
+    of_sccd = dict(qa=qa, bands=bands, conse=conse, prob_threshold=prob_threshold, outlier_prob=outlier_prob,
+                   max_angle=max_angle, detection_bands=detection_bands, tmask_bands=tmask_bands,
+                   valid_range=valid_range, scale=scale, max_queue=max_queue)
+    if method == "sccd":
+        wrong = [name for name, (value, default) in of_ewmacd.items()
+                 if not (value is default or (np.isscalar(value) and value == default))]
+    else:
+        wrong = [name for name, value in of_sccd.items() if value is not None]
+    if wrong:
+        other = "ewmacd" if method == "sccd" else "sccd"
+        raise ValueError(f"{', '.join(wrong)}: only with method={other!r}, not with method={method!r}")
+    if method == "ewmacd":
+        if train_end is None:
+            raise TypeError("zeit.monitor: method='ewmacd' needs train_end=, the first year monitored")
+        _check_model(lmbda, order)
     if path is None:
         given = [name for name, differs in (("keep", keep != 2), ("compression", compression != "lz4"),
                                             ("overwrite", overwrite is not False)) if differs]
@@ -196,32 +275,29 @@ def monitor(
     else:
         store = Folder(path, compression, keep)
 
-    cube, pixel, names = _read(data, dates=dates, band=band, nodata=nodata, chunks=chunks)
+    how = _how(method)
+    source, pixel, names = how.read(data, dates=dates, band=band, nodata=nodata, chunks=chunks, qa=qa, bands=bands,
+                                    scale=scale)
+    cube = how.cube(source)
     times, days, images = _days(cube)
     if not len(days):
         raise ValueError("no date in the data")
     years, doys = _date_columns(times)
-    start, end = _training_years(years, train_start, train_end)
     grid = _grid_of(cube, pixel)
     mask_values = _mask_of(mask, grid)
-    normalization = _normalization(cube)
-    if sigmas is None:
-        sigmas = SIGMAS if normalization is None else SIGMAS_NORMALIZED
-    params = dict(train_start=start, train_end=end, order=int(order), lmbda=float(lmbda), sigmas=float(sigmas),
-                  persistence=int(persistence), xbar_train=float(xbar_train), xbar_monitor=float(xbar_monitor),
-                  xbar_sustained=bool(xbar_sustained), rounding=bool(rounding),
-                  low=None if low is None else float(low), direction=direction,
-                  precision=precision, spatial_normalize=normalization)
+    given_params = {name: value for name, (value, _) in of_ewmacd.items() if name != "band"}
+    given_params.update({name: value for name, value in of_sccd.items() if name not in ("qa", "bands", "scale")})
+    given_params.update(train_end=train_end, direction=direction, precision=precision)
+    params = how.setup(source, names, years, _normalization(cube), given_params)
 
-    monitor_start = _monitor_start(0, years, days, end)
+    monitor_start = how.monitor_start(0, years, days, params)
     mon = Monitor(method, params, grid, mask_values, names, days.copy(), monitor_start, n_jobs)
 
-    def train(task: tuple, threads: int) -> Tuple[Columns, Columns]:
+    def train(task: tuple, threads: int) -> tuple:
         key, ys, xs = task
-        values = _prepare(_values(cube, ys, xs, mask_values[ys, xs], threads), images, params)
-        return _train(values, years, doys, days, params, threads)
+        return how.train(source, ys, xs, mask_values[ys, xs], images, years, doys, days, params, threads)
 
-    mon._fill(store, overwrite, train, len(images))
+    mon._fill(store, overwrite, train, how.items(len(images), params))
     return mon
 
 
@@ -273,8 +349,7 @@ def open_monitor(path: Any, *, at: Any = None, n_jobs: int = -1) -> "Monitor":
                              f"the generations are {listed}")
     folder = Folder(path, manifest["compression"], manifest["keep"])
     grid, mask = _grid_from_arrays(folder.load_grid(manifest["grid"]))
-    # a folder written before the parameter existed was trained without it
-    params = {"xbar_sustained": False, **manifest["params"]}
+    params = _how(manifest["method"]).stored(manifest["params"])
     mon = Monitor(manifest["method"], params, grid, mask,
                   (manifest["band"], manifest["scale_factor"], manifest["add_offset"]),
                   np.array(manifest["dates"], dtype=np.int64), manifest["monitor_start"], n_jobs)
@@ -285,11 +360,18 @@ def open_monitor(path: Any, *, at: Any = None, n_jobs: int = -1) -> "Monitor":
 
 
 class Monitor:
-    """The saved state of :func:`zeit.monitor`, which goes on with new images. Experimental."""
+    """The saved state of :func:`zeit.monitor`, which goes on with new images. Experimental.
+
+    The same for both methods: :meth:`update` takes new dates and returns the maps of
+    ``alerts``, :meth:`save` puts the state in a folder, ``method``, ``params``, ``dates``,
+    ``last_date`` and ``path`` say what it holds. What the state is, the parameters and the maps
+    of ``"ewmacd"`` and ``"sccd"`` are told in :func:`zeit.monitor`.
+    """
 
     def __init__(self, method: str, params: Dict[str, Any], grid: _Grid, mask: np.ndarray, names: tuple,
                  used: np.ndarray, monitor_start: int, n_jobs: int) -> None:
         self._method = method
+        self._how = _how(method)
         self._params = params
         self._grid = grid
         self._coords = _output_coords(grid)
@@ -333,28 +415,27 @@ class Monitor:
         """The alerts as they are, those of the latest update. Of a monitor in a folder, lazy
         (dask), one chunk per block, read from the files of its generation."""
         store, ms, since = self._store, self._monitor_start, self._since
-        direction = self._params["direction"]
+        how, params = self._how, self._params
+        spec = how.maps(params)
         tasks = _layout(self._mask, self._size)
         blocks, mask = self._blocks, self._mask
 
         def maps(task: tuple, threads: int) -> Dict[str, np.ndarray]:
             key, ys, xs = task
-            entry = blocks[key]
-            columns = _alert_columns(store.load(entry["model"]), store.load(entry["state"]), ms, since,
-                                     direction, threads)
-            return _block_maps(columns, mask[ys, xs])
+            columns = how.alert_columns(store.load, blocks[key], ms, since, params, threads)
+            return _block_maps(columns, mask[ys, xs], spec)
 
         if store.path is None:
-            full = {name: np.full(mask.shape, fill, dtype=dtype) for name, (dtype, fill) in _MAPS.items()}
+            full = {name: np.full(lead + mask.shape, fill, dtype=dtype) for name, (dtype, fill, lead) in spec.items()}
 
             def place(task: tuple, threads: int) -> None:
                 for name, values in maps(task, threads).items():
-                    full[name][task[1], task[2]] = values
+                    full[name][..., task[1], task[2]] = values
 
             _each(tasks, place, self._n_jobs, self._size, 1)
         else:
-            full = _lazy_maps(maps, tasks, mask.shape, self._size)
-        return _to_dataset(full, self._coords, self._grid.pixel, self._attrs())
+            full = _lazy_maps(maps, tasks, mask.shape, self._size, spec)
+        return how.dataset(full, self._coords, self._grid.pixel, self._attrs(), self._names)
 
     def _generations(self) -> List[Tuple[int, pd.Timestamp, int]]:
         """(generation, last date, number of dates) of those kept in the folder, the newest
@@ -387,16 +468,17 @@ class Monitor:
         overwrite
             Replace the monitor already in the folder.
         """
-        source, blocks = self._store, self._blocks
+        source, blocks, parts = self._store, self._blocks, self._how.parts
 
-        def copy(task: tuple, threads: int) -> Tuple[Columns, Columns]:
+        def copy(task: tuple, threads: int) -> tuple:
             entry = blocks[task[0]]
-            return source.load(entry["model"]), source.load(entry["state"])
+            return tuple(source.load(entry[kind]) for kind in parts)
 
         self._fill(Folder(path, compression, keep), overwrite, copy, 1)
 
     def update(self, data: Any, *, late: str = "error", dates: Any = None, band: Union[str, int, None] = None,
-               nodata: Union[float, str, None] = "auto", chunks: Any = None) -> xr.Dataset:
+               nodata: Union[float, str, None] = "auto", chunks: Any = None, qa: Any = None, bands: Any = None,
+               scale: Union[float, str, None] = None) -> xr.Dataset:
         """Takes new dates and returns the alerts (see :func:`zeit.monitor`).
 
         Dates already used (cloudy ones too) are left out, with their count in the log, so
@@ -408,19 +490,25 @@ class Monitor:
         be on the grid of the training, and of its band and scale where both are known; on any
         error the state is left as it was.
 
-        In a folder, a block without a clear observation in the new dates is neither read nor
-        written; the new generation counts only once it is complete. Only one process writes a
-        folder at a time, and a monitor opened before another one updated it must be opened
-        again.
+        ``band`` is of ``method="ewmacd"``; ``qa``, ``bands`` and ``scale`` are of ``"sccd"`` and
+        as in :func:`zeit.monitor`: give the ``qa`` of the new images each time (an error
+        without it, if the monitor was created with one), and the same ``bands`` in the same order and the same units.
+
+        In a folder, a block without new data is neither read nor written: ``"ewmacd"``, without a
+        clear observation; ``"sccd"``, without an observation (cloudy ones are counted, so they
+        write the state alone). The new generation counts only once it is complete. Only one
+        process writes a folder at a time, and a monitor opened before another one updated it must
+        be opened again.
         """
         if late not in ("error", "skip"):
             raise ValueError(f"late must be 'error' or 'skip', got {late!r}")
-        cube, pixel, names = _read(data, dates=dates, band=band, nodata=nodata, chunks=chunks)
+        how, params = self._how, self._params
+        source, pixel, names = how.read(data, dates=dates, band=band, nodata=nodata, chunks=chunks, qa=qa,
+                                        bands=bands, scale=scale)
+        cube = how.cube(source)
         times, days, images = _days(cube)
         _check_grid(self._grid, _grid_of(cube, pixel))
-        for label, trained, new in zip(("band", "scale_factor", "add_offset"), self._names, names):
-            if trained is not None and new is not None and trained != new:
-                raise ValueError(f"the new data has the {label} {new!r} and the training had {trained!r}")
+        how.check_new(self._names, names, source, params)
         trained, new = self._params.get("spatial_normalize"), _normalization(cube)
         if trained != new:
             raise ValueError(f"the new data was normalized with {new} and the training with {trained} (the record "
@@ -445,35 +533,33 @@ class Monitor:
             alerts = self.alerts
             alerts["new"] = xr.zeros_like(alerts["new"])
             return alerts
-        cube = cube.isel(time=np.flatnonzero(np.isin(images, take)))
-        times, days, images = _days(cube)
+        source = how.take(source, np.flatnonzero(np.isin(images, take)))
+        times, days, images = _days(how.cube(source))
         years, doys = _date_columns(times)
-        params, mask, store = self._params, self._mask, self._store
-        # as the core says it; here too because a block without data does not reach the core
-        early = years[years < params["train_end"]]
-        if early.size:
-            raise ValueError(f"the new dates must be of years from train_end ({params['train_end']}) on, got "
-                             f"{early[0]}: the model is trained at the start")
-        monitor_start = _monitor_start(self._monitor_start, years, days, params["train_end"])
+        mask, store = self._mask, self._store
+        how.check_years(years, params)
+        monitor_start = how.monitor_start(self._monitor_start, years, days, params)
         since = int(self._used[-1])
 
         with store.writing(self._current) as generation:
-            store.check_space(self._space(model=False))
+            store.check_space(self._space(model=how.writes_model, dates=len(self._used) + len(days)))
 
             def advance(task: tuple, threads: int) -> Optional[dict]:
                 key, ys, xs = task
                 entry, inside = self._blocks[key], mask[ys, xs]
-                if not entry["modelled"]:
+                changed = how.advance(store.load, entry, self._monitor_start, source, ys, xs, inside, images, years,
+                                      doys, days, params, threads)
+                if changed is None:
                     return None
-                values = _prepare(_values(cube, ys, xs, inside, threads), images, params)
-                if not np.isfinite(values).any():  # a date left out of the chart writes nothing
-                    return None
-                part = _advance(store.load(entry["model"]), store.load(entry["state"]), self._monitor_start,
-                                values, years, doys, days, params, threads)
-                return dict(entry, state=store.put(key, "state", part, _positions(inside), generation))
+                columns, modelled = changed
+                new = dict(entry, **{kind: store.put(key, kind, part, _positions(inside, kind), generation)
+                                     for kind, part in columns.items()})
+                if modelled is not None:
+                    new["modelled"] = modelled
+                return new
 
             tasks = _layout(mask, self._size)
-            results = _each(tasks, advance, self._n_jobs, self._size, len(images))
+            results = _each(tasks, advance, self._n_jobs, self._size, how.items(len(images), params))
             blocks = dict(self._blocks)
             blocks.update({task[0]: entry for task, entry in zip(tasks, results) if entry is not None})
             every = np.concatenate([self._used, days])
@@ -485,19 +571,20 @@ class Monitor:
         return self.alerts
 
     def _fill(self, store: Any, overwrite: bool, make: Any, n_dates: int) -> None:
-        """Puts the model and state that ``make(task, threads)`` gives for each block into a new
-        store, and makes it the monitor's."""
+        """Puts the parts (model, state, ...) that ``make(task, threads)`` gives for each block
+        into a new store, and makes it the monitor's."""
         with store.creating(overwrite) as generation:
-            store.check_space(self._space(model=True))
-            mask = self._mask
+            store.check_space(self._space(model=True, dates=len(self._used)))
+            mask, how = self._mask, self._how
 
             def one(task: tuple, threads: int) -> dict:
                 key, ys, xs = task
                 inside = mask[ys, xs]
-                model, state = make(task, threads)
-                return dict(pixels=int(inside.sum()), modelled=int(np.isfinite(model["sigma"]).sum()),
-                            model=store.put(key, "model", model, _positions(inside), generation),
-                            state=store.put(key, "state", state, _positions(inside), generation))
+                parts = dict(zip(how.parts, make(task, threads)))
+                entry = dict(pixels=int(inside.sum()), modelled=how.modelled(parts))
+                for kind, part in parts.items():
+                    entry[kind] = store.put(key, kind, part, _positions(inside, kind), generation)
+                return entry
 
             tasks = _layout(mask, self._size)
             results = _each(tasks, one, self._n_jobs, self._size, n_dates)
@@ -521,15 +608,132 @@ class Monitor:
         if store.path is None:
             return None
         band, scale, offset = self._names
-        return dict(format=FORMAT, format_version=FORMAT_VERSION, zeit_version=_version(), method=self._method,
+        return dict(format=FORMAT, format_version=self._how.version, zeit_version=_version(), method=self._method,
                     params=self._params, band=band, scale_factor=scale, add_offset=offset,
                     dates=[int(d) for d in used], monitor_start=int(monitor_start), since=int(since),
                     keep=store.keep, compression=store.compression, block_size=self._size,
                     generation=generation, parent=parent, grid=self._grid_ref, blocks=blocks)
 
-    def _space(self, *, model: bool) -> int:
+    def _space(self, *, model: bool, dates: int) -> int:
         """A generous estimate of the bytes a new generation writes."""
-        p = self._params
+        return self._how.space(self._params, int(self._mask.sum()), model, dates)
+
+    def _attrs(self) -> Dict[str, Any]:
+        attrs = dict(algorithm=self._how.algorithm, method=self._method, last_date=str(self.last_date.date()))
+        attrs.update(self._how.attrs(self._params))
+        return attrs
+
+
+def _how(method: str) -> Any:
+    """What differs between the methods: reading the data, the values of a block, creating and
+    advancing its state, the columns of the maps, the disk space and the attributes."""
+    if method == "ewmacd":
+        return _EWMACD
+    if method == "sccd":
+        from ._monitor_sccd import SCCD
+
+        return SCCD
+    raise ValueError(f"unknown method {method!r}")
+
+
+# ---------------------------------------------------------------------------
+# EWMACD
+# ---------------------------------------------------------------------------
+
+class _Ewmacd:
+    name, algorithm, version = "ewmacd", "EWMACD", FORMAT_VERSION
+    parts = ("model", "state")
+    writes_model = False  # an update never changes it
+
+    def read(self, data: Any, *, dates: Any, band: Any, nodata: Any, chunks: Any, qa: Any, bands: Any,
+             scale: Any) -> Tuple[xr.DataArray, bool, tuple]:
+        given = [n for n, v in (("qa", qa), ("bands", bands), ("scale", scale)) if v is not None]
+        if given:
+            raise ValueError(f"{', '.join(given)}: only with method='sccd', not with method='ewmacd'")
+        return _read(data, dates=dates, band=band, nodata=nodata, chunks=chunks)
+
+    def cube(self, source: xr.DataArray) -> xr.DataArray:
+        return source
+
+    def take(self, source: xr.DataArray, images: np.ndarray) -> xr.DataArray:
+        return source.isel(time=images)
+
+    def items(self, n_images: int, params: Dict[str, Any]) -> int:
+        """Values read per pixel."""
+        return n_images
+
+    def setup(self, source: xr.DataArray, names: tuple, years: np.ndarray, normalization: Any,
+              given: Dict[str, Any]) -> Dict[str, Any]:
+        start, end = _training_years(years, given["train_start"], given["train_end"])
+        sigmas = given["sigmas"]
+        if sigmas is None:
+            sigmas = SIGMAS if normalization is None else SIGMAS_NORMALIZED
+        low = given["low"]
+        return dict(train_start=start, train_end=end, order=int(given["order"]), lmbda=float(given["lmbda"]),
+                    sigmas=float(sigmas), persistence=int(given["persistence"]),
+                    xbar_train=float(given["xbar_train"]), xbar_monitor=float(given["xbar_monitor"]),
+                    xbar_sustained=bool(given["xbar_sustained"]), rounding=bool(given["rounding"]),
+                    low=None if low is None else float(low), direction=given["direction"],
+                    precision=given["precision"], spatial_normalize=normalization)
+
+    def stored(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        # a folder written before the parameter existed was trained without it
+        return {"xbar_sustained": False, **params}
+
+    def check_new(self, trained: tuple, new: tuple, source: Any, params: Dict[str, Any]) -> None:
+        for label, was, now in zip(("band", "scale_factor", "add_offset"), trained, new):
+            if was is not None and now is not None and was != now:
+                raise ValueError(f"the new data has the {label} {now!r} and the training had {was!r}")
+
+    def check_years(self, years: np.ndarray, params: Dict[str, Any]) -> None:
+        # as the core says it; here too because a block without data does not reach the core
+        early = years[years < params["train_end"]]
+        if early.size:
+            raise ValueError(f"the new dates must be of years from train_end ({params['train_end']}) on, got "
+                             f"{early[0]}: the model is trained at the start")
+
+    def monitor_start(self, before: int, years: np.ndarray, days: np.ndarray, params: Dict[str, Any]) -> int:
+        return _monitor_start(before, years, days, params["train_end"])
+
+    def train(self, source: xr.DataArray, ys: slice, xs: slice, inside: np.ndarray, images: np.ndarray,
+              years: np.ndarray, doys: np.ndarray, days: np.ndarray, params: Dict[str, Any], threads: int) -> tuple:
+        values = _prepare(_values(source, ys, xs, inside, threads), images, params)
+        return _train(values, years, doys, days, params, threads)
+
+    def modelled(self, parts: Dict[str, Columns]) -> int:
+        return int(np.isfinite(parts["model"]["sigma"]).sum())
+
+    def advance(self, load: Any, entry: dict, monitor_start: int, source: xr.DataArray, ys: slice, xs: slice,
+                inside: np.ndarray, images: np.ndarray, years: np.ndarray, doys: np.ndarray, days: np.ndarray,
+                params: Dict[str, Any], threads: int) -> Optional[tuple]:
+        """The parts of a block that changed and its pixels with a model (None: as before); None
+        when the block is left as it is."""
+        if not entry["modelled"]:
+            return None
+        values = _prepare(_values(source, ys, xs, inside, threads), images, params)
+        if not np.isfinite(values).any():  # a date left out of the chart writes nothing
+            return None
+        state = _advance(load(entry["model"]), load(entry["state"]), monitor_start, values, years, doys, days,
+                         params, threads)
+        return {"state": state}, None
+
+    def alert_columns(self, load: Any, entry: dict, monitor_start: int, since: int, params: Dict[str, Any],
+                      threads: int) -> Columns:
+        return _alert_columns(load(entry["model"]), load(entry["state"]), monitor_start, since, params["direction"],
+                              threads)
+
+    def maps(self, params: Dict[str, Any]) -> Dict[str, tuple]:
+        """name -> (dtype, fill, the dimensions before (y, x))."""
+        return {name: (dtype, fill, ()) for name, (dtype, fill) in _MAPS.items()}
+
+    def dataset(self, maps: Dict[str, Any], coords: Dict[str, Any], pixel: bool, attrs: Dict[str, Any],
+                names: tuple) -> xr.Dataset:
+        return _to_dataset(maps, coords, pixel, attrs)
+
+    def attrs(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return {k: (int(v) if isinstance(v, bool) else v) for k, v in params.items() if v is not None}
+
+    def space(self, p: Dict[str, Any], pixels: int, model: bool, dates: int) -> int:
         real = 4 if p["precision"] == "float32" else 8
         rows = max(p["persistence"] - 1, 3)
         held = max(p["persistence"] - 1, 0) if p["xbar_sustained"] else 0
@@ -538,12 +742,10 @@ class Monitor:
             bytes_ += held * (real + 2) + 2
         if model:
             bytes_ += real * (3 + 2 * p["order"]) + 4
-        return int(1.2 * bytes_ * int(self._mask.sum())) + (16 << 20)
+        return int(1.2 * bytes_ * pixels) + (16 << 20)
 
-    def _attrs(self) -> Dict[str, Any]:
-        attrs = dict(algorithm="EWMACD", method=self._method, last_date=str(self.last_date.date()))
-        attrs.update({k: (int(v) if isinstance(v, bool) else v) for k, v in self._params.items() if v is not None})
-        return attrs
+
+_EWMACD = _Ewmacd()
 
 
 # ---------------------------------------------------------------------------
@@ -638,18 +840,19 @@ def _alert_columns(model: Columns, state: Columns, monitor_start: int, since: in
     )
 
 
-def _block_maps(columns: Columns, inside: np.ndarray) -> Dict[str, np.ndarray]:
+def _block_maps(columns: Columns, inside: np.ndarray, spec: Dict[str, tuple]) -> Dict[str, np.ndarray]:
     """The maps of one block from the columns of its pixels in the mask."""
     out = {}
-    for name, (dtype, fill) in _MAPS.items():
+    for name, (dtype, fill, lead) in spec.items():
         values = columns[name]
         if name.endswith(("_date", "_observation")):
             values = _to_dates(values)
-        if values.size == inside.size:
-            out[name] = values.reshape(inside.shape)
+        shape = lead + inside.shape
+        if values.shape[-1] == inside.size:
+            out[name] = values.reshape(shape)
         else:
-            out[name] = np.full(inside.shape, fill, dtype=dtype)
-            out[name][inside] = values
+            out[name] = np.full(shape, fill, dtype=dtype)
+            out[name][..., inside] = values
     return out
 
 
@@ -669,9 +872,10 @@ def _layout(mask: np.ndarray, size: int) -> List[Tuple[str, slice, slice]]:
     return out
 
 
-def _positions(inside: np.ndarray) -> Optional[np.ndarray]:
-    """Where the pixels of a block's columns are, None when the whole block is in the mask."""
-    return None if inside.all() else np.flatnonzero(inside)
+def _positions(inside: np.ndarray, kind: str = "state") -> Optional[np.ndarray]:
+    """Where the pixels of a block's columns are, None when the whole block is in the mask (and
+    for the queue, whose rows are observations)."""
+    return None if kind == "queue" or inside.all() else np.flatnonzero(inside)
 
 
 def _values(cube: xr.DataArray, ys: slice, xs: slice, inside: np.ndarray, threads: int) -> np.ndarray:
@@ -708,23 +912,23 @@ def _each(tasks: list, function: Any, n_jobs: int, size: int, n_dates: int) -> l
     return [future.result() for future in futures]
 
 
-def _lazy_maps(maps: Any, tasks: list, shape: Tuple[int, int], size: int) -> Dict[str, Any]:
+def _lazy_maps(maps: Any, tasks: list, shape: Tuple[int, int], size: int, spec: Dict[str, tuple]) -> Dict[str, Any]:
     """The maps as dask arrays of one chunk per block, the block's files read once for all."""
     import dask
     import dask.array as da
 
     done = {(ys.start, xs.start): dask.delayed(maps, pure=False)((key, ys, xs), 1) for key, ys, xs in tasks}
     out = {}
-    for name, (dtype, fill) in _MAPS.items():
+    for name, (dtype, fill, lead) in spec.items():
         rows = []
         for r in range(0, shape[0], size):
             row = []
             for c in range(0, shape[1], size):
                 cells = (min(size, shape[0] - r), min(size, shape[1] - c))
                 if (r, c) in done:
-                    row.append(da.from_delayed(done[r, c][name], cells, dtype=dtype))
+                    row.append(da.from_delayed(done[r, c][name], lead + cells, dtype=dtype))
                 else:
-                    row.append(da.full(cells, fill, dtype=dtype))
+                    row.append(da.full(lead + cells, fill, dtype=dtype))
             rows.append(row)
         out[name] = da.block(rows)
     return out

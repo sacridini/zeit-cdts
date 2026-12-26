@@ -447,8 +447,6 @@ def test_parameters_and_their_errors():
     assert mon.params["low"] == 0.0
     assert mon.alerts.attrs["last_date"] == str(mon.last_date.date())
     assert repr(mon).startswith("<zeit.Monitor ewmacd: 12 x 15 pixels (179 monitored), 112 dates to 2012-")
-    with pytest.raises(NotImplementedError, match="sccd"):
-        zeit.monitor(cube, method="sccd", train_end=2008)
     for kw, message in ((dict(method="bfast"), "method"), (dict(direction="up"), "direction"),
                         (dict(precision="float16"), "precision"), (dict(lmbda=0.0), "lmbda"),
                         (dict(order=0), "order"), (dict(train_end=2005), "must come after"),

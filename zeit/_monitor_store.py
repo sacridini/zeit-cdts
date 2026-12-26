@@ -8,6 +8,7 @@ A folder holds a monitor as generations::
     grid-000001.npz              the grid and the mask
     model/r03_c05-000001.arrow   what the training fixed
     state/r03_c05-000042.arrow   a block the generation 42 changed
+    queue/r03_c05-000042.arrow   S-CCD: the observations the block's pixels still need
     lock                         held while the folder is written
 
 No file is ever changed: an update writes new blocks and a new manifest, then swaps
@@ -28,6 +29,9 @@ from typing import Any, Dict, Iterator, List, Optional
 import numpy as np
 
 FORMAT_VERSION = 1
+#: The format of an S-CCD monitor, which has a queue per block. A number of its own, so that a zeit
+#: that only knows the EWMACD folders says it cannot read it; those are not changed.
+SCCD_FORMAT_VERSION = 3
 FORMAT = "zeit.monitor"
 COMPRESSIONS = ("lz4", "zstd", None)
 
@@ -35,7 +39,7 @@ Columns = Dict[str, np.ndarray]
 
 _TOP = re.compile(r"(current\.json(\.part)?|lock|manifest-(\d+)\.json(\.part)?|grid-(\d+)\.npz)")
 _BLOCK = re.compile(r"r\d+_c\d+-(\d+)\.arrow")
-_SPLIT = ("model", "state")
+_SPLIT = ("model", "state", "queue")
 
 
 def _checkpoint(name: str) -> None:
@@ -244,7 +248,7 @@ class Folder:
         self._replace(f"manifest-{generation:06d}.json", json.dumps(body))
         _checkpoint("before-current")
         self._replace("current.json", json.dumps(
-            {"format": FORMAT, "format_version": FORMAT_VERSION, "generation": generation}))
+            {"format": FORMAT, "format_version": manifest["format_version"], "generation": generation}))
         self._collect(generation)
 
     def _collect(self, generation: int) -> None:
@@ -259,7 +263,7 @@ class Folder:
             used.add(f"manifest-{manifest['generation']:06d}.json")
             used.add(manifest["grid"]["file"])
             for block in manifest["blocks"].values():
-                used.update(block[kind]["file"] for kind in _SPLIT)
+                used.update(block[kind]["file"] for kind in _SPLIT if kind in block)
         with contextlib.suppress(OSError):  # the generation counts already: nothing here may fail it
             for name, match in list(self._files()):
                 if match is not None and name not in used:
@@ -270,7 +274,7 @@ class Folder:
     # -- the folder ----------------------------------------------------------
 
     def _files(self) -> Iterator:
-        """(name, match of this format's names or None) of the folder and of model/ and state/."""
+        """(name, match of this format's names or None) of the folder and of model/, state/ and queue/."""
         with os.scandir(self.path) as entries:
             entries = list(entries)
         for entry in entries:
@@ -349,8 +353,9 @@ def _canonical(data: Dict[str, Any]) -> bytes:
 
 
 def _check_version(version: Any, file: Path) -> None:
-    if version != FORMAT_VERSION:
-        raise ValueError(f"{file} has the format_version {version!r}, and this zeit reads {FORMAT_VERSION}: "
+    if version not in (FORMAT_VERSION, SCCD_FORMAT_VERSION):
+        raise ValueError(f"{file} has the format_version {version!r}, and this zeit reads {FORMAT_VERSION} and "
+                         f"{SCCD_FORMAT_VERSION}: "
                          "it was written by another version of zeit; update zeit to open it")
 
 
