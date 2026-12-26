@@ -5986,6 +5986,24 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
   máscara diferentes dão erro; um bloco sem dado novo não é lido nem gravado (contado no teste); o pico de memória é o
   mesmo num tile e em quatro vezes a área dele.
 
+**O que foi feito até aqui** (2026-12-26): `zeit.monitor`, `open_monitor` e `Monitor` em memória e em disco, `extract_events`, a CLI
+(`zeit monitor start`, `update` e `status`) e a API na documentação. Faltam o filtro abaixo e o tutorial.
+- **Em dado real** (dois tiles do Chaco, 1536 × 1536, 14 datas uma a uma, a pasta reaberta a cada uma, 3 processos mortos no meio
+  de cada): igual ao cálculo de uma vez em memória e sem diferença do `zeit.ewmacd`; ~0,3 s por atualização com a leitura.
+- **Fuga do plano:** a grade é um `.npz`, os blocos do modelo também levam o número da geração, e os alertas de um monitor em
+  disco são lazy (dask).
+- **Achado: o `xbar_monitor=20` esconde cortes rasos.** Ele descarta como nuvem toda observação a mais de 20 desvios do modelo, e
+  o corte de uma mata estável passa disso. Medido com um corte simulado (NDVI a 0,25) sobre as séries reais, treino de só 4
+  meses (o ruído pode estar subestimado):
+
+  | | `xbar_monitor=20` | 40 | sem filtro |
+  |---|---|---|---|
+  | cortes confirmados, seco / úmido | 76% / 55% | 100% / 88% | 100% / 97% |
+  | alerta falso com uma nuvem não mascarada, úmido (6% sem ela) | 16% | 38% | 50% |
+
+  Nenhum valor resolve os dois. A saída a decidir: a anomalia grande só entra na carta se durar `persistence` observações seguidas
+  do mesmo lado; a nuvem isolada continua fora. Muda o método publicado, então entra como opção também no `zeit.ewmacd`.
+
 **34d: o S-CCD causal** (`zeit.sccd(..., causal=False)`)
 
 - Com `causal=True`, cada decisão usa só o que havia até a última observação da janela examinada: o corte dos 25% e o
