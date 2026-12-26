@@ -99,14 +99,16 @@ def extract_events(result: Any, event_type: Optional[str] = None, sort_by: str =
             georeferenced, in memory or dask): `zeit.landtrendr` (one event per segment),
             `zeit.ccdc` (one per break between two segments), `zeit.bfast_monitor` (the
             break), `zeit.bfast_lite` (one per break), `zeit.bfast` (one per trend break),
-            `zeit.coded` (one per change of the NDFI) or `zeit.embedding_change` (one per year:
-            the distance between the embeddings of a year and the year before).
+            `zeit.coded` (one per change of the NDFI), `zeit.embedding_change` (one per year:
+            the distance between the embeddings of a year and the year before) or the alerts
+            of `zeit.monitor` (the latest loss of each pixel, when confirmed: `alert` 2 or 3).
             A numpy LandTrendr vertex stack (max_vertices * 2, rows, cols), years in the
             first half and values in the second, is also accepted.
         event_type (str): "loss" (value decreases), "gain" (value increases) or "any"
             (either; the magnitude is then the size of the change). Default: the `direction`
             LandTrendr ran with ("loss" for a numpy stack), "any" for the other algorithms.
-            LandTrendr takes "loss" or "gain".
+            LandTrendr takes "loss" or "gain". An alert of `zeit.monitor` is a loss of
+            vegetation whatever its `direction` ("loss" and "any" find it, "gain" nothing).
         sort_by (str): which event a pixel keeps when it has several: "greatest"
             (magnitude), "newest" (date), "fastest" (rate), "longest" (duration), or "dsnr"
             (magnitude standardized by the fit's noise -- LT-GEE's disturbance
@@ -126,12 +128,16 @@ def extract_events(result: Any, event_type: Optional[str] = None, sort_by: str =
         For a Dataset, an `xarray.Dataset` with the same grid and CRS holding:
 
         - 'yod': the year of the last observation before the change (for LandTrendr, the
-          year of the vertex where the event starts); 0 (its NoData) without an event;
+          year of the vertex where the event starts; for `zeit.monitor`, whose alerts do not
+          keep that observation, the year of the day before 'date'); 0 (its NoData) without
+          an event;
         - 'date': the date of the first observation that shows the change (for annual
           LandTrendr, January 1 of `yod + 1`); NaT without an event;
         - 'magnitude' (positive, in the direction of `event_type`), 'pre_val' and
           'post_val' (the fitted values before and after; NaN for BFAST, whose results keep
-          no model), 'rate' (magnitude per year) and 'dsnr'; NaN without an event;
+          no model, as for `zeit.monitor`, whose magnitude is in multiples of the control
+          limit and has no 'dsnr'), 'rate' (magnitude per year) and 'dsnr'; NaN without an
+          event;
         - 'duration' in years (1 for the algorithms that find abrupt breaks); 0 without an
           event.
 
@@ -148,8 +154,8 @@ def extract_events(result: Any, event_type: Optional[str] = None, sort_by: str =
         candidates = _break_candidates(result, band)
         if candidates is None:
             raise ValueError("extract_events takes the Dataset returned by zeit.landtrendr, zeit.ccdc, "
-                             "zeit.bfast_monitor, zeit.bfast_lite, zeit.bfast, zeit.coded or "
-                             "zeit.embedding_change")
+                             "zeit.bfast_monitor, zeit.bfast_lite, zeit.bfast, zeit.coded, "
+                             "zeit.embedding_change or zeit.monitor (its alerts)")
         return _select_event(result, candidates, event_type, sort_by.lower(), float(min_magnitude),
                              float(min_duration), float(pre_val_threshold))
     if band is not None:
@@ -334,6 +340,10 @@ def _break_candidates(result: xr.Dataset, band: Any) -> Optional[Dict[str, Any]]
         return _coded_candidates(result)
     if "t_break" in result and "coefs" in result:
         return _ccdc_candidates(result, band)
+    if "alert" in result and "alert_date" in result and "confirm_date" in result and "magnitude" in result:
+        if band is not None:
+            raise ValueError("band= is for CCDC results; zeit.monitor runs on one index")
+        return _alert_candidates(result)
     if band is not None:
         raise ValueError("band= is for CCDC results; BFAST runs on one index")
     if "breakpoint" in result and "has_break" in result:
@@ -447,6 +457,20 @@ def _bfast_monitor_candidates(result: xr.Dataset) -> Dict[str, Any]:
                      first.where(exists))
     return dict(events={k: v.expand_dims(event=1) for k, v in events.items()}, algorithm="bfastmonitor",
                 any_only=False, band=None)
+
+
+def _alert_candidates(result: xr.Dataset) -> Dict[str, Any]:
+    """The alerts of ``zeit.monitor``: each pixel's latest loss, when confirmed."""
+    first = _dates_to_days(result.alert_date)
+    exists = ((result.alert == 2) | (result.alert == 3)) & np.isfinite(first)
+    # A loss of vegetation in either direction of the monitor: with "gain" the index rose and
+    # the magnitude is positive, but the change stays a loss.
+    change = -abs(result.magnitude.astype(np.float64))
+    nan = xr.full_like(first, np.nan)
+    # The alerts keep no date of the observation before: the day before the first of the loss.
+    events = _events(change.where(exists), nan, nan, nan, (first - 1).where(exists), first.where(exists))
+    return dict(events={k: v.expand_dims(event=1) for k, v in events.items()}, algorithm="EWMACD",
+                any_only=False, band=None, no_dsnr=True)
 
 
 def _indexed_candidates(result: xr.Dataset, idx_prefix: str, date_prefix: str, mag_prefix: str,

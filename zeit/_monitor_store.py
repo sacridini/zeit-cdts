@@ -300,8 +300,8 @@ class Folder:
             raise ValueError(f"{self.path} holds other things than a monitor ({', '.join(foreign[:5])}"
                              f"{'...' if len(foreign) > 5 else ''}): give it a folder of its own")
         if not overwrite and (self.path / "current.json").exists():
-            raise ValueError(f"{self.path} already has a monitor: open it with zeit.open_monitor, or pass "
-                             "overwrite=True to Monitor.save to replace it")
+            raise ValueError(f"{self.path} already has a monitor: open it with zeit.open_monitor, or replace it "
+                             "with overwrite=True, in zeit.monitor(path=) or in Monitor.save")
 
     @contextlib.contextmanager
     def writing(self, seen: int) -> Iterator[int]:

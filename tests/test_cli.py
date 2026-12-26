@@ -191,3 +191,105 @@ def test_fields_with_polygons(monkeypatch, tmp_path):
     expected2 = zeit.fields(da, marker_density=25000, mask_quantile=20, **opts2)
     out2 = same_as(tmp_path, tmp_path / "out2" / "fields.tif", expected2)
     assert expected2.attrs["markers"] == 60 and (out2.values[0] == expected2["labels"].values).all()
+
+
+# ---------------------------------------------------------------------------
+# zeit monitor
+# ---------------------------------------------------------------------------
+
+def monitored_series(first="2019-01-01", periods=60):
+    """NDVI every 30 days with a clearing of the first 6 columns from 2023-03 on."""
+    rng = np.random.default_rng(0)
+    dates = pd.date_range(first, periods=periods, freq="30D")
+    season = 0.6 + 0.1 * np.sin(2 * np.pi * dates.dayofyear.to_numpy() / 365)
+    v = season[:, None, None] + rng.normal(0, 0.02, (periods, H, W))
+    v[dates >= "2023-03-01", :, :6] -= 0.4
+    return grid(v.astype(np.float32), ("time", "y", "x"), time=dates)
+
+
+def test_monitor_commands(monkeypatch, tmp_path, capsys):
+    da = monitored_series()
+    cut = int((da.time < np.datetime64("2023-01-01")).sum())
+    zeit.save_raster(da.isel(time=slice(0, cut)), tmp_path / "history.tif")
+    zeit.save_raster(da.isel(time=slice(cut, cut + 8)), tmp_path / "new.tif")
+    zeit.save_raster(da.isel(time=slice(cut + 8, cut + 9)), tmp_path / "one.tif")
+    mask = xr.ones_like(da.isel(time=0, drop=True), dtype=np.uint8)
+    mask[0] = 0
+    zeit.save_raster(mask, tmp_path / "mask.tif")
+    state = tmp_path / "state"
+
+    start = ("monitor", "start", tmp_path / "history.tif", state, "--train-end", 2023, "--jobs", 2,
+             "--mask", tmp_path / "mask.tif", "--keep", 3, "--compression", "zstd")
+    run(monkeypatch, *start)
+    out = capsys.readouterr().out
+    assert f"with {cut} dates" in out and "New alerts:  0 pixels (0.00 ha)" in out
+    want = zeit.monitor(da.isel(time=slice(0, cut)), train_end=2023, mask=mask)
+
+    run(monkeypatch, "monitor", "update", state, tmp_path / "new.tif", "--jobs", 2, "--alerts", tmp_path / "alerts")
+    out = capsys.readouterr().out
+    alerts = want.update(da.isel(time=slice(cut, cut + 8)))
+    n = int((alerts.alert == 2).sum())
+    assert n > 0 and "8 new dates used, of 8 given" in out
+    assert f"Confirmed:   {n} pixels ({n * 0.09:,.2f} ha)" in out
+    np.testing.assert_array_equal(zeit.load_raster(tmp_path / "alerts" / "alert.tif", masked=False).values.squeeze(),
+                                  alerts.alert.values)
+
+    run(monkeypatch, "monitor", "update", state, tmp_path / "one.tif", "--jobs", 2, "--alerts",
+        tmp_path / "all.tif")
+    assert "1 new dates used, of 1 given" in capsys.readouterr().out
+    assert zeit.load_raster(tmp_path / "all.tif").sizes["band"] == len(want.alerts.data_vars)
+
+    run(monkeypatch, "monitor", "status", state)
+    out = capsys.readouterr().out
+    assert "direction loss" in out and "training 2019-2022" in out and "EPSG:32722, cells of 30 x 30" in out
+    assert f"{(H - 1) * W} pixels with a model, of {(H - 1) * W} in the mask" in out
+    last = str(da.time.values[cut + 8])[:10]
+    assert f"Last date:  {last} ({cut + 9} dates)" in out and f"3: to {last}, {cut + 9} dates (current)" in out
+    assert f"1: to {str(da.time.values[cut - 1])[:10]}, {cut} dates" in out
+
+    # errors come out as messages
+    for argv, message in ((start, "already has a monitor"),
+                          (("monitor", "update", state, tmp_path / "history.tif"), None),
+                          (("monitor", "status", tmp_path / "nothing"), "no monitor")):
+        if message is None:  # nothing new: the dates were used already
+            run(monkeypatch, *argv)
+            assert "0 new dates used" in capsys.readouterr().out
+            continue
+        with pytest.raises(SystemExit) as stop:
+            run(monkeypatch, *argv)
+        assert stop.value.code == 1 and message in capsys.readouterr().out
+
+    # a late image: refused, left out, or taken again from an earlier generation
+    late = (da.isel(time=[cut + 8]) + 0).assign_coords(time=[da.time.values[cut + 8] - np.timedelta64(1, "D")])
+    zeit.save_raster(late.rio.write_crs("EPSG:32722"), tmp_path / "late.tif")
+    with pytest.raises(SystemExit):
+        run(monkeypatch, "monitor", "update", state, tmp_path / "late.tif")
+    assert "older than the last one used" in capsys.readouterr().out
+    run(monkeypatch, "monitor", "update", state, tmp_path / "late.tif", "--late", "skip")
+    out = capsys.readouterr().out
+    assert "Warning: zeit.monitor: left out" in out and "0 new dates used" in out
+    run(monkeypatch, "monitor", "update", state, tmp_path / "late.tif", "--at", str(da.time.values[cut + 7])[:10])
+    assert "1 new dates used" in capsys.readouterr().out
+
+    # another grid
+    zeit.save_raster(da.isel(time=slice(cut + 9, cut + 10), x=slice(0, 10)), tmp_path / "small.tif")
+    with pytest.raises(SystemExit):
+        run(monkeypatch, "monitor", "update", state, tmp_path / "small.tif")
+    assert "another grid" in capsys.readouterr().out
+
+
+def test_monitor_keeps_dask_within_jobs(monkeypatch, tmp_path, capsys):
+    import dask
+
+    from zeit._monitor import Monitor
+
+    seen = []
+    original = Monitor.alerts.fget
+    monkeypatch.setattr(Monitor, "alerts",
+                        property(lambda mon: seen.append(dask.config.get("num_workers")) or original(mon)))
+    zeit.save_raster(monitored_series(periods=40), tmp_path / "history.tif")
+    run(monkeypatch, "monitor", "start", tmp_path / "history.tif", tmp_path / "state", "--train-end", 2022,
+        "--jobs", 3)
+    assert seen == [3]
+    run(monkeypatch, "monitor")
+    assert "start" in capsys.readouterr().out

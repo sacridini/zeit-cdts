@@ -122,6 +122,7 @@ Turns the result of any change detection algorithm into maps of one event per pi
 | [`bfast_lite`](#bfast_lite) | Each break, with `magnitude_k`. |
 | [`bfast`](#bfast) | Each trend break, with `trend_magnitude_k`. |
 | [`embedding_change`](embeddings.md#embedding_change) | Each year: the distance between its embedding and the year before's, with no direction (`event_type="any"`); `dsnr` against the pixel's median distance. |
+| [`monitor`](#monitor) | The latest loss, when confirmed (`alert` 2 or 3; a provisional one is no event), on `alert_date`, with `magnitude` in multiples of the control limit. It is a loss whatever the monitor's `direction`: `"loss"` and `"any"` find it, `"gain"` nothing. |
 
 <div class="params" markdown>
 
@@ -142,13 +143,13 @@ Turns the result of any change detection algorithm into maps of one event per pi
 
 | Variable | Meaning |
 | :--- | :--- |
-| `yod` | Year of the last observation before the change (`0` = no event). For LandTrendr, the year of the vertex where the event starts; the first year in which the change is visible is `yod + 1`. For BFAST, the year of the time step before `date`. |
+| `yod` | Year of the last observation before the change (`0` = no event). For LandTrendr, the year of the vertex where the event starts; the first year in which the change is visible is `yod + 1`. For BFAST, the year of the time step before `date`; for `monitor`, whose maps do not keep the observation before the loss, the year of the day before `date`. |
 | `date` | Date of the first observation that shows the change (`NaT` = no event). For annual LandTrendr, January 1 of `yod + 1`; for CCDC, the break (`t_break`). |
 | `magnitude` | Size of the change, in data units, positive in the direction of `event_type`. |
 | `duration` | Years the change took. `1` is abrupt, and every break of CCDC and BFAST is. |
-| `pre_val`, `post_val` | Fitted value before and after (NaN for BFAST, whose results keep no model, and for CCDC without `band`). |
+| `pre_val`, `post_val` | Fitted value before and after (NaN for BFAST and `monitor`, whose results keep no model, and for CCDC without `band`). |
 | `rate` | `magnitude / duration`. |
-| `dsnr` | Magnitude divided by the noise of the fit (LT-GEE's disturbance signal-to-noise ratio): LandTrendr's RMSE, the CCDC segment's RMSE (over several bands, the change vector standardized band by band), BFAST Monitor's `sigma`, BFAST Lite's residual standard deviation, the median yearly distance of an embedding. Values above 2–3 are rarely noise. |
+| `dsnr` | Magnitude divided by the noise of the fit (LT-GEE's disturbance signal-to-noise ratio): LandTrendr's RMSE, the CCDC segment's RMSE (over several bands, the change vector standardized band by band), BFAST Monitor's `sigma`, BFAST Lite's residual standard deviation, the median yearly distance of an embedding (NaN for `monitor`, whose maps keep no noise estimate). Values above 2–3 are rarely noise. |
 
 For a numpy vertex stack, a dict of `(rows, cols)` arrays with the LandTrendr variables except `date` (`dsnr` only with `rmse_map`).
 
@@ -631,6 +632,179 @@ disturbed_now = res.state == 1
 px = zeit.ewmacd(ndvi.isel(x=120, y=80), train_end=2017)  # one pixel: its chart
 (px.ewma / px.limit).plot.line("o")                       # out of control beyond ±1
 ```
+
+## Continuous monitoring (experimental)
+
+!!! warning "Experimental"
+    `monitor`, `open_monitor` and the `Monitor` class are experimental: the interface, the maps and the format of the folder may still change.
+
+`ewmacd` reads a whole series every time. `monitor` trains the same model once, keeps the state of every pixel, and each new image is taken alone and gives the map of alerts, without reading the past again. After any split of the dates into updates the alerts are the same as those of all the dates at once, and the events are those of `ewmacd` (bit for bit with `precision="float64"`).
+
+Two things to plan for:
+
+- **The training years must be stable.** The model is fixed by them: a loss inside them raises the control limits and is never alerted.
+- **Late images are routine.** HLS is usually published about 1.5 days after the overpass, sometimes several days, so a scene can arrive after the scene of a later day, and an update does not take a date older than the last one used. Leave a few days of slack before using a date, or keep more generations (`keep=`) and go back with `open_monitor(at=)`.
+
+### `monitor` { .api #monitor }
+
+<!-- sig: zeit.monitor -->
+```python
+zeit.monitor(
+    data, *, method="ewmacd", train_end, train_start=None, order=2,
+    lmbda=0.3, sigmas=3.0, persistence=3, xbar_train=1.5,
+    xbar_monitor=20.0, rounding=True, low=None, direction="loss",
+    mask=None, precision="float32", dates=None, band=None,
+    nodata="auto", chunks=None, n_jobs=-1, path=None, keep=2,
+    compression="lz4", overwrite=False,
+)
+```
+
+Trains EWMACD on the history and returns a [`Monitor`](#monitor-class). The history must be one image per day: join the scenes of one overpass first (`build_time_series(..., merge_granules=True)`).
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `data` | `DataArray`, `Dataset`, path, `pd.Series`, `DataFrame`, `ndarray` or list | required | The history of one index, as for [`ewmacd`](#ewmacd) (a `DataFrame` with `band=`). It may end before `train_end`. |
+| `method` | `str` | `"ewmacd"` | Only `"ewmacd"` for now. |
+| `train_end` | `int` | required | The first year after the training period, exclusive. Updates bring dates of this year on. |
+| `train_start` | `int` | `None` | The first year of the training. Default: the first year. |
+| `order` | `int` | `2` | As in `ewmacd`. |
+| `lmbda` | `float` | `0.3` | As in `ewmacd`. |
+| `sigmas` | `float` | `3.0` | As in `ewmacd`. |
+| `persistence` | `int` | `3` | As in `ewmacd`: the dates a loss must last to be confirmed. |
+| `xbar_train` | `float` | `1.5` | As in `ewmacd`. |
+| `xbar_monitor` | `float` | `20.0` | As in `ewmacd`. |
+| `rounding` | `bool` | `True` | As in `ewmacd`. |
+| `low` | `float` | `None` | Values not above it are missing, on the data as given (before `direction`). |
+| `direction` | `str` | `"loss"` | `"loss"`: a loss of vegetation lowers the index (NDVI, NBR). `"gain"`: it raises it (a disturbance index): the sign is changed before the model and `magnitude` comes out positive. |
+| `mask` | `DataArray` or array | `None` | Boolean or 0/1 `(y, x)` on the grid of the data: the pixels to monitor. The others have no state and are not computed. |
+| `precision` | `str` | `"float32"` | `"float32"` (compact state) or `"float64"`. |
+| `dates` | list | `None` | The dates of a series that has none. |
+| `band` | `str` or `int` | `None` | The index in a `(time, band, y, x)` cube, a `Dataset` or a `DataFrame`. |
+| `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. |
+| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory. |
+| `n_jobs` | `int` | `-1` | Threads, as in `ewmacd`. |
+| `path` | path | `None` | A folder for the state (new or empty): the training writes each block of 512 x 512 pixels as it is done. `None` keeps the state in memory. |
+| `keep` | `int` | `2` | With `path`: the generations of the state kept, as in [`save`](#monitor-save). |
+| `compression` | `str` | `"lz4"` | With `path`: `"lz4"`, `"zstd"` or `None`. |
+| `overwrite` | `bool` | `False` | With `path`: replace the monitor already in the folder. |
+
+</div>
+
+`keep`, `compression` and `overwrite` are refused without `path`.
+
+**Returns** a `Monitor`. Its `alerts`, and what `update` returns, is an `xarray.Dataset` `(y, x)`:
+
+| Variable | Meaning |
+| :--- | :--- |
+| `alert` | `0` none. `1` provisional: a loss too short to count yet (fewer than `persistence` dates). `2` confirmed: a loss that lasted and is still on. `3` recovered: the latest loss was confirmed and is over. `255` no model or outside the mask (NoData). |
+| `alert_date` | The first observation of the latest loss (of the pending one, when provisional). `NaT` without one. |
+| `confirm_date` | The observation that confirmed it. `NaT` while provisional. |
+| `last_observation` | The last clear observation used (`NaT` without a model): tells "nothing" from "cloudy for three months". |
+| `new` | A loss was confirmed in this update (the creation counts as the first one). With `alert` 1, that loss is already over and another one is pending. |
+| `n_anomalies` | Observations of the provisional loss so far, `0` otherwise. |
+| `magnitude` | The most extreme flag of the loss, in multiples of the control limit (negative, positive with `direction="gain"`). `NaN` for a provisional loss still pending, and without a loss. |
+
+[`extract_events`](#extract_events) takes these maps: every confirmed loss (`alert` 2 or 3) is one event, so they can be compared with other algorithms in [`agreement`](#agreement).
+
+```python
+ndvi = zeit.load_raster("landsat_ndvi/*.tif")              # the history
+mon = zeit.monitor(ndvi, train_end=2025, mask=forest)      # trained on the years before 2025
+alerts = mon.update(zeit.load_raster("new/*.tif"))         # later, the new images alone
+zeit.save_raster(alerts, "alerts")                         # one GeoTIFF per variable
+confirmed_now = alerts.alert.where(alerts.new)
+
+zeit.monitor(ndvi, train_end=2025, path="state/20LKP")     # on disk, once
+mon = zeit.open_monitor("state/20LKP")                     # every time
+alerts = mon.update(new_images)                            # lazy (dask), one chunk per block
+```
+
+The command line has the same three steps: [`zeit monitor start`, `update` and `status`](../cli.md#27-continuous-monitoring-zeit-monitor).
+
+### `open_monitor` { .api #open_monitor }
+
+<!-- sig: zeit.open_monitor -->
+```python
+zeit.open_monitor(path, *, at=None, n_jobs=-1)
+```
+
+Opens the monitor of a folder written by `monitor(path=)` or `Monitor.save`. Only the manifest and the grid are read; the blocks are read when an update or the alerts need them.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `path` | path | required | The folder. |
+| `at` | date | `None` | Open the latest generation kept whose last date is not after this one, to take a late or reprocessed image again from there (give it with every date since). Updating it makes a new generation, a child of that one, which becomes the current one. |
+| `n_jobs` | `int` | `-1` | Threads, as in `ewmacd`. |
+
+</div>
+
+```python
+mon = zeit.open_monitor("state/20LKP", at="2026-10-01")    # before a late image
+mon.update(images_since_then)                              # the late one among them
+```
+
+### `Monitor` { .api #monitor-class }
+
+The saved state, from `monitor` or `open_monitor`.
+
+| Attribute | Meaning |
+| :--- | :--- |
+| `alerts` | The maps of the table above as they are now, those of the latest update. |
+| `dates` | The dates already used, cloudy ones included (`pd.DatetimeIndex`). |
+| `last_date` | The last of them. |
+| `params` | The parameters of the model (a copy). |
+| `method` | `"ewmacd"`. |
+| `path` | The folder of the state, `None` in memory. |
+
+The `alerts` of a monitor in a folder are lazy (dask, one chunk per block), read from the files of its generation: compute or save them before later updates remove that generation (with `keep=2`, the second update after), or they can no longer be read. Those of a monitor in memory are computed at once.
+
+#### `Monitor.update` { .api #monitor-update }
+
+<!-- sig: zeit.Monitor.update -->
+```python
+zeit.Monitor.update(
+    data, *, late="error", dates=None, band=None, nodata="auto",
+    chunks=None,
+)
+```
+
+Takes new dates and returns the alerts. Dates already used are left out, so running a routine twice changes nothing. The data must be on the grid of the training, with its band and scale where both are known; on any error the state is left as it was. In a folder, a block without a clear observation in the new dates is neither read nor written, and the new generation counts only once it is complete. **Only one process writes a folder at a time**, and a monitor opened before another one updated it must be opened again.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `data` | as for `monitor` | required | One or more new dates of the same index, of years from `train_end` on. |
+| `late` | `str` | `"error"` | A date older than `last_date` cannot enter the state: `"error"` raises, `"skip"` leaves it out with a warning. |
+| `dates` | list | `None` | The dates of data that has none. |
+| `band` | `str` or `int` | `None` | The index in data with several bands. |
+| `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. |
+| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory. |
+
+</div>
+
+#### `Monitor.save` { .api #monitor-save }
+
+<!-- sig: zeit.Monitor.save -->
+```python
+zeit.Monitor.save(path, *, keep=2, compression="lz4", overwrite=False)
+```
+
+Writes the state into a folder and goes on there: the next updates read and write it.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `path` | path | required | The folder, new or empty. A folder that holds anything else than a monitor is refused. |
+| `keep` | `int` | `2` | Generations kept: the current one and those before it, for `open_monitor(at=)`. They share the files of the blocks that did not change. |
+| `compression` | `str` | `"lz4"` | `"lz4"`, `"zstd"` (smaller, slower; for slow disks) or `None`. |
+| `overwrite` | `bool` | `False` | Replace the monitor already in the folder. |
+
+</div>
 
 ## BFAST family
 

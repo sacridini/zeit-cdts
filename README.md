@@ -40,6 +40,7 @@ Built on a compiled core written in Rust (parallel across all cores, outside the
   - **BFAST, BFAST Monitor & BFAST Lite**: Classic iterative trend+season break detection, near-real-time monitoring, and single-pass multiple-breakpoint detection (ported from R's `bfast`/`strucchangeRcpp`).
   - **BEAST**: `beast`, the Bayesian estimator of abrupt change, seasonal change and trend (Zhao et al. 2019), a port of Rbeast's C code: the trend and season of each series averaged over the models of a reversible-jump MCMC, with the probability of a changepoint at each date, of each number of changepoints, and credible intervals; from the same seed, the same float32 results as Rbeast's `beast()`, and 1.5 to 1.9 times faster than its `beast123()` on a cube.
   - **EWMACD**: monitoring of every observation, irregular and cloudy dates welcome, with EWMA control charts on the residuals of a harmonic model (Brooks et al. 2014): disturbances, gains, their severity and recoveries, the same flags as Brooks' script.
+  - **Continuous monitoring (experimental)**: `monitor` trains EWMACD once, keeps each pixel's state (in memory or in a folder) and gives the map of alerts from each new image alone, with the same results as running all the dates at once; `zeit monitor start`, `update` and `status` on the command line.
   - **One map of events for every algorithm**: `extract_events` turns the result of LandTrendr, CCDC or any BFAST into the same maps (year, date, magnitude, DSNR of the change per pixel), and `agreement` shows where and when the algorithms agree.
   - **Phenology Extraction**: 19 simultaneous phenological metrics from optimized curve-fitting models (Beck, Elmore, Gu, Zhang, Asymmetric Gaussian, Double Logistic), with QA-based per-observation weighting.
   - **Spectral unmixing**: `unmix` gives the fraction of each endmember (your own, or Souza et al. 2005's) in every pixel and date, fully constrained, non-negative or free, with the RMSE of the rebuilt spectrum.
@@ -327,6 +328,13 @@ break_time = result.breakpoint  # fractional-year time of the first detected bre
 ```python
 res = zeit.ewmacd(ndvi, train_end=2017)         # trained on the years before 2017
 res.break_time.plot()                           # first disturbance; res.state: 0 stable, 1 disturbed, 2 recovered, 3 gain
+```
+
+To follow new images without reading the past again, `monitor` (experimental) saves the state of the same model:
+
+```python
+zeit.monitor(ndvi, train_end=2025, path="state")         # once, on stable training years
+alerts = zeit.open_monitor("state").update(new_images)   # alerts.alert: 1 provisional, 2 confirmed, 3 recovered
 ```
 
 ## Change Detection (BFAST Lite)

@@ -701,6 +701,58 @@ zeit force-tsa tsa.prm --tiles X0069_Y0042 --overwrite
 
 ---
 
+### 27. Continuous monitoring (`zeit monitor`)
+
+!!! warning "Experimental"
+    The commands and the format of the folder may still change.
+
+[`zeit.monitor`](api/change-detection.md#monitor) from the command line, for a scheduler to call: EWMACD is trained once on the history, its state is kept in a folder, and each run takes the new images alone.
+
+```bash
+# once: train on the years before 2025 (stable years) and write the state
+zeit monitor start ndvi_history.tif state/20LKP --train-end 2025 --mask forest.tif --keep 5
+
+# every run: the new images, the maps of alerts and a summary
+zeit monitor update state/20LKP ndvi_new.tif --alerts alerts_2026-10-01
+
+# a late image: go on from an earlier generation, with every date since then
+zeit monitor update state/20LKP ndvi_since.tif --at 2026-09-20
+
+zeit monitor status state/20LKP      # parameters, grid, last date, generations kept
+```
+
+The inputs are rasters with one band per date, the dates in the band names (as `save_raster` writes them), one image per day. Dates already used are ignored, so running the same command twice changes nothing. The alerts written with `--alerts` are the variables of [`monitor`](api/change-detection.md#monitor) (`alert`: 0 none, 1 provisional, 2 confirmed, 3 recovered, 255 no model), one GeoTIFF per variable in a folder, or one `.tif` of all. The summary counts the pixels with a new, provisional, confirmed or recovered alert, in hectares too when the CRS is projected in metres. Only one process writes a folder at a time. Images are often published days after the overpass (HLS usually about 1.5 days), so leave some slack, or keep more generations.
+
+`start` takes:
+
+| Option | Type | Default | Description |
+| :--- | :---: | :---: | :--- |
+| `input`, `folder` | path | required | The history, and the folder of the state (new or empty). |
+| `--train-end` | `int` | required | First year after the training period. |
+| `--train-start` | `int` | first year | First year of the training. |
+| `--order`, `--lmbda`, `--sigmas`, `--persistence` | | `2`, `0.3`, `3`, `3` | As in [`zeit.ewmacd`](api/change-detection.md#ewmacd). |
+| `--xbar-train`, `--xbar-monitor` | `float` | `1.5`, `20` | As in `zeit.ewmacd`. |
+| `--low` | `float` | | Values not above it are missing. |
+| `--direction` | `str` | `loss` | `gain` for an index that rises with a loss of vegetation. |
+| `--mask` | path | | Raster of 0/1 on the input's grid: the pixels to monitor (NoData counts as 0). |
+| `--band` | `str` | | The index in an input with several bands per date. |
+| `--keep` | `int` | `2` | Generations of the state kept. |
+| `--compression` | `str` | `lz4` | `lz4`, `zstd` or `none`. |
+| `--overwrite` | `flag` | `False` | Replace the monitor already in the folder. |
+| `--precision` | `str` | `float32` | `float32` or `float64`. |
+
+`update` takes `folder` and `input`, and:
+
+| Option | Type | Default | Description |
+| :--- | :---: | :---: | :--- |
+| `--late` | `str` | `error` | Images older than the last date used: stop, or `skip` them with a warning. |
+| `--at` | date | | Go on from the latest generation kept that ends on this date or before. |
+| `--band` | `str` | | The index in an input with several bands per date. |
+
+`start` and `update` also take `--alerts PATH`, `--chunk-size` (default 512) and `--jobs` (default `-1`, as in the other commands). `status` takes the folder alone. Errors (a folder already taken, a late image, another grid) are printed and the exit code is 1.
+
+---
+
 ## Note on AI Tools (Deep Learning)
 
 Currently, the AI tools (`zeit.ai`) are **not** exposed via the CLI. 

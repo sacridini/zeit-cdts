@@ -160,6 +160,9 @@
 | [`bfast`](change-detection.md#bfast) | Trend and seasonal breaks |
 | [`coded`](change-detection.md#coded) | Forest degradation and deforestation from the NDFI (CODED) |
 | [`ewmacd`](change-detection.md#ewmacd) | Monitoring of irregular series with EWMA control charts (EWMACD): disturbance, recovery, gain |
+| [`monitor`](change-detection.md#monitor) | Continuous monitoring from a saved state: EWMACD trained once, each new image gives the map of alerts (experimental) |
+| [`open_monitor`](change-detection.md#open_monitor) | The monitor saved in a folder, at its last state or an earlier one |
+| [`Monitor`](change-detection.md#monitor-class) | The saved state: `update`, `save`, `alerts` |
 | [`beast`](change-detection.md#beast) | Bayesian changepoints, season and trend (BEAST): their probabilities and credible intervals |
 | [`cva`](change-detection.md#cva) | Change vector analysis of two dates: magnitude and direction (compressed, polar or sign sectors), fixed, Otsu or EM threshold |
 | [`imad`](change-detection.md#imad) | Iteratively re-weighted MAD (iMAD) between two dates: change images and the probability of no change, no radiometric normalization needed |

@@ -74,6 +74,9 @@ def monitor(
     chunks: Any = None,
     n_jobs: int = -1,
     path: Any = None,
+    keep: int = 2,
+    compression: Optional[str] = "lz4",
+    overwrite: bool = False,
 ) -> "Monitor":
     """Continuous monitoring from a saved state: train once on the history, then give each new
     image to :meth:`Monitor.update`, which returns the map of alerts without reading the past
@@ -115,8 +118,10 @@ def monitor(
         several at once on ``n_jobs`` threads.
     path
         A folder for the state (new, empty or of an earlier crash): the training writes each
-        block as it is done and never holds the whole state. As ``Monitor.save`` with its
-        defaults (the last 2 generations, lz4).
+        block as it is done and never holds the whole state.
+    keep, compression, overwrite
+        With ``path``, as in :meth:`Monitor.save`: the generations kept (2), ``"lz4"``,
+        ``"zstd"`` or None, and whether to replace the monitor already in the folder.
 
     Returns
     -------
@@ -162,6 +167,15 @@ def monitor(
     if precision not in ("float32", "float64"):
         raise ValueError(f"precision must be 'float32' or 'float64', got {precision!r}")
     _check_model(lmbda, order)
+    if path is None:
+        given = [name for name, differs in (("keep", keep != 2), ("compression", compression != "lz4"),
+                                            ("overwrite", overwrite is not False)) if differs]
+        if given:
+            raise ValueError(f"{', '.join(given)}: only with path= (a monitor in memory has no folder); "
+                             "give path=, or pass them to Monitor.save")
+        store: Any = Memory()
+    else:
+        store = Folder(path, compression, keep)
 
     cube, pixel, names = _read(data, dates=dates, band=band, nodata=nodata, chunks=chunks)
     times, days = _days(cube)
@@ -184,7 +198,7 @@ def monitor(
         values = _prepare(_values(cube, ys, xs, mask_values[ys, xs]), params)
         return _train(values, years, doys, days, params, threads)
 
-    mon._fill(Memory() if path is None else Folder(path), False, train, len(days))
+    mon._fill(store, overwrite, train, len(days))
     return mon
 
 
@@ -310,6 +324,14 @@ class Monitor:
         else:
             full = _lazy_maps(maps, tasks, mask.shape, self._size)
         return _to_dataset(full, self._coords, self._grid.pixel, self._attrs())
+
+    def _generations(self) -> List[Tuple[int, pd.Timestamp, int]]:
+        """(generation, last date, number of dates) of those kept in the folder, the newest
+        first; none for a monitor in memory."""
+        if self.path is None:
+            return []
+        return [(m["generation"], pd.Timestamp(_to_dates(np.array(m["dates"][-1:]))[0]), len(m["dates"]))
+                for m in self._store.lineage(self._current, self._store.keep)]
 
     def __repr__(self) -> str:
         rows, cols = self._grid.shape

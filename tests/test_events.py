@@ -1,10 +1,13 @@
 """extract_events on every change algorithm, and zeit.agreement between their maps."""
+import dask
 import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
 
 import zeit
+from test_monitor import _cube
+from zeit._time import fractional_years
 
 DATES = pd.date_range("2010-01-01", periods=23 * 8, freq="16D")
 BREAK = 23 * 5   # DATES[115] = 2015-01-14 is the first date after the drop; DATES[114] = 2014-12-29
@@ -243,3 +246,73 @@ def test_events_with_dates_save_to_one_raster(ndvi, tmp_path):
         names = list(src.descriptions)
         date = src.read(names.index("date") + 1, masked=True)
     assert date[0, 0] == pytest.approx(2015.04, abs=0.01) and date.mask[1, 0]   # decimal year; no event: NoData
+
+
+# ---------------------------------------------------------------------------
+# The alerts of zeit.monitor
+# ---------------------------------------------------------------------------
+
+MONITOR = dict(train_end=2008, sigmas=1.0, precision="float64")
+
+
+def test_monitor_alerts_events():
+    cube = _cube(ny=20, nx=20, seed=7)
+    alerts = zeit.monitor(cube, **MONITOR).alerts
+    ev = zeit.extract_events(alerts, event_type="loss")
+    confirmed = np.isin(alerts.alert.values, (2, 3))
+    assert confirmed.any() and (~confirmed).any()
+    np.testing.assert_array_equal(_changed(ev), confirmed)  # no event: provisional, none, no model
+    assert ev.attrs["algorithm"] == "EWMACD" and ev.rio.crs == alerts.rio.crs
+    np.testing.assert_array_equal(ev.date.values[confirmed], alerts.alert_date.values[confirmed])
+    assert np.isnat(ev.date.values[~confirmed]).all()
+    np.testing.assert_array_equal(ev.magnitude.values[confirmed], -alerts.magnitude.values[confirmed])
+    before = pd.DatetimeIndex(ev.date.values[confirmed] - np.timedelta64(1, "D"))
+    np.testing.assert_array_equal(ev.yod.values[confirmed], before.year)
+    assert np.isnan(ev.dsnr.values).all() and np.isnan(ev.pre_val.values).all()
+    xr.testing.assert_equal(zeit.extract_events(alerts).magnitude, ev.magnitude)  # "any"
+    assert not _changed(zeit.extract_events(alerts, event_type="gain")).any()
+    for kw, message in ((dict(band="ndvi"), "one index"), (dict(sort_by="dsnr"), "noise"),
+                        (dict(event_type="loss", pre_val_threshold=1.0), "before the change")):
+        with pytest.raises(ValueError, match=message):
+            zeit.extract_events(alerts, **kw)
+    one = zeit.extract_events(zeit.monitor(cube.isel(y=3, x=4, drop=True), **MONITOR).alerts)
+    assert one.yod.ndim == 0 and int(one.yod) == int(ev.yod[3, 4])
+
+
+def test_monitor_events_are_the_breaks_of_ewmacd():
+    cube = _cube(ny=20, nx=20, seed=7)
+    ev = zeit.extract_events(zeit.monitor(cube, **MONITOR).alerts, event_type="loss")
+    res = zeit.ewmacd(cube, train_end=2008, sigmas=1.0)
+    negative = res.flags.sel(time=slice("2008", None)).values < 0
+    episodes = negative[0].astype(int) + (negative[1:] & ~negative[:-1]).sum(axis=0)
+    one = (episodes == 1) & _changed(ev)  # the latest loss is then the first, which ewmacd gives
+    assert one.sum() > 20
+    days = ev.date.values[one]
+    np.testing.assert_allclose(fractional_years(pd.DatetimeIndex(days)), res.break_time.values[one])
+    np.testing.assert_allclose(ev.magnitude.values[one], -res.severity.values[one])
+
+
+def test_monitor_events_in_either_direction():
+    cube = _cube()
+    loss = zeit.extract_events(zeit.monitor(cube, **MONITOR).alerts, event_type="loss")
+    gain = zeit.monitor(-cube, direction="gain", **MONITOR).alerts
+    assert (gain.magnitude.values[np.isin(gain.alert.values, (2, 3))] > 0).all()
+    assert _changed(loss).any()
+    xr.testing.assert_identical(zeit.extract_events(gain, event_type="loss"), loss)
+
+
+def test_monitor_events_stay_lazy(tmp_path):
+    cube = _cube()
+    memory = zeit.monitor(cube, **MONITOR)
+    disk = zeit.monitor(cube, path=tmp_path / "state", **MONITOR)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("computed before being asked")
+
+    with dask.config.set(scheduler=refuse):
+        ev = zeit.extract_events(disk.alerts, event_type="loss")
+    assert ev.yod.chunks is not None and ev.date.chunks is not None
+    want = zeit.extract_events(memory.alerts, event_type="loss")
+    xr.testing.assert_identical(ev.compute(), want)
+    agree = zeit.agreement({"disk": ev, "memory": want}, tolerance=0).compute()
+    np.testing.assert_array_equal(agree.n_agree.values == 2, _changed(want))

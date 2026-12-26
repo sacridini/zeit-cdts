@@ -128,6 +128,37 @@ def test_overwrite_and_folders_that_are_taken(tmp_path):
     assert not (tmp_path / "nothing").exists()
 
 
+def test_keep_compression_and_overwrite_of_a_new_monitor(tmp_path):
+    cube = _cube()
+    mon = zeit.monitor(_part(cube, 0, 60), path=tmp_path / "s", keep=3, compression="zstd", **KW)
+    for a, b in ((60, 61), (61, 62), (62, 63)):
+        mon.update(_part(cube, a, b))
+    assert [g[0] for g in mon._generations()] == [4, 3, 2]
+    assert [g[2] for g in mon._generations()] == [63, 62, 61]
+    assert (mon._store.keep, mon._store.compression) == (3, "zstd")
+    with pytest.raises(ValueError) as error:  # both ways to replace it
+        zeit.monitor(cube, path=tmp_path / "s", **KW)
+    assert "zeit.monitor(path=)" in str(error.value) and "Monitor.save" in str(error.value)
+    new = zeit.monitor(cube, path=tmp_path / "s", overwrite=True, compression=None, keep=1, **KW)
+    again = zeit.open_monitor(tmp_path / "s")
+    assert (again._store.keep, again._store.compression, len(again._generations())) == (1, None, 1)
+    assert _state(again) == _state(new) == _state(zeit.monitor(cube, **KW))
+    assert not list((tmp_path / "s").rglob("*-000001.*"))
+
+
+def test_the_options_of_a_folder_need_one(tmp_path):
+    cube = _cube()
+    for kw, name in ((dict(keep=3), "keep"), (dict(compression="zstd"), "compression"),
+                     (dict(compression=None), "compression"), (dict(overwrite=True), "overwrite")):
+        with pytest.raises(ValueError, match=f"{name}.*only with path="):
+            zeit.monitor(cube, **kw, **KW)
+    for kw, message in ((dict(keep=0), "keep"), (dict(compression="gzip"), "compression")):
+        with pytest.raises(ValueError, match=message):
+            zeit.monitor(cube, path=tmp_path / "u", **kw, **KW)
+    assert not (tmp_path / "u").exists()
+    assert zeit.monitor(cube, keep=2, compression="lz4", overwrite=False, **KW).path is None
+
+
 def test_a_grid_and_a_band_of_another_kind(tmp_path):
     cube = _cube().assign_coords(band="ndvi")
     cube.attrs["scale_factor"] = 0.001
