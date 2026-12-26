@@ -5731,7 +5731,10 @@ marcados como estimativa são contas feitas sobre o código e sobre os benchmark
 - **BFAST Monitor não cabe num estado pequeno.** O MOSUM precisa de uma janela de resíduos, e a `magnitude` é a mediana
   dos resíduos de **todo** o monitoramento. Fica fora: ele já é rápido, e roda-se de novo.
 
-### Quanto custa, e onde está o gargalo (estimativa)
+### Quanto custa, e onde está o gargalo (estimativa, corrigida pela 34a)
+
+**Corrigido em 2026-12-26:** as contas abaixo comparam só **bytes**, e a conclusão delas para o S-CCD estava errada. Medido
+com o cálculo junto (34a), o estado do S-CCD compensa a partir de umas 6 datas, não de 280. O texto fica como estava.
 
 **O estado, com tudo em `float64`:**
 - **EWMACD:** ~20 números por pixel, ~160 bytes: 5 coeficientes, `s0`, `sigma`, a média móvel, a contagem, o último sinal
@@ -5820,7 +5823,8 @@ bandas lidas, nem o estado lido ou gravado. Para isso, uma data nublada não pod
 
 **4. Várias datas, uma gravação.** `update` recebe quantas datas houver, e cada bloco é lido e gravado uma vez só.
 
-**5. Diário para o S-CCD.** Uma imagem nova custa ~13 bytes por pixel, e o estado, centenas. O bloco acumula as observações
+**5. Diário para o S-CCD.** *(Dispensado pela 34a, salvo em disco lento.)*
+Uma imagem nova custa ~13 bytes por pixel, e o estado, centenas. O bloco acumula as observações
 novas num diário pequeno e só a cada `consolidate=` datas o filtro as incorpora. Entre uma consolidação e outra, os alertas
 **provisórios** saem dos coeficientes e do RMSE, sem ler as covariâncias. A quebra confirmada sai na consolidação, com o
 resultado exato. Entra na 34e, se a 34a mostrar que compensa.
@@ -5882,7 +5886,7 @@ estado/20LKP/
 
 ### Etapas
 
-**34a: medir, e fechar o formato**
+**34a: medir, e fechar o formato** — **Feito** (2026-12-26)
 
 - Protótipo fora do pacote, em dois tiles HLS do Gran Chaco (um no seco, um no úmido) com fonte gratuita, com estados
   falsos do tamanho certo.
@@ -5894,6 +5898,42 @@ estado/20LKP/
   imagem. No S-CCD, menos que refazer um histórico de 100 datas em disco local.
 - **Aceite:** os números anotados aqui e o formato, o tamanho do bloco e a precisão escolhidos por eles. E a decisão: seguir,
   ou seguir só com o EWMACD.
+
+**O que se mediu** (i5-13600K, 8 threads, NVMe de 5 a 6 GB/s sem cache). Dois tiles HLS do Planetary Computer, `T20KQA` (Chaco
+seco) e `T21JUM` (úmido), de 2025-09 a 2026-12: 305 cenas, vermelho, NIR e Fmask, 13,2 GB baixados a 29 MB/s. Os tempos são por
+pixel, em 1024 linhas de cada tile, com NDVI, estado real do motor da 34b treinado em 12 meses, e arquivos no cache do sistema.
+
+- **Blocos sem nenhum pixel limpo, por data** (seco e úmido): 39% e 39% com 256; 36% e 34% com 512; 30% e 26% com 1024. Só ~15%
+  das datas têm menos de 1% de pixels limpos.
+- **O estado do EWMACD comprime muito:** a parte que muda, de 46 bytes para 10 (lz4) ou 6,7 (zstd). O modelo quase não: 28 e 25.
+- **Formatos** (bloco de 512, ns por pixel para gravar e ler a parte que muda; seco e úmido parecidos):
+
+  | | bytes | gravar | ler |
+  |---|---|---|---|
+  | Arrow sem compressão | 46 | 7 | 19 |
+  | Arrow lz4 | 10 | 31 | 28 |
+  | Arrow zstd | 6,7 | 74 | 52 |
+  | Parquet zstd | 7,0 | 34 | 113 |
+  | Zarr zstd | 6,6 | 250 | 136 |
+
+- **EWMACD, uma imagem nova:** ler o estado e o modelo, calcular e gravar custa ~110 ns por pixel, ~1,5 s num tile inteiro e
+  ~1 s sem os blocos intocados. Refazer os 16 meses custa ~5,7 µs: **umas 50 vezes mais**, e cresce com o histórico.
+- **A meta** (no máximo o dobro de só ler a imagem) vale com a imagem vindo da rede (~110 ns a 29 MB/s) e **não vale** com ela
+  já em cache (11 ns). Em segundos é pouco, então não se persegue mais.
+- **S-CCD:** refazer custa 285 ns por pixel e data (Landsat de Rondônia, 125 datas). Um estado de 900 bytes (`float32`, números
+  aleatórios, o pior caso para comprimir) custa ~1,2 µs para ler e gravar, mais ~0,3 µs de disco. Atualizar com uma imagem dá
+  ~1,8 µs contra ~31 µs de refazer 100 datas: **umas 17 vezes menos**.
+- **Tamanhos reais para o Chaco a 30 m:** estado e modelo do EWMACD, ~46 GB. Imagens comprimidas, 3,2 bytes por pixel e cena:
+  ~2,3 TB para 5 anos e ~9 GB por semana, com as 3 bandas.
+
+**O que ficou decidido:**
+- **Arrow com lz4**, com zstd como opção (disco lento ou rede), em blocos de **512**, alinhados aos de 256 dos COGs do HLS. Com 256
+  seriam 225 arquivos por tile em vez de 64, para poupar 3 a 5 pontos a mais de blocos.
+- **`float32` por padrão** no EWMACD. No S-CCD, só depois da comparação da 34e.
+- **Segue também com o S-CCD.** O diário fica fora da primeira versão da 34e: só faria falta em disco lento.
+
+**O que não se mediu:** disco comum e rede local; um estado real do S-CCD (não existe ainda); a variação entre rodadas, que nas
+leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
 
 **34b: o motor do EWMACD com estado** (`ewmacd.rs`) — **Feito** (2026-12-26)
 
@@ -5956,7 +5996,7 @@ estado/20LKP/
   a única diferença permitida em relação ao lote causal, dita na documentação e contada nos `attrs`.
 - `float32` cai para ~0,9 KB por pixel; é o padrão só se a medida mostrar quebras iguais ou quase. A covariância em
   `float32` pode deixar de ser positiva ao longo de anos: testar séries de 35 anos.
-- As covariâncias ficam em colunas à parte, para o alerta provisório não as ler, e o diário entra conforme a 34a.
+- As covariâncias ficam em colunas à parte, para o alerta provisório não as ler. Sem o diário na primeira versão (34a).
 - **Referência a conferir:** o pyxccd parece ter uma atualização incremental própria (`sccd_update`). Se existir na versão
   usada, rodá-la em caixa-preta como o `sccd_detect`, sem ler o código.
 - **Aceite:** igual, bit a bit, ao `sccd(causal=True)` da série inteira em qualquer divisão das datas, enquanto a fila
@@ -6064,8 +6104,8 @@ estado/20LKP/
 
 ### Riscos
 
-- **O ganho pode não compensar** com o cubo em disco local, sobretudo no S-CCD. A 34a responde antes de haver
-  estado em disco no pacote.
+- **O ganho pode não compensar** com o cubo em disco local: respondido na 34a, compensa em NVMe, no EWMACD e no S-CCD. Em
+  disco comum, falta medir.
 - **O estado do S-CCD a 10 m é enorme.** Saídas, nesta ordem: máscara de floresta, `float32`, diário, 20 ou 30 m, menos
   bandas. Uma covariância comum a todas as bandas o reduziria muito mais, mas é outro algoritmo: só com a fidelidade medida.
 - **Alternativa ao estado do S-CCD: o EWMACD vigia tudo e o S-CCD só confere.** O EWMACD, barato e com um índice só, roda em
