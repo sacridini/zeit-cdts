@@ -5697,7 +5697,7 @@ atualizar só com ela e receber o mapa de alertas. Hoje cada imagem nova exige l
 inteiro, em muitos tiles e muitas máquinas. O que custaria caro mudar depois (o tamanho do estado, o formato em disco e a
 divisão do trabalho) é decidido agora; o resto se otimiza medindo.
 
-**Situação (2026-12-26):** 34a, 34b e 34c prontas; 34i com a função pronta; 34f em andamento. Os tamanhos e tempos
+**Situação (2026-12-26):** 34a, 34b e 34c prontas; 34i com a função pronta; 34f pronta, menos a rede. Os tamanhos e tempos
 marcados como estimativa são contas feitas sobre o código e sobre os benchmarks que já existiam.
 
 ### O que já existe
@@ -6061,7 +6061,7 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
 - **Aceite:** igual, bit a bit, ao `sccd(causal=True)` da série inteira em qualquer divisão das datas, enquanto a fila
   não passar do `max_queue`.
 
-**34f: muitos tiles**
+**34f: muitos tiles** — **Feito** (2026-12-26), menos a medida com 2 máquinas
 
 - **Desenho decidido (2026-12-26): não passa pelo `run_tiles`.** Ele marca cada tile como terminado, e um monitor nunca termina.
   O estado já sabe as datas que usou e ignora as repetidas, então é ele o registro: rodar de novo retoma e põe em dia. Uma camada
@@ -6072,6 +6072,26 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
 - Os alertas saem em um COG por tile, só com os blocos tocados preenchidos, e um VRT junta todos.
 - **Aceite:** a vazão (pixels por segundo) medida com 1, 2, 4 e 8 threads numa máquina, e com 1 e 2 máquinas na rede local; o
   ponto em que o disco passa a limitar anotado. Dela sai a estimativa para o Chaco inteiro, dita como estimativa.
+
+- **O que foi feito:** `zeit.start_monitors` e `zeit.update_monitors` (`zeit/_monitor_tiles.py`), `zeit monitor start | update --tiles`, e o
+  `status` de uma pasta de monitores. A divisão do Slurm não fica gravada, ao contrário do `run_tiles`: um array menor deixaria
+  tiles sem atualizar, sem aviso. Um array com lacunas é recusado.
+- **A vazão medida** (uma máquina, disco local, arquivos já no cache do sistema; sintético, 80 datas de treino, 35% de nuvem, sem
+  máscara; um tile de 2560 × 2560):
+
+  | threads | treino | atualização de uma data |
+  |---|---|---|
+  | 1 | 0,23 Mpx/s | 4,6 Mpx/s |
+  | 2 | 0,40 Mpx/s | 4,9 Mpx/s |
+  | 4 | 0,70 Mpx/s | 6,4 a 7,0 Mpx/s |
+  | 8 | 1,1 Mpx/s | 5,4 a 14 Mpx/s |
+
+  - Os mapas de alerta e o mosaico somam ~1,4 s por tile desses (eram 2,7 s, antes de gravar os sete arquivos ao mesmo tempo).
+  - Tile pequeno não escala: cada tarefa é um bloco de 512 × 512, e um tile de 1024 × 1024 tem só quatro.
+  - O disco local não limitou o treino. Disco de rede e duas máquinas: **não medidos**.
+- **Estimativa para o Chaco** (~1,1 milhão de km², ~1,2 bilhão de pixels a 30 m, sem máscara, 8 threads): 2 a 4 minutos por data, mais
+  ~4 dos mapas; o treino, uns 20 minutos com 80 datas, mais com séries maiores; o estado, ~50 GB (40 bytes por pixel, duas
+  gerações, no dado sintético). O download das imagens fica de fora, e é ele que deve dominar.
 
 **34g: cena real, tutorial e CLI**
 

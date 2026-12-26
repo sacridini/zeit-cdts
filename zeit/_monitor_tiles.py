@@ -18,6 +18,7 @@ import socket
 import threading
 import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -163,14 +164,14 @@ def _start(images: Any, root: Any, *, mask: Any, alerts: Any, shard: Optional[st
         if not overwrite and (folder / "current.json").exists():
             result.kept.append(name)
             if alerts is not None and not (alerts / name / "alert.tif").exists():  # an earlier run failed there
-                _save_alerts(open_monitor(folder, n_jobs=n_jobs).alerts.compute(), alerts, name)
+                _save_alerts(open_monitor(folder, n_jobs=n_jobs).alerts.compute(), alerts, name, n_jobs)
             return None
         tile_mask = _mask(mask, name)
         mon = monitor(_open(sources[name], chunk), path=folder, mask=tile_mask, n_jobs=n_jobs, **options)
         result.last_dates[name] = mon.last_date
         maps = mon.alerts.compute()
         if alerts is not None:
-            _save_alerts(maps, alerts, name)
+            _save_alerts(maps, alerts, name, n_jobs)
         result.done.append(name)
         return dict(last_date=str(mon.last_date.date()), dates_used=len(mon.dates), new=int(maps.new.sum()))
 
@@ -214,7 +215,7 @@ def _update(root: Any, images: Any, *, alerts: Any, late: str, band: Any, shard:
             maps = mon.alerts.compute()
             new = int(maps.new.sum()) if used else 0
             if alerts is not None:
-                _save_alerts(maps, alerts, name)
+                _save_alerts(maps, alerts, name, n_jobs)
         (result.done if used else result.unchanged).append(name)
         return dict(last_date=str(mon.last_date.date()), dates_used=used, new=new)
 
@@ -509,15 +510,19 @@ def _temporary(name: str) -> str:
     return "." + f"{name}-{socket.gethostname()}-{os.getpid()}-{threading.get_ident()}".replace(".", "_")
 
 
-def _save_alerts(maps: xr.Dataset, alerts: Path, name: str) -> None:
-    """``alerts/<tile>/<variable>.tif``, each file whole for who reads it meanwhile."""
+def _save_alerts(maps: xr.Dataset, alerts: Path, name: str, n_jobs: int) -> None:
+    """``alerts/<tile>/<variable>.tif``, each file whole for who reads it meanwhile. The maps are
+    in memory: their files are written at once, most of the time of an update otherwise."""
     import rasterio
 
     from ._save import save_raster
+    from ._threads import resolve
 
     part = alerts / _temporary(name)
     try:
-        save_raster(maps, part)
+        part.mkdir(parents=True)
+        with ThreadPoolExecutor(min(resolve(n_jobs), len(maps.data_vars))) as pool:
+            list(pool.map(lambda v: save_raster(maps[v], part / f"{v}.tif"), maps.data_vars))
         target = alerts / name
         target.mkdir(exist_ok=True)
         for file in sorted(part.iterdir()):
