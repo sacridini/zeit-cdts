@@ -6114,6 +6114,11 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
 - CLI: `zeit monitor start`, `zeit monitor update` e `zeit monitor status`, para o agendador de cada um chamar.
 - `examples/`, o guia de escolha de algoritmo e o README.
 
+**Teste a fazer: degradação** (adiado pelo usuário em 2026-12-26). Cortes simulados de 10, 20 e 30% do pixel nas duas janelas do Chaco, com
+NDVI, NBR e NDFI (`zeit.unmix`), no `ewmacd` normalizado. A hipótese: o mesmo motor serve, com o NDFI, um limite mais baixo e mais
+persistência; o S-CCD, que reajusta o modelo, absorveria uma perda lenta. A regeneração é outro problema, anual (`landtrendr`,
+`recovery_metrics`), e não um alerta.
+
 **34h: alerta bayesiano com Sentinel-1 — só se pedida**
 
 - Um método novo, na linha do RADD (Reiche et al.): a probabilidade de não floresta de cada passagem atualiza a do pixel,
