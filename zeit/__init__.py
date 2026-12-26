@@ -22,7 +22,7 @@ from ._tsa import temporal_metrics, standardize, interpolate, linear_trend, cat,
 from ._parts import ar_trend, parts
 from ._recovery import recovery_metrics
 from ._ewmacd import ewmacd
-from ._monitor import monitor, Monitor
+from ._monitor import monitor, open_monitor, Monitor
 from ._beast import beast
 from .metrics import extract_events, agreement
 from ._accuracy import sampling_design, stratified_sample, accuracy, transitions
@@ -150,7 +150,7 @@ __all__ = [
     "bfast_monitor", "bfast_lite", "bfast", "mann_kendall", "phenology",
     "temporal_metrics", "standardize", "interpolate", "linear_trend", "cat",
     "clear_observations", "polar_metrics", "polar_coordinates", "screen_noise",
-    "ar_trend", "parts", "recovery_metrics", "ewmacd", "monitor", "Monitor", "beast",
+    "ar_trend", "parts", "recovery_metrics", "ewmacd", "monitor", "open_monitor", "Monitor", "beast",
     "twdtw", "smooth", "tmask", "snic", "texture", "som", "clean_samples", "unmix", "coded",
     "extract_events", "agreement", "predict_synthetic_image",
     "sampling_design", "stratified_sample", "accuracy", "transitions",

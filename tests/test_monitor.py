@@ -47,8 +47,22 @@ def _same(a, b, but=("new",)):
     xr.testing.assert_identical(a.drop_vars(list(but)), b.drop_vars(list(but)))
 
 
+def _columns(mon):
+    """The model and state of the pixels of the mask, row by row, out of the blocks."""
+    out, position = {}, np.cumsum(mon._mask.ravel()).reshape(mon._mask.shape) - 1
+    for key, entry in mon._blocks.items():
+        r, c = (int(v[1:]) * mon._size for v in key.split("_"))
+        where = position[r:r + mon._size, c:c + mon._size][mon._mask[r:r + mon._size, c:c + mon._size]]
+        for kind in ("model", "state"):
+            for name, column in mon._store.load(entry[kind]).items():
+                if name not in out:
+                    out[name] = np.zeros(column.shape[:-1] + (int(mon._mask.sum()),), dtype=column.dtype)
+                out[name][..., where] = column
+    return out
+
+
 def _state(mon):
-    return {k: v.tobytes() for columns in (mon._model, mon._state) for k, v in columns.items()}, \
+    return {k: (v.dtype.str, v.shape, v.tobytes()) for k, v in sorted(_columns(mon).items())}, \
         mon._monitor_start, mon.dates.tolist()
 
 
@@ -77,7 +91,7 @@ def test_any_split_gives_the_alerts_of_one_go(precision, persistence):
         _same(mon.alerts, whole.alerts)
         assert _state(mon) == _state(whole)
     assert set(np.unique(whole.alerts.alert)) >= {0, 2, 3, 255}
-    assert whole.alerts.magnitude.dtype == np.float32 and whole._state["z"].dtype == precision
+    assert whole.alerts.magnitude.dtype == np.float32 and _columns(whole)["z"].dtype == precision
 
 
 @pytest.mark.parametrize("persistence", [1, 3, 6])
@@ -209,7 +223,7 @@ def test_the_mask(kind):
     kw = dict(train_end=2008, sigmas=1.5)
     mon = _split(cube, [50, 80], mask=given, **kw)
     a, full = mon.alerts, zeit.monitor(cube, **kw).alerts
-    assert mon._state["z"].shape == (mask.sum(),)
+    assert _columns(mon)["z"].shape == (mask.sum(),)
     assert np.all(a.alert.values[~mask] == 255) and np.isnat(a.last_observation.values[~mask]).all()
     assert np.isnan(a.magnitude.values[~mask]).all() and not a.n_anomalies.values[~mask].any()
     for name in ("alert",) + DATE_MAPS + ("n_anomalies", "magnitude"):

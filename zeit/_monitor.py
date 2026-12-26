@@ -1,15 +1,17 @@
 """``zeit.monitor``: continuous monitoring that goes on from each pixel's saved state. The model
 is trained once; every new image is taken alone and gives the map of alerts. Experimental.
 
-The state of the pixels of the mask is a dictionary of columns, one value (or a few rows) per
-pixel, in the row-major order of the mask. The functions that compute take and return such
-columns and keep nothing, so that a state read block by block from disk can use them as they are.
-The engine is ``_core.ewmacd.monitor_*``, in Rust.
+The state is kept per spatial block of ``BLOCK`` x ``BLOCK`` pixels, in memory or in a folder
+(``_monitor_store``): for each block with pixels in the mask, a dictionary of columns, one value
+(or a few rows) per pixel of the mask, row by row. The functions that compute take and return
+such columns and keep nothing. The engine is ``_core.ewmacd.monitor_*``, in Rust.
 """
 
+import json
 import logging
 import warnings
-from typing import Any, Dict, NamedTuple, Optional, Tuple, Union
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -17,6 +19,7 @@ import xarray as xr
 
 from ._ewmacd import _check_model, _date_columns, _training_years
 from ._load import sorted_by_time
+from ._monitor_store import FORMAT, FORMAT_VERSION, Folder, Memory
 from ._save import _georef_of
 from ._series_api import _series_cube
 from ._threads import resolve
@@ -27,6 +30,12 @@ ALERTS = ("none", "provisional", "confirmed", "recovered")
 NONE, PROVISIONAL, CONFIRMED, RECOVERED = range(4)
 NO_MODEL = 255
 DIRECTIONS = ("loss", "gain")
+BLOCK = 512             # the side of the blocks of a new monitor's state
+MEMORY = 2 << 30        # the values of the blocks read at once: blocks x pixels x dates x 8 bytes
+_MAPS = {"alert": (np.uint8, NO_MODEL), "alert_date": ("datetime64[ns]", np.datetime64("NaT", "ns")),
+         "confirm_date": ("datetime64[ns]", np.datetime64("NaT", "ns")),
+         "last_observation": ("datetime64[ns]", np.datetime64("NaT", "ns")), "new": (bool, False),
+         "n_anomalies": (np.uint16, 0), "magnitude": (np.float32, np.nan)}
 
 Columns = Dict[str, np.ndarray]
 
@@ -64,6 +73,7 @@ def monitor(
     nodata: Union[float, str, None] = "auto",
     chunks: Any = None,
     n_jobs: int = -1,
+    path: Any = None,
 ) -> "Monitor":
     """Continuous monitoring from a saved state: train once on the history, then give each new
     image to :meth:`Monitor.update`, which returns the map of alerts without reading the past
@@ -77,7 +87,8 @@ def monitor(
     ``precision="float64"``, exactly).
 
     The dates must be of different days: join the scenes of one overpass first
-    (``build_time_series`` does it, ``merge_granules=True``). The state is kept in memory.
+    (``build_time_series`` does it, ``merge_granules=True``). The state is kept in memory, or in
+    a folder (``path=``, or :meth:`Monitor.save`) that :func:`zeit.open_monitor` opens again.
 
     Parameters
     ----------
@@ -100,7 +111,12 @@ def monitor(
     precision
         ``"float32"`` (compact state) or ``"float64"``.
     dates, band, nodata, chunks, n_jobs
-        As for ``zeit.ewmacd``. A dask cube is read block by block of its spatial chunks.
+        As for ``zeit.ewmacd``. The data is read and computed block by block of 512 x 512 pixels,
+        several at once on ``n_jobs`` threads.
+    path
+        A folder for the state (new, empty or of an earlier crash): the training writes each
+        block as it is done and never holds the whole state. As ``Monitor.save`` with its
+        defaults (the last 2 generations, lz4).
 
     Returns
     -------
@@ -127,6 +143,12 @@ def monitor(
     >>> alerts = mon.update(zeit.load_raster("new/*.tif"))     # later, the new images alone
     >>> zeit.save_raster(alerts, "alerts")                     # one GeoTIFF per variable
     >>> alerts.alert.where(alerts.new)                         # what was confirmed now
+
+    On disk, from one run to the next:
+
+    >>> zeit.monitor(ndvi, train_end=2025, path="state/20LKP")    # once
+    >>> mon = zeit.open_monitor("state/20LKP")                    # every time
+    >>> alerts = mon.update(new_images)                           # lazy (dask), one chunk per block
     """
     from ._embeddings import refuse
 
@@ -141,7 +163,7 @@ def monitor(
         raise ValueError(f"precision must be 'float32' or 'float64', got {precision!r}")
     _check_model(lmbda, order)
 
-    cube, pixel = _read(data, dates=dates, band=band, nodata=nodata, chunks=chunks)
+    cube, pixel, names = _read(data, dates=dates, band=band, nodata=nodata, chunks=chunks)
     times, days = _days(cube)
     if not len(days):
         raise ValueError("no date in the data")
@@ -154,32 +176,90 @@ def monitor(
                   rounding=bool(rounding), low=None if low is None else float(low), direction=direction,
                   precision=precision)
 
-    model: Columns = {}
-    state: Columns = {}
-    monitor_start = 0
-    total = int(mask_values.sum())
-    for values, where in _blocks(cube, mask_values):
-        m, s, monitor_start = _train(values, years, doys, days, params, n_jobs)
-        _scatter(model, m, where, total)
-        _scatter(state, s, where, total)
-    return Monitor(method, params, grid, mask_values, model, state, int(monitor_start), days.copy(), n_jobs)
+    monitor_start = _monitor_start(0, years, days, end)
+    mon = Monitor(method, params, grid, mask_values, names, days.copy(), monitor_start, n_jobs)
+
+    def train(task: tuple, threads: int) -> Tuple[Columns, Columns]:
+        key, ys, xs = task
+        values = _prepare(_values(cube, ys, xs, mask_values[ys, xs]), params)
+        return _train(values, years, doys, days, params, threads)
+
+    mon._fill(Memory() if path is None else Folder(path), False, train, len(days))
+    return mon
+
+
+def open_monitor(path: Any, *, at: Any = None, n_jobs: int = -1) -> "Monitor":
+    """Opens the monitor of a folder written by ``zeit.monitor(path=)`` or ``Monitor.save``.
+    **Experimental.** Only the manifest and the grid are read; the blocks are read when an update
+    or the alerts need them.
+
+    Parameters
+    ----------
+    path
+        The folder.
+    at
+        A date: opens the latest generation kept whose ``last_date`` is not after it, to take a
+        late or reprocessed image again from there. Updating it makes a new generation, a child
+        of that one, which becomes the current one.
+    n_jobs
+        As for ``zeit.ewmacd``.
+
+    Returns
+    -------
+    Monitor
+
+    Examples
+    --------
+    >>> mon = zeit.open_monitor("state/20LKP")
+    >>> alerts = mon.update(new_images)
+    >>> mon = zeit.open_monitor("state/20LKP", at="2026-10-01")   # before a late image
+    """
+    folder = Folder(path)
+    current = folder.current() if folder.path.is_dir() else None
+    if current is None:
+        raise ValueError(f"no monitor in {folder.path}: create one with zeit.monitor(path=) or Monitor.save")
+    if at is None:
+        manifest = folder.manifest(current)
+    else:
+        day = np.datetime64(pd.Timestamp(at), "D").astype(np.int64)
+        kept = folder.lineage(current)
+        manifest = next((m for m in kept if m["dates"][-1] <= day), None)
+        if manifest is None:
+            listed = ", ".join(f"{m['generation']} (to {np.datetime64(m['dates'][-1], 'D')})" for m in reversed(kept))
+            raise ValueError(f"no generation kept in {folder.path} ends on {pd.Timestamp(at).date()} or before: "
+                             f"the generations are {listed}")
+    folder = Folder(path, manifest["compression"], manifest["keep"])
+    grid, mask = _grid_from_arrays(folder.load_grid(manifest["grid"]))
+    mon = Monitor(manifest["method"], manifest["params"], grid, mask,
+                  (manifest["band"], manifest["scale_factor"], manifest["add_offset"]),
+                  np.array(manifest["dates"], dtype=np.int64), manifest["monitor_start"], n_jobs)
+    mon._store, mon._blocks, mon._size = folder, manifest["blocks"], manifest["block_size"]
+    mon._since, mon._grid_ref = manifest["since"], manifest["grid"]
+    mon._generation, mon._current = manifest["generation"], current
+    return mon
 
 
 class Monitor:
     """The saved state of :func:`zeit.monitor`, which goes on with new images. Experimental."""
 
-    def __init__(self, method: str, params: Dict[str, Any], grid: _Grid, mask: np.ndarray, model: Columns,
-                 state: Columns, monitor_start: int, used: np.ndarray, n_jobs: int) -> None:
+    def __init__(self, method: str, params: Dict[str, Any], grid: _Grid, mask: np.ndarray, names: tuple,
+                 used: np.ndarray, monitor_start: int, n_jobs: int) -> None:
         self._method = method
         self._params = params
         self._grid = grid
+        self._coords = _output_coords(grid)
         self._mask = mask
-        self._model = model
-        self._state = state
-        self._monitor_start = monitor_start
+        self._names = names  # (band, scale_factor, add_offset), None where unknown
         self._used = used  # the days since 1970-01-01 already taken, sorted
+        self._monitor_start = monitor_start
         self._since = 0    # the last date before the latest update: what is confirmed after it is new
         self._n_jobs = n_jobs
+        self._size = BLOCK
+        self._store: Any = Memory()
+        self._blocks: Dict[str, dict] = {}  # per block: pixels, modelled, and the model's and state's
+        self._grid_ref: Any = None
+        self._generation = 0  # of the folder: the one loaded, and the current one when it was read
+        self._current = 0
 
     @property
     def method(self) -> str:
@@ -188,6 +268,11 @@ class Monitor:
     @property
     def params(self) -> Dict[str, Any]:
         return dict(self._params)
+
+    @property
+    def path(self) -> Optional[Any]:
+        """The folder of the state (``pathlib.Path``), None in memory."""
+        return self._store.path
 
     @property
     def dates(self) -> pd.DatetimeIndex:
@@ -200,16 +285,62 @@ class Monitor:
 
     @property
     def alerts(self) -> xr.Dataset:
-        """The alerts as they are, those of the latest update."""
-        columns = _alert_columns(self._model, self._state, self._monitor_start, self._since,
-                                 self._params["direction"], self._n_jobs)
-        return _to_dataset(columns, self._mask, self._grid, self._attrs())
+        """The alerts as they are, those of the latest update. Of a monitor in a folder, lazy
+        (dask), one chunk per block, read from the files of its generation."""
+        store, ms, since = self._store, self._monitor_start, self._since
+        direction = self._params["direction"]
+        tasks = _layout(self._mask, self._size)
+        blocks, mask = self._blocks, self._mask
+
+        def maps(task: tuple, threads: int) -> Dict[str, np.ndarray]:
+            key, ys, xs = task
+            entry = blocks[key]
+            columns = _alert_columns(store.load(entry["model"]), store.load(entry["state"]), ms, since,
+                                     direction, threads)
+            return _block_maps(columns, mask[ys, xs])
+
+        if store.path is None:
+            full = {name: np.full(mask.shape, fill, dtype=dtype) for name, (dtype, fill) in _MAPS.items()}
+
+            def place(task: tuple, threads: int) -> None:
+                for name, values in maps(task, threads).items():
+                    full[name][task[1], task[2]] = values
+
+            _each(tasks, place, self._n_jobs, self._size, 1)
+        else:
+            full = _lazy_maps(maps, tasks, mask.shape, self._size)
+        return _to_dataset(full, self._coords, self._grid.pixel, self._attrs())
 
     def __repr__(self) -> str:
         rows, cols = self._grid.shape
-        modelled = int(np.isfinite(self._model["sigma"]).sum())
+        modelled = sum(b["modelled"] for b in self._blocks.values())
+        where = "" if self.path is None else f", in {self.path}"
         return (f"<zeit.Monitor {self._method}: {rows} x {cols} pixels ({modelled} monitored), "
-                f"{len(self._used)} dates to {self.last_date.date()}>")
+                f"{len(self._used)} dates to {self.last_date.date()}{where}>")
+
+    def save(self, path: Any, *, keep: int = 2, compression: Optional[str] = "lz4",
+             overwrite: bool = False) -> None:
+        """Writes the state into a folder and goes on there: the next updates read and write it.
+
+        Parameters
+        ----------
+        path
+            The folder, new or empty. A folder that holds anything else than a monitor is
+            refused.
+        keep
+            Generations kept: the current one and those before it, for ``open_monitor(at=)``.
+        compression
+            ``"lz4"``, ``"zstd"`` (smaller, slower; for slow disks) or None.
+        overwrite
+            Replace the monitor already in the folder.
+        """
+        source, blocks = self._store, self._blocks
+
+        def copy(task: tuple, threads: int) -> Tuple[Columns, Columns]:
+            entry = blocks[task[0]]
+            return source.load(entry["model"]), source.load(entry["state"])
+
+        self._fill(Folder(path, compression, keep), overwrite, copy, 1)
 
     def update(self, data: Any, *, late: str = "error", dates: Any = None, band: Union[str, int, None] = None,
                nodata: Union[float, str, None] = "auto", chunks: Any = None) -> xr.Dataset:
@@ -217,16 +348,26 @@ class Monitor:
 
         Dates already used (cloudy ones too) are left out, with their count in the log, so
         that running a routine twice changes nothing: with no other date the returned ``new`` is
-        False everywhere, and ``alerts`` still has that of the latest update that brought one. A new date older than ``last_date`` cannot
-        enter a state that has gone past it: ``late="error"`` (default) raises, ``"skip"`` leaves
-        it out with a warning. The data must be on the grid of the training; on any error the
-        state is left as it was.
+        False everywhere, and ``alerts`` still has that of the latest update that brought one.
+
+        A new date older than ``last_date`` cannot enter a state that has gone past it:
+        ``late="error"`` (default) raises, ``"skip"`` leaves it out with a warning. The data must
+        be on the grid of the training, and of its band and scale where both are known; on any
+        error the state is left as it was.
+
+        In a folder, a block without a clear observation in the new dates is neither read nor
+        written; the new generation counts only once it is complete. Only one process writes a
+        folder at a time, and a monitor opened before another one updated it must be opened
+        again.
         """
         if late not in ("error", "skip"):
             raise ValueError(f"late must be 'error' or 'skip', got {late!r}")
-        cube, pixel = _read(data, dates=dates, band=band, nodata=nodata, chunks=chunks)
+        cube, pixel, names = _read(data, dates=dates, band=band, nodata=nodata, chunks=chunks)
         _, days = _days(cube)
         _check_grid(self._grid, _grid_of(cube, pixel))
+        for label, trained, new in zip(("band", "scale_factor", "add_offset"), self._names, names):
+            if trained is not None and new is not None and trained != new:
+                raise ValueError(f"the new data has the {label} {new!r} and the training had {trained!r}")
 
         used = np.isin(days, self._used)
         older = ~used & (days < self._used[-1])
@@ -234,7 +375,8 @@ class Monitor:
             listed = ", ".join(str(d) for d in days[older].astype("datetime64[D]"))
             if late == "error":
                 raise ValueError(f"dates older than the last one used ({self.last_date.date()}): {listed}; "
-                                 "pass late='skip' to leave them out")
+                                 "pass late='skip' to leave them out, or, for a monitor in a folder, open an earlier "
+                                 "generation with zeit.open_monitor(at=) and give it every date since")
             warnings.warn(f"zeit.monitor: left out the dates older than the last one used "
                           f"({self.last_date.date()}): {listed}", UserWarning, stacklevel=2)
         if used.any():
@@ -247,19 +389,94 @@ class Monitor:
             return alerts
         cube, days = cube.isel(time=take), days[take]
         years, doys = _date_columns(pd.DatetimeIndex(cube.time.values))
-        state: Columns = {}
-        monitor_start = self._monitor_start
-        total = int(self._mask.sum())
-        for values, where in _blocks(cube, self._mask):
-            part, monitor_start = _advance(
-                _gather(self._model, where), _gather(self._state, where), self._monitor_start, values,
-                years, doys, days, self._params, self._n_jobs)
-            _scatter(state, part, where, total)
+        params, mask, store = self._params, self._mask, self._store
+        # as the core says it; here too because a block without data does not reach the core
+        early = years[years < params["train_end"]]
+        if early.size:
+            raise ValueError(f"the new dates must be of years from train_end ({params['train_end']}) on, got "
+                             f"{early[0]}: the model is trained at the start")
+        monitor_start = _monitor_start(self._monitor_start, years, days, params["train_end"])
+        since = int(self._used[-1])
+
+        with store.writing(self._current) as generation:
+            store.check_space(self._space(model=False))
+
+            def advance(task: tuple, threads: int) -> Optional[dict]:
+                key, ys, xs = task
+                entry, inside = self._blocks[key], mask[ys, xs]
+                if not entry["modelled"]:
+                    return None
+                values = _prepare(_values(cube, ys, xs, inside), params)
+                if not np.isfinite(values).any():  # a date left out of the chart writes nothing
+                    return None
+                part = _advance(store.load(entry["model"]), store.load(entry["state"]), self._monitor_start,
+                                values, years, doys, days, params, threads)
+                return dict(entry, state=store.put(key, "state", part, _positions(inside), generation))
+
+            tasks = _layout(mask, self._size)
+            results = _each(tasks, advance, self._n_jobs, self._size, len(days))
+            blocks = dict(self._blocks)
+            blocks.update({task[0]: entry for task, entry in zip(tasks, results) if entry is not None})
+            every = np.concatenate([self._used, days])
+            store.commit(self._manifest(generation, self._generation, blocks, every, monitor_start, since))
 
         # nothing was changed until here
-        self._state, self._monitor_start, self._since = state, int(monitor_start), int(self._used[-1])
-        self._used = np.concatenate([self._used, days])
+        self._blocks, self._used, self._monitor_start, self._since = blocks, every, monitor_start, since
+        self._generation = self._current = generation
         return self.alerts
+
+    def _fill(self, store: Any, overwrite: bool, make: Any, n_dates: int) -> None:
+        """Puts the model and state that ``make(task, threads)`` gives for each block into a new
+        store, and makes it the monitor's."""
+        with store.creating(overwrite) as generation:
+            store.check_space(self._space(model=True))
+            mask = self._mask
+
+            def one(task: tuple, threads: int) -> dict:
+                key, ys, xs = task
+                inside = mask[ys, xs]
+                model, state = make(task, threads)
+                return dict(pixels=int(inside.sum()), modelled=int(np.isfinite(model["sigma"]).sum()),
+                            model=store.put(key, "model", model, _positions(inside), generation),
+                            state=store.put(key, "state", state, _positions(inside), generation))
+
+            tasks = _layout(mask, self._size)
+            results = _each(tasks, one, self._n_jobs, self._size, n_dates)
+            blocks = {task[0]: entry for task, entry in zip(tasks, results)}
+            grid_ref = None
+            if store.path is not None:
+                grid_ref = store.put_grid(_grid_arrays(self._grid, mask), generation)
+            previous, self._grid_ref = self._grid_ref, grid_ref
+            try:
+                store.commit(self._manifest(generation, None, blocks, self._used, self._monitor_start,
+                                            self._since, store))
+            except BaseException:
+                self._grid_ref = previous
+                raise
+        self._store, self._blocks = store, blocks
+        self._generation = self._current = generation
+
+    def _manifest(self, generation: int, parent: Optional[int], blocks: dict, used: np.ndarray,
+                  monitor_start: int, since: int, store: Any = None) -> Optional[dict]:
+        store = self._store if store is None else store
+        if store.path is None:
+            return None
+        band, scale, offset = self._names
+        return dict(format=FORMAT, format_version=FORMAT_VERSION, zeit_version=_version(), method=self._method,
+                    params=self._params, band=band, scale_factor=scale, add_offset=offset,
+                    dates=[int(d) for d in used], monitor_start=int(monitor_start), since=int(since),
+                    keep=store.keep, compression=store.compression, block_size=self._size,
+                    generation=generation, parent=parent, grid=self._grid_ref, blocks=blocks)
+
+    def _space(self, *, model: bool) -> int:
+        """A generous estimate of the bytes a new generation writes."""
+        p = self._params
+        real = 4 if p["precision"] == "float32" else 8
+        rows = max(p["persistence"] - 1, 3)
+        bytes_ = real * (4 + rows) + 2 * (12 + rows) + 4
+        if model:
+            bytes_ += real * (3 + 2 * p["order"]) + 4
+        return int(1.2 * bytes_ * int(self._mask.sum())) + (16 << 20)
 
     def _attrs(self) -> Dict[str, Any]:
         attrs = dict(algorithm="EWMACD", method=self._method, last_date=str(self.last_date.date()))
@@ -271,11 +488,11 @@ class Monitor:
 # Computing: columns in, columns out
 # ---------------------------------------------------------------------------
 
-def _keywords(params: Dict[str, Any], n_jobs: int) -> Dict[str, Any]:
+def _keywords(params: Dict[str, Any], threads: int) -> Dict[str, Any]:
     # low is applied by _prepare, on the values as given
     return dict(harmonics=params["order"], xbar_train=params["xbar_train"], xbar_monitor=params["xbar_monitor"],
                 lmbda=params["lmbda"], sigmas=params["sigmas"], rounding=params["rounding"],
-                persistence=max(params["persistence"], 1), n_jobs=resolve(n_jobs))
+                persistence=max(params["persistence"], 1), n_jobs=threads)
 
 
 def _prepare(values: np.ndarray, params: Dict[str, Any]) -> np.ndarray:
@@ -286,31 +503,41 @@ def _prepare(values: np.ndarray, params: Dict[str, Any]) -> np.ndarray:
     return -values if params["direction"] == "gain" else values
 
 
+def _monitor_start(before: int, years: np.ndarray, days: np.ndarray, train_end: int) -> int:
+    """The first date from ``train_end`` on (0: none yet), as the core has it; known here because
+    an update may reach no block."""
+    if before:
+        return int(before)
+    after = np.flatnonzero(years >= train_end)
+    return int(days[after[0]]) if after.size else 0
+
+
 def _train(values: np.ndarray, years: np.ndarray, doys: np.ndarray, days: np.ndarray, params: Dict[str, Any],
-           n_jobs: int) -> Tuple[Columns, Columns, int]:
+           threads: int) -> Tuple[Columns, Columns]:
     from . import _core
 
-    model, state, monitor_start, _ = _core.ewmacd.monitor_start(
-        _prepare(values, params), years, doys, days, params["train_start"], params["train_end"],
-        precision=params["precision"], **_keywords(params, n_jobs))
-    return model, state, monitor_start
+    model, state, _, _ = _core.ewmacd.monitor_start(
+        values, years, doys, days, params["train_start"], params["train_end"], precision=params["precision"],
+        **_keywords(params, threads))
+    return model, state
 
 
 def _advance(model: Columns, state: Columns, monitor_start: int, values: np.ndarray, years: np.ndarray,
-             doys: np.ndarray, days: np.ndarray, params: Dict[str, Any], n_jobs: int) -> Tuple[Columns, int]:
+             doys: np.ndarray, days: np.ndarray, params: Dict[str, Any], threads: int) -> Columns:
     from . import _core
 
-    return _core.ewmacd.monitor_update(
-        model, state, monitor_start, _prepare(values, params), years, doys, days, params["train_start"],
-        params["train_end"], **_keywords(params, n_jobs))
+    state, _ = _core.ewmacd.monitor_update(
+        model, state, monitor_start, values, years, doys, days, params["train_start"], params["train_end"],
+        **_keywords(params, threads))
+    return state
 
 
 def _alert_columns(model: Columns, state: Columns, monitor_start: int, since: int, direction: str,
-                   n_jobs: int) -> Columns:
+                   threads: int) -> Columns:
     """The maps of the pixels of a state; dates as days since 1970-01-01, 0 for none."""
     from . import _core
 
-    e = _core.ewmacd.monitor_events(model, state, monitor_start, n_jobs=resolve(n_jobs))
+    e = _core.ewmacd.monitor_events(model, state, monitor_start, n_jobs=threads)
     modelled = np.isfinite(model["sigma"])
     pending = e["pending_date"] > 0
     latest = e["latest_date"] > 0
@@ -337,49 +564,119 @@ def _alert_columns(model: Columns, state: Columns, monitor_start: int, since: in
     )
 
 
-def _scatter(total: Columns, part: Columns, where: np.ndarray, n: int) -> None:
-    """Puts the columns of some pixels into those of all ``n`` (the pixels are the last axis)."""
-    for name, column in part.items():
-        if name not in total:
-            total[name] = np.zeros(column.shape[:-1] + (n,), dtype=column.dtype)
-        total[name][..., where] = column
+def _block_maps(columns: Columns, inside: np.ndarray) -> Dict[str, np.ndarray]:
+    """The maps of one block from the columns of its pixels in the mask."""
+    out = {}
+    for name, (dtype, fill) in _MAPS.items():
+        values = columns[name]
+        if name.endswith(("_date", "_observation")):
+            values = _to_dates(values)
+        if values.size == inside.size:
+            out[name] = values.reshape(inside.shape)
+        else:
+            out[name] = np.full(inside.shape, fill, dtype=dtype)
+            out[name][inside] = values
+    return out
 
 
-def _gather(columns: Columns, where: np.ndarray) -> Columns:
-    return {name: np.ascontiguousarray(column[..., where]) for name, column in columns.items()}
+# ---------------------------------------------------------------------------
+# Blocks and threads
+# ---------------------------------------------------------------------------
+
+def _layout(mask: np.ndarray, size: int) -> List[Tuple[str, slice, slice]]:
+    """(name, rows, columns) of the blocks that have pixels in the mask."""
+    rows, cols = mask.shape
+    out = []
+    for r in range(0, rows, size):
+        for c in range(0, cols, size):
+            ys, xs = slice(r, min(r + size, rows)), slice(c, min(c + size, cols))
+            if mask[ys, xs].any():
+                out.append((f"r{r // size:02d}_c{c // size:02d}", ys, xs))
+    return out
 
 
-def _blocks(cube: xr.DataArray, mask: np.ndarray):
-    """(values (pixels, dates), positions of those pixels among the mask's) of each spatial block:
-    the whole cube in memory, one dask chunk at a time otherwise. Blocks outside the mask are
-    not read."""
-    position = (np.cumsum(mask.ravel()) - 1).reshape(mask.shape)
-    sizes = cube.chunks[1:] if cube.chunks is not None else ((mask.shape[0],), (mask.shape[1],))
-    edges = [np.concatenate([[0], np.cumsum(s)]) for s in sizes]
-    for y0, y1 in zip(edges[0][:-1], edges[0][1:]):
-        for x0, x1 in zip(edges[1][:-1], edges[1][1:]):
-            inside = mask[y0:y1, x0:x1]
-            if not inside.any():
-                continue
-            block = np.asarray(cube.isel(y=slice(y0, y1), x=slice(x0, x1)).values, dtype=np.float64)
-            yield np.ascontiguousarray(block[:, inside].T), position[y0:y1, x0:x1][inside]
+def _positions(inside: np.ndarray) -> Optional[np.ndarray]:
+    """Where the pixels of a block's columns are, None when the whole block is in the mask."""
+    return None if inside.all() else np.flatnonzero(inside)
+
+
+def _values(cube: xr.DataArray, ys: slice, xs: slice, inside: np.ndarray) -> np.ndarray:
+    """(pixels of the mask, dates) of one block; only the block is read."""
+    block = cube.isel(y=ys, x=xs)
+    data = block.data.compute(scheduler="synchronous") if block.chunks is not None else block.values
+    data = np.asarray(data, dtype=np.float64)
+    flat = data.reshape(len(data), inside.size)
+    return np.ascontiguousarray((flat if inside.all() else flat[:, inside.ravel()]).T)
+
+
+def _each(tasks: list, function: Any, n_jobs: int, size: int, n_dates: int) -> list:
+    """``function(task, threads)`` of every block, in order: several at once with the core on one
+    thread each, as many as their values fit in ``MEMORY``; else one after the other with the
+    core on all the threads. After an error nothing else starts."""
+    threads = resolve(n_jobs)
+    workers = min(threads, len(tasks), max(1, MEMORY // (size * size * max(n_dates, 1) * 8)))
+    if workers <= 1:
+        return [function(task, threads) for task in tasks]
+    with ThreadPoolExecutor(workers) as pool:
+        futures = [pool.submit(function, task, 1) for task in tasks]
+        try:
+            for future in as_completed(futures):
+                future.result()
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            raise
+    return [future.result() for future in futures]
+
+
+def _lazy_maps(maps: Any, tasks: list, shape: Tuple[int, int], size: int) -> Dict[str, Any]:
+    """The maps as dask arrays of one chunk per block, the block's files read once for all."""
+    import dask
+    import dask.array as da
+
+    done = {(ys.start, xs.start): dask.delayed(maps, pure=False)((key, ys, xs), 1) for key, ys, xs in tasks}
+    out = {}
+    for name, (dtype, fill) in _MAPS.items():
+        rows = []
+        for r in range(0, shape[0], size):
+            row = []
+            for c in range(0, shape[1], size):
+                cells = (min(size, shape[0] - r), min(size, shape[1] - c))
+                if (r, c) in done:
+                    row.append(da.from_delayed(done[r, c][name], cells, dtype=dtype))
+                else:
+                    row.append(da.full(cells, fill, dtype=dtype))
+            rows.append(row)
+        out[name] = da.block(rows)
+    return out
 
 
 # ---------------------------------------------------------------------------
 # Input and output
 # ---------------------------------------------------------------------------
 
-def _read(data: Any, *, dates: Any, band: Any, nodata: Any, chunks: Any) -> Tuple[xr.DataArray, bool]:
+def _read(data: Any, *, dates: Any, band: Any, nodata: Any, chunks: Any) -> Tuple[xr.DataArray, bool, tuple]:
+    """The cube, True for one pixel, and (band, scale_factor, add_offset), None where unknown."""
+    name = band if isinstance(band, str) else None
+    if isinstance(data, xr.Dataset) and name is None:
+        names = [v for v in data.data_vars if data[v].ndim >= 3]
+        name = str(names[0]) if len(names) == 1 else None
     if isinstance(data, pd.DataFrame):
         if band is None:
             if data.shape[1] != 1:
                 raise ValueError(f"the DataFrame has the columns {list(data.columns)}; choose one with band=")
             band = data.columns[0]
+        name = band if isinstance(band, str) else None
         if band not in data.columns:
             raise ValueError(f"the DataFrame has no column {band!r}: it has {list(data.columns)}")
         data, band = data[band], None
     cube, pixel = _series_cube(data, dates=dates, band=band, chunks=chunks, nodata=nodata, single_date=True)
-    return sorted_by_time(cube), pixel
+    if name is None and "band" in cube.coords and cube.coords["band"].ndim == 0:
+        value = cube.coords["band"].values.item()
+        name = value if isinstance(value, str) else None
+    scale, offset = (None if cube.attrs.get(k) is None else float(cube.attrs[k])
+                     for k in ("scale_factor", "add_offset"))
+    return sorted_by_time(cube), pixel, (None if name is None else str(name), scale, offset)
 
 
 def _days(cube: xr.DataArray) -> Tuple[pd.DatetimeIndex, np.ndarray]:
@@ -430,7 +727,8 @@ def _check_grid(trained: _Grid, new: _Grid, what: str = "the new data") -> None:
         from rasterio.crs import CRS
 
         if CRS.from_user_input(trained.crs) != CRS.from_user_input(new.crs):
-            differs.append(f"CRS {new.crs} instead of {trained.crs}")
+            differs.append(f"CRS {CRS.from_user_input(new.crs).to_string()} instead of "
+                           f"{CRS.from_user_input(trained.crs).to_string()}")
     if trained.transform is not None and new.transform is not None:
         a, b = tuple(trained.transform)[:6], tuple(new.transform)[:6]
         if not np.allclose(a, b, rtol=0, atol=1e-3 * max(abs(a[0]), abs(a[4]))):
@@ -464,31 +762,74 @@ def _mask_of(mask: Any, grid: _Grid) -> np.ndarray:
 
 def _to_dates(days: np.ndarray) -> np.ndarray:
     """Days since 1970-01-01 as datetime64[ns], NaT for 0."""
-    days = np.asarray(days).astype(np.int64)
-    out = days.astype("datetime64[D]").astype("datetime64[ns]")
-    out[days == 0] = np.datetime64("NaT", "ns")
-    return out
+    days = np.asarray(days)
+    out = days.astype(np.int64) * 86_400_000_000_000
+    out[days == 0] = np.iinfo(np.int64).min  # NaT
+    return out.view("datetime64[ns]")
 
 
-def _to_dataset(columns: Columns, mask: np.ndarray, grid: _Grid, attrs: Dict[str, Any]) -> xr.Dataset:
-    def full(values: np.ndarray, fill: Any) -> np.ndarray:
-        out = np.full(mask.shape, fill, dtype=values.dtype)
-        out[mask] = values
-        return out
+def _output_coords(grid: _Grid) -> Dict[str, xr.Variable]:
+    """The coordinates of the maps, with the CRS, made once."""
+    if grid.pixel or grid.crs is None:
+        return grid.coords
+    template = xr.Dataset({"v": (("y", "x"), np.broadcast_to(np.uint8(0), grid.shape))}, coords=grid.coords)
+    template = template.rio.write_crs(grid.crs)
+    return {name: template.coords[name].variable for name in template.coords}
 
-    variables = {
-        "alert": full(columns["alert"], NO_MODEL),
-        "alert_date": _to_dates(full(columns["alert_date"], 0)),
-        "confirm_date": _to_dates(full(columns["confirm_date"], 0)),
-        "last_observation": _to_dates(full(columns["last_observation"], 0)),
-        "new": full(columns["new"], False),
-        "n_anomalies": full(columns["n_anomalies"], 0),
-        "magnitude": full(columns["magnitude"], np.nan),
-    }
-    ds = xr.Dataset({k: (("y", "x"), v) for k, v in variables.items()}, coords=grid.coords, attrs=attrs)
+
+def _grid_arrays(grid: _Grid, mask: np.ndarray) -> Dict[str, np.ndarray]:
+    """The grid and the mask as the arrays of the folder's grid file."""
+    from rasterio.crs import CRS
+
+    def plain(value: Any) -> Any:
+        return value.tolist() if isinstance(value, (np.generic, np.ndarray)) else value
+
+    spatial_ref = grid.coords.get("spatial_ref")
+    meta = dict(
+        shape=list(grid.shape), pixel=grid.pixel,
+        crs=None if grid.crs is None else CRS.from_user_input(grid.crs).to_wkt(),
+        transform=None if grid.transform is None else list(grid.transform)[:6],
+        attrs={n: {k: plain(v) for k, v in c.attrs.items()} for n, c in grid.coords.items()},
+        spatial_ref=None if spatial_ref is None else plain(spatial_ref.values))
+    arrays = {"mask": np.packbits(mask), "meta": np.array(json.dumps(meta, default=str))}
+    for name in ("y", "x"):
+        values = getattr(grid, name)
+        if values is not None:
+            if values.dtype.hasobject:
+                raise ValueError(f"the {name} coordinates are objects, which a saved monitor cannot keep")
+            arrays[name] = values
+    return arrays
+
+
+def _grid_from_arrays(arrays: Dict[str, np.ndarray]) -> Tuple[_Grid, np.ndarray]:
+    meta = json.loads(str(arrays["meta"]))
+    shape = tuple(meta["shape"])
+    mask = np.unpackbits(arrays["mask"], count=shape[0] * shape[1]).astype(bool).reshape(shape)
+    transform = None
+    if meta["transform"] is not None:
+        from affine import Affine
+
+        transform = Affine(*meta["transform"])
+    y, x = arrays.get("y"), arrays.get("x")
+    coords = {}
+    for name, attrs in meta["attrs"].items():
+        if name == "spatial_ref":
+            coords[name] = xr.Variable((), meta["spatial_ref"], attrs)
+        else:
+            coords[name] = xr.Variable((name,), arrays[name], attrs)
+    return _Grid(shape, y, x, meta["crs"], transform, coords, meta["pixel"]), mask
+
+
+def _version() -> str:
+    import importlib.metadata
+
+    try:
+        return importlib.metadata.version("zeit-cdts")
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown"
+
+
+def _to_dataset(maps: Dict[str, Any], coords: Dict[str, Any], pixel: bool, attrs: Dict[str, Any]) -> xr.Dataset:
+    ds = xr.Dataset({name: (("y", "x"), maps[name]) for name in _MAPS}, coords=coords, attrs=attrs)
     ds["alert"].attrs.update(flag_values=[0, 1, 2, 3], flag_meanings=" ".join(ALERTS), _FillValue=NO_MODEL)
-    if grid.pixel:
-        return ds.squeeze(("y", "x"), drop=True)
-    if grid.crs is not None:
-        ds = ds.rio.write_crs(grid.crs)
-    return ds
+    return ds.squeeze(("y", "x"), drop=True) if pixel else ds
