@@ -6149,8 +6149,8 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
   pixels (`window // 8`) e interpolado entre eles. Na cena real: igual ao `numpy.nanpercentile` nos nós, o cubo lazy com os
   mesmos bits do em memória, e a tabela abaixo repetida com a função no lugar do protótipo. 20 datas de 1024 × 1024 em 0,69 s
   com 8 threads (`step=1`: 4,4 s por data).
-  - **Falta:** o monitor guardar os parâmetros da normalização e recusar imagens com outros; o Chaco úmido, o NBR, o DI e os
-    tipos de floresta no experimento; e só então a recomendação no tutorial.
+  - O monitor guarda os parâmetros da normalização (e um checksum da máscara e das classes) e recusa imagens com outros. O
+    `save_raster` grava o registro no arquivo.
   - O z-score da região detectou menos que a mediana da região (cortes de 40% com `sigmas=15`: 60 / 90 / 38% contra 71 / 94 / 73%).
 
 - **O experimento, primeira parte (2026-12-26): vale, com o limite recalibrado.** A cena do tutorial (Chaco seco do Paraguai, 12 km,
@@ -6176,6 +6176,24 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
     sazonalidade, com ou sem um peso por pixel (igual ou pior que a mediana simples).
   - **Limites:** uma cena só, um índice, cortes simulados, e o `sigmas` escolhido nos mesmos dados. Faltam o Chaco úmido, o NBR, o
     DI e os tipos de floresta antes de recomendar um número.
+
+- **O experimento, segunda parte (2026-12-26): o Chaco úmido repete o resultado.** Janela HLS de 12,7 km em lon −59,083, lat −25,331
+  (98% de floresta), que não serviu para escolher o `sigmas`. Cortes de 40% simulados na reflectância, com solo nu. 2024 / 2025 / 2026:
+
+  | | `sigmas` | falsos em algum momento, % | cortes de 40% no fim, % |
+  |---|---|---|---|
+  | NDVI, sem normalizar | 3 (padrão) | 87,8 / 5,8 / 1,7 | 100 / 100 / 100 |
+  | NDVI, sem normalizar | 8 | 33,1 / 0,2 / 0,0 | 78 / 75 / 87 |
+  | NDVI, janela de 3 km | 11 | 5,6 / 0,8 / 0,3 | 88 / 90 / 97 |
+  | NDVI, região | 15 | 2,8 / 0,1 / 0,1 | 86 / 85 / 92 |
+  | NBR, sem normalizar | 8 | 7,2 / 1,3 / 0,0 | 81 / 82 / 92 |
+  | NBR, região | 15 | 4,5 / 0,1 / 0,3 | 85 / 83 / 89 |
+  | DI, região | 15 | 3,2 / 0,2 / 0,5 | 91 / 94 / 93 |
+
+  - O ganho é de novo no ano ruim (2024). No NBR ele é pequeno: sem normalizar, com 8, já fica perto.
+  - O DI pela região dá a melhor detecção com falsos parecidos. Feito com `spatial_normalize(..., region=, method="zscore")` em cada
+    componente do tasseled cap (coeficientes do Landsat 8 de Baig et al. 2014, usados também no Sentinel-2 do HLS).
+  - **Falta:** o NBR e o DI no Chaco seco, os tipos de floresta (`classes=`) e um desmate real no úmido.
 
 - **Referência: Jaggy et al. (2026)**, *Towards a near real-time remote sensing monitoring system of forest canopy cover loss
   in Bavaria, Germany*, Forestry 99(2), cpag022, doi:10.1093/forestry/cpag022 (CC BY 4.0). A Baviera inteira a 10 m, com

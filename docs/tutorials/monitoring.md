@@ -206,6 +206,30 @@ These shares cover all the forest, the cleared block included.
 
 **Train on stable and complete years.** A loss inside the training years raises the limits and is never alerted. A short history is as bad: trained on September to December 2025 alone, 99.5% of the other forest got a confirmed alert in 2026, because the model had never seen the rest of the seasonal cycle.
 
+## Dry years: compare each pixel with the forest around it
+
+A drought lowers the NDVI of the whole forest, a clearing lowers a part of it. [`spatial_normalize`](../api/change-detection.md#spatial_normalize) subtracts, on each date, a high percentile of the forest in a window around the pixel (here 101 pixels, 3 km), so that what the whole forest shares leaves the series:
+
+```python
+def normalized(ndvi):
+    return zeit.spatial_normalize(ndvi, window=101, mask=forest)
+
+mon = zeit.monitor(normalized(history), train_end=2026, mask=forest, sigmas=11)
+alerts = mon.update(normalized(recent))
+```
+
+**Raise `sigmas` with it.** `sigmas` counts standard deviations of the pixel's own series, and the normalized series has a much smaller one: with `sigmas=4` it gave more false alerts than the plain NDVI in 2025 and 2026. We trained on three years, monitored the next one, and simulated clearings of 40% of a pixel on 1 June. Each cell is 2024 / 2025 / 2026:
+
+| Series | `sigmas` | Intact forest confirmed at some time | Simulated clearings confirmed at the end |
+| :--- | ---: | ---: | ---: |
+| NDVI | 8 | 29% / 0% / 0.5% | 32% / 0% / 3% |
+| normalized NDVI | 11 | 1.8% / 0.1% / 3.0% | 97% / 99% / 95% |
+| normalized NDVI | 15 | 0.2% / 0% / 1.0% | 91% / 95% / 86% |
+
+The real block of this tutorial is still found: 99.5% of its core with `sigmas=11`. A second window, in the humid Chaco, gave the same picture (at `sigmas=11`, 5.6% / 0.8% / 0.3% and 88% / 90% / 97%). These are two windows of about 12 km and simulated clearings, so test the values on your own forest.
+
+Give the history and every update the same `spatial_normalize`: the monitor keeps its parameters and refuses images normalized in another way. A clearing larger than the window lowers its own reference; then use a larger `window`, or `region`.
+
 ## Sharp clearings
 
 A clear-cut of a very stable forest can be so far from the model that the screen for unmasked clouds (`xbar_monitor`) would take it for one. [`monitor`](../api/change-detection.md#monitor) has `xbar_sustained=True` on by default: such a value enters the chart once it lasts `persistence` observations, while an isolated one is still left out.
