@@ -41,8 +41,9 @@ def _missing_as_nan(cube: xr.DataArray, nodata: Any) -> xr.DataArray:
 
 
 def _series_cube(data: Any, *, dates: Any, band: Any, chunks: Any, need_dates: bool = True,
-                 nodata: Any = "auto"):
-    """The input as a (time, y, x) cube (dates in ``time`` when known) and True for one pixel."""
+                 nodata: Any = "auto", single_date: bool = False):
+    """The input as a (time, y, x) cube (dates in ``time`` when known) and True for one pixel.
+    With ``single_date``, one dated image is a cube of one date (a single map has no series)."""
     from ._load import load_raster
 
     if isinstance(data, pd.Series):
@@ -79,6 +80,8 @@ def _series_cube(data: Any, *, dates: Any, band: Any, chunks: Any, need_dates: b
             cube = cube.sel(band=band, drop=True)
     if "time" not in cube.dims and "band" in cube.dims and not need_dates:
         cube = cube.drop_vars("band", errors="ignore").rename(band="time")
+    if single_date and "time" not in cube.dims and "time" in cube.coords:
+        cube = cube.expand_dims("time")  # load_raster gives one image as (y, x) with its date
     if "time" not in cube.dims:
         raise ValueError("no dates in the data: pass dates= (or load it with zeit.load_raster(..., dates=...))")
     if need_dates and "time" not in cube.coords:

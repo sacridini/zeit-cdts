@@ -18,6 +18,29 @@ NAMES = ("break_time", "severity", "recovery_time", "gain_time", "state", "sigma
 STATES = ("stable", "disturbed", "recovered", "gain")
 
 
+def _check_model(lmbda: float, order: int) -> None:
+    if not 0 < lmbda <= 1:
+        raise ValueError(f"lmbda must be in (0, 1], got {lmbda!r}")
+    if int(order) < 1:
+        raise ValueError(f"order must be at least 1, got {order!r}")
+
+
+def _date_columns(times: pd.DatetimeIndex):
+    """Calendar years and days of the year of the dates, as the core takes them."""
+    return times.year.to_numpy().astype(np.int32), times.dayofyear.to_numpy().astype(np.float64)
+
+
+def _training_years(years: np.ndarray, train_start: Optional[int], train_end: int):
+    """(first year looked at, first year after training), with at least one date between."""
+    start = int(years[0]) if train_start is None else int(train_start)
+    end = int(train_end)
+    if end <= start:
+        raise ValueError(f"train_end ({end}) must come after train_start ({start})")
+    if not np.any((years >= start) & (years < end)):
+        raise ValueError(f"no date in the training years {start}-{end - 1}")
+    return start, end
+
+
 def ewmacd(
     data: Any,
     *,
@@ -138,22 +161,13 @@ def ewmacd(
     from . import _core
 
     refuse(data, "zeit.ewmacd")
-    if not 0 < lmbda <= 1:
-        raise ValueError(f"lmbda must be in (0, 1], got {lmbda!r}")
-    if int(order) < 1:
-        raise ValueError(f"order must be at least 1, got {order!r}")
+    _check_model(lmbda, order)
     cube, pixel = _series_cube(data, dates=dates, band=band, chunks=chunks, nodata=nodata)
     cube = sorted_by_time(cube)
     times = pd.DatetimeIndex(cube.time.values)
-    years = times.year.to_numpy().astype(np.int32)
-    doys = times.dayofyear.to_numpy().astype(np.float64)
+    years, doys = _date_columns(times)
     t = np.asarray(fractional_years(times), dtype=np.float64)
-    start = int(years[0]) if train_start is None else int(train_start)
-    end = int(train_end)
-    if end <= start:
-        raise ValueError(f"train_end ({end}) must come after train_start ({start})")
-    if not np.any((years >= start) & (years < end)):
-        raise ValueError(f"no date in the training years {start}-{end - 1}")
+    start, end = _training_years(years, train_start, train_end)
     kw = dict(harmonics=int(order), xbar_train=float(xbar_train), xbar_monitor=float(xbar_monitor),
               lmbda=float(lmbda), sigmas=float(sigmas), rounding=bool(rounding), persistence=max(int(persistence), 1),
               low=-np.inf if low is None else float(low))
