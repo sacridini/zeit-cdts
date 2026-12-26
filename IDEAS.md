@@ -6193,7 +6193,21 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
   - O ganho é de novo no ano ruim (2024). No NBR ele é pequeno: sem normalizar, com 8, já fica perto.
   - O DI pela região dá a melhor detecção com falsos parecidos. Feito com `spatial_normalize(..., region=, method="zscore")` em cada
     componente do tasseled cap (coeficientes do Landsat 8 de Baig et al. 2014, usados também no Sentinel-2 do HLS).
-  - **Falta:** o NBR e o DI no Chaco seco, os tipos de floresta (`classes=`) e um desmate real no úmido.
+  - **Falta:** os tipos de floresta (`classes=`) e um desmate real no úmido.
+- **Terceira parte (2026-12-26): os três índices no Chaco seco**, com os cortes na reflectância. Falsos / cortes de 40%, em %, 2024 / 2025 / 2026:
+
+  | com `sigmas=11` | falsos | cortes de 40% |
+  |---|---|---|
+  | NDVI, janela de 3 km | 1,8 / 0,1 / 2,8 | 98 / 99 / 97 |
+  | NDVI, região | 0,3 / 2,0 / 0,7 | 95 / 99 / 96 |
+  | NBR, janela de 3 km | 1,5 / 1,2 / 5,4 | 99 / 99 / 98 |
+  | NBR, região | 0,3 / 3,1 / 0,7 | 95 / 99 / 96 |
+  | DI, região | 0,0 / 5,1 / 0,3 | 84 / 99 / 90 |
+
+  - O NBR sem normalizar também não tem um limite para os três anos: com 3, 77,6 / 0,8 / 52,3 de falsos; com 8, 64 / 22 / 58 de detecção.
+  - O DI, o melhor no úmido, não é o melhor aqui. Nenhum índice ganha nas duas cenas; janela e região empatam.
+- **Padrões decididos pelo usuário (2026-12-26): os que foram melhor nos testes.** `zeit.monitor` usa `sigmas=11` numa série normalizada
+  (pelo registro nos atributos) e 3 nas outras; `zeit.spatial_normalize`, janela de 3 km. O `zeit.ewmacd` fica com os de Brooks.
 
 - **Referência: Jaggy et al. (2026)**, *Towards a near real-time remote sensing monitoring system of forest canopy cover loss
   in Bavaria, Germany*, Forestry 99(2), cpag022, doi:10.1093/forestry/cpag022 (CC BY 4.0). A Baviera inteira a 10 m, com

@@ -311,8 +311,8 @@ zeit.ccdc(
     conseq_anom=6, chi2_prob_threshold=0.99,
     tmax_cg_prob_threshold=0.999999, detection_bands=None, num_c=8,
     tmask_bands=None, thermal_band=None, valid_range=(0.0, 10000.0),
-    thermal_range=(-9320.0, 7070.0), nodata="auto", scale=None, chunks=None,
-    n_jobs=-1,
+    thermal_range=(-9320.0, 7070.0), nodata="auto", scale=None,
+    chunks=None, n_jobs=-1,
 )
 ```
 
@@ -395,8 +395,8 @@ zeit.sccd(
     data, *, qa=None, dates=None, bands=None, max_segments=6, conse=6,
     prob_threshold=0.99, outlier_prob=0.99999, max_angle=30.0,
     detection_bands=None, tmask_bands=None,
-    valid_range=(0.0, 10000.0), nodata="auto", scale=None, chunks=None,
-    n_jobs=-1,
+    valid_range=(0.0, 10000.0), nodata="auto", scale=None,
+    chunks=None, n_jobs=-1,
 )
 ```
 
@@ -652,12 +652,11 @@ Two things to plan for:
 ```python
 zeit.monitor(
     data, *, method="ewmacd", train_end, train_start=None, order=2,
-    lmbda=0.3, sigmas=3.0, persistence=3, xbar_train=1.5,
+    lmbda=0.3, sigmas=None, persistence=3, xbar_train=1.5,
     xbar_monitor=20.0, xbar_sustained=True, rounding=True, low=None,
-    direction="loss",
-    mask=None, precision="float32", dates=None, band=None,
-    nodata="auto", chunks=None, n_jobs=-1, path=None, keep=2,
-    compression="lz4", overwrite=False,
+    direction="loss", mask=None, precision="float32", dates=None,
+    band=None, nodata="auto", chunks=None, n_jobs=-1, path=None,
+    keep=2, compression="lz4", overwrite=False,
 )
 ```
 
@@ -1142,9 +1141,11 @@ Tutorial: [Change between two dates and in Sentinel-1 series](../tutorials/chang
 <!-- sig: zeit.cva -->
 ```python
 zeit.cva(
-    data, after=None, *, dates=(0, -1), bands=None, roles=None, direction="c2va",
-    polar_bands=None, n_sectors=4, c2va_sectors=None, labels=None, scale="none",
-    threshold="em", em_init=0.2, sample=1_000_000, nodata="auto", chunks=None, n_jobs=-1,
+    data, after=None, *, dates=(0, -1), bands=None, roles=None,
+    direction="c2va", polar_bands=None, n_sectors=4,
+    c2va_sectors=None, labels=None, scale="none", threshold="em",
+    em_init=0.2, sample=1000000, nodata="auto", chunks=None,
+    n_jobs=-1,
 )
 ```
 
@@ -1192,9 +1193,10 @@ loss = out.sel(band="sector") == 6          # vegetation loss
 <!-- sig: zeit.imad -->
 ```python
 zeit.imad(
-    data, after=None, *, dates=(0, -1), bands=None, max_iter=50, tol=1e-3, lam=0.0,
-    penalty="ridge", standardize="weighted", alpha=0.01, canonical=False,
-    sample=1_000_000, nodata="auto", chunks=None, n_jobs=-1,
+    data, after=None, *, dates=(0, -1), bands=None, max_iter=50,
+    tol=0.001, lam=0.0, penalty="ridge", standardize="weighted",
+    alpha=0.01, canonical=False, sample=1000000, nodata="auto",
+    chunks=None, n_jobs=-1,
 )
 ```
 
@@ -1232,9 +1234,9 @@ change.sel(band="p_nochange")               # 1 where nothing changed, 0 where s
 <!-- sig: zeit.radcal -->
 ```python
 zeit.radcal(
-    data, after=None, *, reference=0, targets=None, threshold=0.95, holdout=1/3,
-    bands=None, max_iter=50, tol=1e-3, lam=0.0, sample=1_000_000, nodata="auto",
-    chunks=None, n_jobs=-1,
+    data, after=None, *, reference=0, targets=None, threshold=0.95,
+    holdout=0.3333333333333333, bands=None, max_iter=50, tol=0.001,
+    lam=0.0, sample=1000000, nodata="auto", chunks=None, n_jobs=-1,
 )
 ```
 
@@ -1267,8 +1269,9 @@ zeit.radcal_table(norm)[["date", "band", "a", "b", "r", "p_t"]]
 <!-- sig: zeit.omnibus -->
 ```python
 zeit.omnibus(
-    data, *, bands=("vv", "vh"), enl=4.4, alpha=0.01, approximation="improved",
-    per_date=False, median=0, nodata="auto", chunks=None, n_jobs=-1,
+    data, *, bands=('vv', 'vh'), enl=4.4, alpha=0.01,
+    approximation="improved", per_date=False, median=0, nodata="auto",
+    chunks=None, n_jobs=-1,
 )
 ```
 
@@ -1304,7 +1307,7 @@ change.sel(band="first_change")                          # when it first changed
 
 <!-- sig: zeit.estimate_enl -->
 ```python
-zeit.estimate_enl(data, *, bands=("vv", "vh"), region=None)
+zeit.estimate_enl(data, *, bands=('vv', 'vh'), region=None)
 ```
 
 The equivalent number of looks of the speckle over a homogeneous area. On a uniform target the intensity of an `L`-look image has mean `m` and variance `m**2 / L`, so `L = mean**2 / variance`, made over the area for each date and band; the median over the dates is the estimate. Texture, a trend or an edge in the area lowers it: choose intact forest or calm water. The estimators of Anfinsen, Doulgeris and Eltoft (2009) are not implemented. `region` is `None` (the whole image), a pixel window `(row0, row1, col0, col1)` (end exclusive) or a boolean mask `(y, x)`. **Returns** `{"enl": {band: estimate}, "per_date": {band: [...]}, "n_pixels": count}`.
@@ -1331,8 +1334,10 @@ The inverse, `10 ** (x / 10)`: decibels to linear power, which [`omnibus`](#omni
 
 <!-- sig: zeit.speckle_filter -->
 ```python
-zeit.speckle_filter(data, method="quegan", *, window=7, enl=None,
-                    nodata="auto", chunks=None, n_jobs=-1)
+zeit.speckle_filter(
+    data, method="quegan", *, window=7, enl=None, nodata="auto",
+    chunks=None, n_jobs=-1,
+)
 ```
 
 Reduces the speckle of radar backscatter in **linear power** (dB is refused), computed in Rust. `data` is a cube `(time, band, y, x)`, `(time, y, x)`, `(band, y, x)` or `(y, x)`, or anything `zeit.load_raster` reads. What is NaN, the nodata value or not positive is missing: the windows use the valid pixels only and are truncated at the border of the image.

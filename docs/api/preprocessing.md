@@ -33,8 +33,9 @@ result = zeit.ccdc(hls.sel(band=["blue", "green", "red", "nir", "swir1", "swir2"
 <!-- sig: zeit.nbar -->
 ```python
 zeit.nbar(
-    data, angles=None, *, sensor=None, sza="scene", bands=None, params=None,
-    nodata="auto", chunks=None, n_jobs=-1, return_cfactor=False,
+    data, angles=None, *, sensor=None, sza="scene", bands=None,
+    params=None, nodata="auto", chunks=None, n_jobs=-1,
+    return_cfactor=False,
 )
 ```
 
@@ -118,8 +119,9 @@ each = zeit.sentinel2_angles(items, cube, view_band="each")   # a view geometry 
 <!-- sig: zeit.topographic_correction -->
 ```python
 zeit.topographic_correction(
-    cube, dem, *, sun_zenith="scene", sun_azimuth="scene", method="c", sample=None,
-    min_slope=5.0, min_sample=100, bands=None, nodata="auto", n_jobs=-1,
+    cube, dem, *, sun_zenith="scene", sun_azimuth="scene", method="c",
+    sample=None, min_slope=5.0, min_sample=100, bands=None,
+    nodata="auto", n_jobs=-1,
 )
 ```
 
@@ -299,9 +301,10 @@ The Minimum Noise Fraction (MNF) transform of a multiband image (Green, Berman, 
 <!-- sig: zeit.mnf -->
 ```python
 zeit.mnf(
-    data, n_components=None, *, transform=None, noise="diff_hv", noise_region=None,
-    noise_cov=None, mask=None, bands=None, nodata="auto", sample_fraction=1.0, seed=0,
-    per_date=False, scale="noise", return_transform=False, chunks=None, n_jobs=-1,
+    data, n_components=None, *, transform=None, noise="diff_hv",
+    noise_region=None, noise_cov=None, mask=None, bands=None,
+    nodata="auto", sample_fraction=1.0, seed=0, per_date=False,
+    scale="noise", return_transform=False, chunks=None, n_jobs=-1,
 )
 ```
 
@@ -336,8 +339,9 @@ y = zeit.mnf(enmap, 12, noise_region=(85, 117, 122, 137))    # the noise from a 
 <!-- sig: zeit.mnf_fit -->
 ```python
 zeit.mnf_fit(
-    data, *, noise="diff_hv", noise_region=None, noise_cov=None, mask=None, bands=None,
-    nodata="auto", sample_fraction=1.0, seed=0, per_date=False, chunks=None, n_jobs=-1,
+    data, *, noise="diff_hv", noise_region=None, noise_cov=None,
+    mask=None, bands=None, nodata="auto", sample_fraction=1.0, seed=0,
+    per_date=False, chunks=None, n_jobs=-1,
 )
 ```
 
@@ -368,7 +372,10 @@ The fit needs more valid pixels, and more pairs in each direction, than bands (a
 
 <!-- sig: zeit.inverse_mnf -->
 ```python
-zeit.inverse_mnf(components, transform, k=None, *, snr_min=None, scale="noise", chunks=None, n_jobs=-1)
+zeit.inverse_mnf(
+    components, transform, k=None, *, snr_min=None, scale="noise",
+    chunks=None, n_jobs=-1,
+)
 ```
 
 The bands rebuilt from MNF components, `mean + Σ_{i ≤ k} p_i y_i`. The components after the first `k` are set to zero, which is their mean over the pixels the transform was fitted on: the noise directions are replaced by the mean, not shrunk towards the pixel's own value. With all the components the input comes back (to float32 rounding), with `k=0` the mean; constant bands come back as their constant.
@@ -392,7 +399,10 @@ The bands rebuilt from MNF components, `mean + Σ_{i ≤ k} p_i y_i`. The compon
 
 <!-- sig: zeit.mnf_denoise -->
 ```python
-zeit.mnf_denoise(data, k=None, *, snr_min=None, transform=None, return_transform=False, **fit_kwargs)
+zeit.mnf_denoise(
+    data, k=None, *, snr_min=None, transform=None,
+    return_transform=False, **fit_kwargs,
+)
 ```
 
 The forward and inverse transforms in one pass, without keeping the components (`2 B k` operations a pixel): the bands rebuilt from the first `k` components, or from those with an SNR of at least `snr_min` (1 is signal as strong as the noise). Give exactly one of them. `fit_kwargs` are those of [`mnf_fit`](#mnf_fit) (`noise`, `noise_region`, `mask`, `bands`, `nodata`, `sample_fraction`, `seed`, `per_date`, `chunks`, `n_jobs`). The output has all the bands, with their names, units and the NaN of the invalid pixels.
@@ -567,13 +577,16 @@ daily = zeit.starfm(landsat, modis, radius=25)
 <!-- sig: zeit.fuse_starfm -->
 ```python
 zeit.fuse_starfm(
-    fine, coarse, *, dates="coarse", start=None, end=None, include_fine_dates=True,
-    keep_observed=True, exclude_dates=None, pairs="bracket", pair_tolerance="auto",
-    min_pair_valid=0.3, max_gap=None, radius=750.0, classes=40, sigma="image",
-    fine_uncertainty=0.002, coarse_uncertainty=0.005, spatial_scale=None,
-    weighting="direct", filter="both", pure="epsilon", resampling="bilinear",
-    coarse_shift=(0.0, 0.0), fallback="missing", bands=None, nodata="auto",
-    valid_range=(-0.01, 1.6), clip=(0.0, 1.0), quality=False, chunks=None, n_jobs=-1,
+    fine, coarse, *, dates="coarse", start=None, end=None,
+    include_fine_dates=True, keep_observed=True, exclude_dates=None,
+    pairs="bracket", pair_tolerance="auto", min_pair_valid=0.3,
+    max_gap=None, radius=750.0, classes=40.0, sigma="image",
+    fine_uncertainty=0.002, coarse_uncertainty=0.005,
+    spatial_scale=None, weighting="direct", filter="both",
+    pure="epsilon", resampling="bilinear", coarse_shift=(0.0, 0.0),
+    fallback="missing", bands=None, nodata="auto",
+    valid_range=(-0.01, 1.6), clip=(0.0, 1.0), quality=False,
+    chunks=None, n_jobs=-1,
 )
 ```
 
@@ -634,12 +647,14 @@ loo, q = zeit.fuse_starfm(landsat, modis, exclude_dates=["2023-06-19"], dates=["
 <!-- sig: zeit.fuse_estarfm -->
 ```python
 zeit.fuse_estarfm(
-    fine, coarse, *, dates="coarse", start=None, end=None, include_fine_dates=True,
-    keep_observed=True, exclude_dates=None, pair_tolerance="auto", min_pair_valid=0.3,
-    max_gap=None, radius=750.0, classes=4, sigma="image", v_scope="window", alpha=0.05,
-    single_pair="fallback", v_min_change=0.02, v_allow_negative=False,
-    v_max=inf, resampling="bilinear", coarse_shift=(0.0, 0.0), fallback="missing",
-    bands=None, nodata="auto", valid_range=(-0.01, 1.6), clip=(0.0, 1.0),
+    fine, coarse, *, dates="coarse", start=None, end=None,
+    include_fine_dates=True, keep_observed=True, exclude_dates=None,
+    pair_tolerance="auto", min_pair_valid=0.3, max_gap=None,
+    radius=750.0, classes=4.0, sigma="image", v_scope="window",
+    alpha=0.05, single_pair="fallback", v_min_change=0.02,
+    v_allow_negative=False, v_max=inf, resampling="bilinear",
+    coarse_shift=(0.0, 0.0), fallback="missing", bands=None,
+    nodata="auto", valid_range=(-0.01, 1.6), clip=(0.0, 1.0),
     quality=False, chunks=None, n_jobs=-1,
 )
 ```
@@ -674,9 +689,10 @@ pred = zeit.fuse_estarfm(landsat, modis, radius=900)
 <!-- sig: zeit.fusion_plan -->
 ```python
 zeit.fusion_plan(
-    fine, coarse, *, method="starfm", dates="coarse", start=None, end=None,
-    include_fine_dates=True, keep_observed=True, exclude_dates=None, pairs="bracket",
-    pair_tolerance="auto", min_pair_valid=0.3, max_gap=None, bands=None,
+    fine, coarse, *, method="starfm", dates="coarse", start=None,
+    end=None, include_fine_dates=True, keep_observed=True,
+    exclude_dates=None, pairs="bracket", pair_tolerance="auto",
+    min_pair_valid=0.3, max_gap=None, bands=None,
     valid_range=(-0.01, 1.6), chunks=None,
 )
 ```
@@ -696,8 +712,9 @@ plan = zeit.fusion_plan(landsat, modis, method="estarfm", exclude_dates=["2023-0
 <!-- sig: zeit.pansharpen -->
 ```python
 zeit.pansharpen(
-    ms, pan, method="gsa", *, ratio=None, weights=None, intensity_bands=None,
-    kernel=None, gain="regression", nodata="auto", n_jobs=-1,
+    ms, pan, method="gsa", *, ratio=None, weights=None,
+    intensity_bands=None, kernel=None, gain="regression",
+    nodata="auto", n_jobs=-1,
 )
 ```
 
@@ -742,8 +759,10 @@ fused = zeit.pansharpen(l8_ms, l8_b8, "gsa", intensity_bands=["B3", "B4"])   # L
 <!-- sig: zeit.coregister -->
 ```python
 zeit.coregister(
-    cube, reference, *, window_size=256, window_position=None, max_shift=5, max_iter=5,
-    band=None, ref_band=None, resampling="cubic", nodata="auto", min_reliability=None, n_jobs=-1,
+    cube, reference, *, window_size=256, window_position=None,
+    max_shift=5, max_iter=5, band=None, ref_band=None,
+    resampling="cubic", nodata="auto", min_reliability=None,
+    n_jobs=-1,
 )
 ```
 
@@ -794,10 +813,12 @@ good = aligned.sel(time=shifts.index[shifts.success])
 <!-- sig: zeit.coregister_local -->
 ```python
 zeit.coregister_local(
-    cube, reference, *, grid_res=200, window_size=(256, 256), max_shift=5, max_iter=5,
-    min_reliability=60, tie_point_filter_level=3, rs_max_outlier=10, rs_tolerance=2.5,
-    rs_random_state=0, warp="auto", order=None, min_points=5, band=None, ref_band=None,
-    resampling="cubic", nodata="auto", arosics_compat=False, n_jobs=-1,
+    cube, reference, *, grid_res=200, window_size=(256, 256),
+    max_shift=5, max_iter=5, min_reliability=60,
+    tie_point_filter_level=3, rs_max_outlier=10, rs_tolerance=2.5,
+    rs_random_state=0, warp="auto", order=None, min_points=5,
+    band=None, ref_band=None, resampling="cubic", nodata="auto",
+    arosics_compat=False, n_jobs=-1,
 )
 ```
 
@@ -856,13 +877,13 @@ points.attrs["dates"]
 <!-- sig: zeit.level2 -->
 ```python
 zeit.level2(
-    safe, dem=None, *, brdf=True, topography=True, aod=True, adjacency=True,
-    multiple_scattering=True, erase_cloud=False, flags=None, fmask=True, gswo=None,
-    fmask_compat=False, dem_resampling="bilinear", n_jobs=8, merge=None,
-    reference=None, coreg_band=None, coreg_ref_band=None,
-    cloud_buffer=300.0, shadow_buffer=90.0, snow_buffer=30.0,
-    water_vapor=None, max_tier=1, impulse_noise=True,
-    cirrus=True, cirrus_buffer=0.0,
+    safe, dem=None, *, brdf=True, topography=True, aod=True,
+    adjacency=True, multiple_scattering=True, erase_cloud=False,
+    flags=None, fmask=True, gswo=None, fmask_compat=False,
+    dem_resampling="bilinear", n_jobs=8, merge=None, reference=None,
+    coreg_band=None, coreg_ref_band=None, cloud_buffer=300.0,
+    shadow_buffer=90.0, snow_buffer=30.0, water_vapor=None,
+    max_tier=1, impulse_noise=True, cirrus=True, cirrus_buffer=0.0,
 )
 ```
 
@@ -937,9 +958,10 @@ l2 = zeit.level2("S2B_MSIL1C_20230728T132239_N0509_R038_T23LKC_20230728T150149.S
 ```python
 zeit.level2_series(
     tile=None, start=None, end=None, out_dir=None, *, max_cloud=100.0,
-    products=None, dem="glo30", level2_kw=None, mask="force", like=None,
-    resampling="auto", chunks="auto", keep_safe=False, safe_dir=None,
-    n_jobs=8, verbose=True, cube=None, cube_tile=None, cube_resolution=None,
+    products=None, dem="glo30", level2_kw=None, mask="force",
+    like=None, resampling="auto", chunks="auto", keep_safe=False,
+    safe_dir=None, n_jobs=8, verbose=True, cube=None, cube_tile=None,
+    cube_resolution=None,
 )
 ```
 
@@ -979,8 +1001,9 @@ metrics = zeit.temporal_metrics(cube.sel(band=["RED", "NIR"]), ...)
 <!-- sig: zeit.load_level2_series -->
 ```python
 zeit.load_level2_series(
-    out_dir, *, mask="force", like=None, resampling="auto", chunks="auto",
-    products=None, cube=None, cube_tile=None, cube_resolution=None,
+    out_dir, *, mask="force", like=None, resampling="auto",
+    chunks="auto", products=None, cube=None, cube_tile=None,
+    cube_resolution=None,
 )
 ```
 
@@ -1120,8 +1143,7 @@ df = zeit.find_landsat_l1("221071", start="2023-07-01", end="2023-08-31", max_cl
 <!-- sig: zeit.download_landsat_l1 -->
 ```python
 zeit.download_landsat_l1(
-    product, dest=None, *, requester_pays=False, bands=None,
-    n_jobs=4,
+    product, dest=None, *, requester_pays=False, bands=None, n_jobs=4,
 )
 ```
 
@@ -1214,7 +1236,8 @@ qa = xr.where(clear, 0, 4)                       # or as CCDC's Fmask codes (0 c
 ```python
 zeit.parallax_clouds(
     cube, potential, *, variability=None, saturated=None, bright=None,
-    bands=None, scale="auto", nodata="auto", return_cdi=False, n_jobs=-1,
+    bands=None, scale="auto", nodata="auto", return_cdi=False,
+    n_jobs=-1,
 )
 ```
 
@@ -1256,7 +1279,8 @@ cloud = zeit.buffer_mask(cloud, 300)    # FORCE's CLOUD_BUFFER
 <!-- sig: zeit.cloud_displacement_index -->
 ```python
 zeit.cloud_displacement_index(
-    cube, *, potential=None, bands=None, scale="auto", nodata="auto", n_jobs=-1,
+    cube, *, potential=None, bands=None, scale="auto", nodata="auto",
+    n_jobs=-1,
 )
 ```
 
@@ -1267,7 +1291,8 @@ The Cloud Displacement Index of `parallax_clouds` on its own, `float32` `(time, 
 <!-- sig: zeit.buffer_mask -->
 ```python
 zeit.buffer_mask(
-    mask, distance, *, units="m", resolution=None, force=False, n_jobs=-1,
+    mask, distance, *, units="m", resolution=None, force=False,
+    n_jobs=-1,
 )
 ```
 
