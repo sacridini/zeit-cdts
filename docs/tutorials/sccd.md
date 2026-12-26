@@ -220,6 +220,7 @@ january = zeit.predict_synthetic_image(seg, "2025-01-15")
 | `max_segments` | `6` | Segments kept per pixel. |
 | `detection_bands` | Green to SWIR2 | Bands of the test. |
 | `tmask_bands` | Green, SWIR1 | Bands of the Tmask cloud screen at the start of a model. |
+| `causal` | `False` | `True`: each change is decided with only the observations up to the end of its window, as on the day of the alert. |
 | `valid_range` | `(0, 10000)` | Values outside it are not observations. |
 
 All parameters, and the inputs from disk with `chunks`, are in the [API reference](../api/change-detection.md#sccd). In Janus, the same algorithm is the *S-CCD (stochastic CCDC)* tool, with its maps of breaks and of the monitoring state.
@@ -228,6 +229,18 @@ All parameters, and the inputs from disk with `chunks`, are in the [API referenc
 
 - **Mask clouds, and look at the outliers.** The QA band of this stack misses clouds in images of February 2020 and February 2023. S-CCD leaves most such observations out as outliers, but where a real change follows, the break is dated on the cloud. Check the dates where breaks or outliers gather.
 - **Think in observations, not days.** `conse` counts clear observations: with Landsat 8 and 9 every 8 days in the dry season, six of them are six weeks; across a rainy season they can be eight months.
+- **Raise the threshold on dense series.** The defaults suit an image every 8 or 16 days. With about 60 clear observations a year (HLS, Landsat with Sentinel-2), six in a row span a month, and a dry spell passes for a change; each false break also leaves the pixel without a model for a year, blind to real ones. On forest of the Chaco (HLS 2021-2026, half of each pixel cleared by simulation at a known date, `causal=True`):
+
+    | `conse` | `prob_threshold` | False breaks in 17 months, humid / dry Chaco | Clearings found | Confirmed after (days) |
+    | :---: | :---: | :---: | :---: | :---: |
+    | 6 | 0.99 (default) | 65% / 78% | 43% / 52% | 32 / 30 |
+    | 6 | 0.9999 | 29% / 35% | 68% / 64% | 32 / 30 |
+    | 6 | 0.999999 | 11% / 10% | 77% / 64% | 31 / 30 |
+    | 10 | 0.999999 | 4% / 5% | 86% / 61% | 55 / 62 |
+    | 14 | 0.999999 | 2% / 4% | 84% / 59% | 80 / 100 |
+
+    Set `outlier_prob` above `prob_threshold` (here, `0.9999999` with `0.999999`).
+- **Test the alerts on the past.** With `causal=True` a run gives the changes a monitoring system would have confirmed, never revised by later images: try `conse` and `prob_threshold` on past years before monitoring with them.
 - **Read the monitoring state with its magnitude.** A change in progress is a departure, not yet a change of land cover. Its `anomaly_magnitude` (per band) and `anomaly_statistic` say how large it is and in which direction.
 - **Give it time to start.** S-CCD monitors a pixel only once it has a model: 18 clear observations over at least a year, at the start of the series and after every break.
 

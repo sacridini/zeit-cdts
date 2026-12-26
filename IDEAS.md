@@ -6045,6 +6045,32 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
 - **Aceite:** os números de Rondônia nos três casos (lote atual, causal, pyxccd): pixels com o mesmo número de quebras e
   quebras a até uma observação. Hoje o lote tem 85% e 75% contra o pyxccd. Se o causal ficar bem pior, parar e discutir.
   Rondônia fica aqui porque é onde a comparação com o pyxccd já existe; repetir num tile do Chaco.
+- **FEITA (2026-12-26).** O lote dá os mesmos bits de antes. Um teste corta a série em muitas datas: nenhuma quebra confirmada
+  muda no causal (no lote, sim). Rondônia, 4096 pixels (57 observações limpas cada):
+
+  | | lote | causal, fila nova | causal, 1o modelo | causal, sem congelar |
+  |---|---|---|---|---|
+  | mesmo número de quebras que o pyxccd | 85,1% | 84,5% | 84,5% | 84,6% |
+  | quebras do pyxccd a até uma observação | 76,4% | 67,7% | 67,6% | 69,3% |
+  | cortes simulados de 50% achados, Rondônia | 90,9% | 88,9% | 88,9% | 89,8% |
+  | idem, Chaco úmido / seco | 47 / 58% | 43 / 53% | 41 / 53% | 42 / 53% |
+
+  A diferença vem toda do `adj_rmse`: com as ~24 primeiras observações ele sai 6 a 21% maior que com a série inteira (mediana), e o
+  teste fica mais duro. O pyxccd também usa a série inteira, por isso concorda mais com o lote.
+- **Decidido:** o `adj_rmse` vem da fila nova. Empata com os outros e o estado não guarda nada a mais.
+- **Achado: os padrões do S-CCD não servem para séries densas.** No Chaco (~60 observações limpas por ano), 93 a 95% dos pixels de
+  floresta têm quebra sem corte nenhum, no lote e no causal, e cada quebra falsa deixa o pixel um ano sem modelo. Causal, cortes de
+  50% em 1500 pixels, úmido / seco:
+
+  | `conse` | `prob_threshold` | falsas em 17 meses | cortes achados | confirmado em (dias) |
+  |---|---|---|---|---|
+  | 6 | 0,99 (padrão) | 65 / 78% | 43 / 52% | 32 / 30 |
+  | 6 | 0,999999 | 11 / 10% | 77 / 64% | 31 / 30 |
+  | 10 | 0,999999 | 4 / 5% | 86 / 61% | 55 / 62 |
+  | 14 | 0,999999 | 2 / 4% | 84 / 59% | 80 / 100 |
+
+  Os padrões do `sccd` ficam (são os do artigo); a tabela está no tutorial. A 34e precisa de padrões próprios no `zeit.monitor`.
+  A janela de 80 dias do artigo equivale aqui a `conse` 14.
 
 **34e: o S-CCD com estado** (`sccd.rs` e `method="sccd"`)
 

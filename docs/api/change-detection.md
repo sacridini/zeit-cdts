@@ -394,7 +394,7 @@ px[["t_start", "t_end", "t_break"]].to_dataframe().dropna(subset=["t_start"])
 zeit.sccd(
     data, *, qa=None, dates=None, bands=None, max_segments=6, conse=6,
     prob_threshold=0.99, outlier_prob=0.99999, max_angle=30.0,
-    detection_bands=None, tmask_bands=None,
+    detection_bands=None, tmask_bands=None, causal=False,
     valid_range=(0.0, 10000.0), nodata="auto", scale=None, chunks=None,
     n_jobs=-1,
 )
@@ -403,6 +403,8 @@ zeit.sccd(
 Stochastic Continuous Change Detection (S-CCD; Ye, Rogan, Zhu & Eastman 2021, *Remote Sensing of Environment* 252:112167): CCDC whose harmonic model, once fitted on the first stable observations, is a state-space model that a Kalman filter updates at every new observation instead of refitting it. The trend and the seasons drift a little from one observation to the next, so the model follows slow changes, and a new image costs one update per pixel: on long series it runs about ten times faster than [`ccdc`](#ccdc). It also returns the near-real-time state of every pixel: how many of its latest observations already depart from the model, before `conse` of them confirm a change. Written from the paper; checked against pyxccd, the authors' implementation (see [fidelity](../benchmarks/fidelity.md)). It takes the inputs of [`ccdc`](#ccdc) (the same `data` table, surface reflectance × 10,000, Fmask `qa`); all parameters but `data` are keyword-only.
 
 A change is `conse` consecutive observations whose departures from the model, standardized by each band's RMSE (no less than the median absolute difference of consecutive observations), have a squared norm above `chi2inv(prob_threshold, detection bands)` in every one, and point the same way: their mean angle to the median departure is below `max_angle`. A single observation beyond `chi2inv(outlier_prob, …)` is left out as noise.
+
+**Causal mode.** The default takes two numbers from the whole series: the share of clear observations (a pixel needs a quarter) and the floor of the RMSE, the median difference between consecutive observations. A new image can therefore alter an old decision. With `causal=True` both come from what was known when each model started, and the floor stays the same while the model lasts. Run on the past, it shows which alerts would have come and when (each is confirmed at the `conse`-th clear observation from `t_break`), which is how to choose `conse` and `prob_threshold` for a [dense series](../tutorials/sccd.md#good-practice). It costs a little accuracy: on Rondônia, 84.5% of the pixels have as many breaks as pyxccd's (85.1% by default), and 89% of simulated clearings of half a pixel are found (91%).
 
 <div class="params" markdown>
 
@@ -419,6 +421,7 @@ A change is `conse` consecutive observations whose departures from the model, st
 | `max_angle` | `float` | `30.0` | Largest mean angle (degrees) of the peek window's departures to their median: departures that point every way are noise, not a change. |
 | `detection_bands` | list of `str` or `int` | `None` | Bands of the change test. Default: Green to SWIR2 (with 6 bands or more; else all). |
 | `tmask_bands` | list of `str` or `int` | `None` | Bands of the Tmask cloud screen. Default: Green and SWIR1. |
+| `causal` | `bool` | `False` | `True`: decide every change with only the observations up to the end of its peek window, as a monitoring system would have on that day. Later images never alter a confirmed change. See below. |
 | `valid_range` | `tuple` | `(0.0, 10000.0)` | Valid range of the values. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN, as [`ccdc`](#ccdc). A date with any band NaN is no observation. |
 | `scale` | `float`, `"auto"` or `None` | `None` | The units of the bands, as [`ccdc`](#ccdc): `None`/`10000` reflectance × 10,000; `1` reflectance 0-1; `"auto"` tells them. |

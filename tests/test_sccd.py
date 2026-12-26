@@ -225,6 +225,36 @@ def test_agrees_with_pyxccd_on_rondonia():
     assert np.mean(ds.n_anomalies.isel(y=0).values[both] == f["anomaly_conse"][both]) > 0.75
 
 
+def test_causal_alerts_are_never_taken_back():
+    """On the Rondonia pixels: a causal run up to any date has the changes of the whole series' confirmed by then,
+    with the same values; the batch does not, and the causal mode agrees with pyxccd almost as much."""
+    f = np.load(PYXCCD)
+    dates, values, qa = f["dates"], f["values"].astype(float), f["qa"]
+    seen = (qa != 255).any(axis=0)
+    dates, values, qa = dates[seen], values[:, :, seen], qa[:, seen]
+    cube = xr.DataArray(values.transpose(2, 1, 0)[:, :, None, :], dims=("time", "band", "y", "x"),
+                        coords={"time": [pd.Timestamp.fromordinal(int(d)) for d in dates], "band": BANDS})
+
+    def run(n, causal):
+        ds = zeit.sccd(cube[:n], qa=qa.T[:n, None, :], nodata=None, causal=causal, n_jobs=2)
+        closed = ds.t_break.notnull().values
+        return closed, ds.t_break.values, np.where(closed[:, None], ds.magnitude.values, 0)
+
+    changed = {}
+    for causal in (True, False):
+        whole = run(len(dates), causal)
+        assert whole[0].sum() > 80
+        changed[causal] = 0
+        for n in range(26, len(dates), 5):
+            closed, breaks, magnitude = run(n, causal)
+            same = (breaks == whole[1]) & (magnitude == whole[2]).all(axis=1)
+            changed[causal] += int((closed & ~same).sum())
+    assert changed[True] == 0 and changed[False] > 0
+    ds = zeit.sccd(cube, qa=qa.T[:, None, :], nodata=None, causal=True)
+    assert np.mean(ds.n_breaks.isel(y=0).values == f["n_breaks"]) > 0.8
+    assert ds.attrs["causal"] == 1 and zeit.sccd(cube, qa=qa.T[:, None, :], nodata=None).attrs["causal"] == 0
+
+
 def test_dataframe_with_a_named_index():
     """A pixel's DataFrame whose dates index has a name (df.index.name = 'date'), for sccd and ccdc alike."""
     dates = pd.date_range("2015-01-01", periods=60, freq="16D")

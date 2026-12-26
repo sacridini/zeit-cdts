@@ -38,6 +38,7 @@ def sccd(
     max_angle: float = 30.0,
     detection_bands: Optional[Sequence[Union[str, int]]] = None,
     tmask_bands: Optional[Sequence[Union[str, int]]] = None,
+    causal: bool = False,
     valid_range: tuple = (0.0, 10000.0),
     nodata: Union[float, str, None] = "auto",
     scale: Union[float, str, None] = None,
@@ -78,6 +79,14 @@ def sccd(
     detection_bands, tmask_bands
         Bands of the change test (default Green..SWIR2 with 6 bands or more) and of Tmask
         (default Green, SWIR1), by name or 0-based position.
+    causal
+        Decide every change with only the observations up to the end of its peek window, as a
+        monitoring system would have on that day: later images never change a confirmed change.
+        Run on the past, it shows which alerts would have come, and when, which is how to choose
+        ``conse`` and ``prob_threshold``. The default (``False``) takes two numbers from the whole
+        series, the share of clear observations and the floor of the RMSE (the median difference
+        between consecutive observations); ``True`` takes them from what was known when each
+        model started. A change is confirmed at the ``conse``-th observation from ``t_break``.
     valid_range
         Values outside it (exclusive) are not observations.
     n_jobs
@@ -138,7 +147,7 @@ def sccd(
         max_angle=float(max_angle),
         detection_bands=_band_indices(detection_bands, names, "detection_bands"),
         tmask_bands=_band_indices(tmask_bands, names, "tmask_bands"),
-        valid_min=float(valid_range[0]), valid_max=float(valid_range[1]),
+        valid_min=float(valid_range[0]), valid_max=float(valid_range[1]), causal=bool(causal),
     )
     days = ordinal_days(cube.time.values).astype(np.int32)
     sentinels = _missing_values(cube, nodata)
@@ -252,6 +261,7 @@ def _to_dataset(out: Any, cube: xr.DataArray, names: list, max_segments: int, pe
             if name in cube.coords:
                 coords[name] = cube.coords[name]
     attrs = {k: (list(v) if isinstance(v, (tuple, list)) else v) for k, v in params.items() if v is not None}
+    attrs["causal"] = int(params["causal"])  # netCDF has no boolean attribute
     attrs.update(algorithm="S-CCD", threshold=threshold, time_axis="ordinal day + 366 (MATLAB datenum)",
                  status_codes=", ".join(f"{i} {s}" for i, s in enumerate(STATUS)),
                  nrt_modes=", ".join(f"{i} {s}" for i, s in enumerate(MODES)),

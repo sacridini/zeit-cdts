@@ -51,6 +51,13 @@
 //!    series the last `conse` observations are not in the model, and the near-real-time state
 //!    says how many of the latest ones are anomalous.
 //!
+//! Two numbers of the batch come from the whole series, so a new observation may change an old
+//! decision: the share of clear observations (1) and the adjusted RMSE (5). With `causal` they are
+//! those of the observations up to the end of the window examined: a model starts once a quarter of
+//! the observations so far are clear, and its adjusted RMSE is that of its own queue (since the
+//! start or the last change), frozen while it lasts. Of the alternatives, keeping the first model's
+//! or updating it at every observation, neither was clearly better (Rondonia and the Chaco).
+//!
 //! Dates are the Python ordinal days of `ccdc.rs`; the coefficients are on CCDC's time axis
 //! (MATLAB datenum, ordinal + 366; c1 per day).
 
@@ -88,6 +95,9 @@ pub struct Params {
     /// Valid range of the values (exclusive).
     pub valid_min: f64,
     pub valid_max: f64,
+    /// Decide each change with the observations up to the end of its peek window only, so that later ones never
+    /// change it: the clear share and the adjusted RMSE are those known when a model starts, not the whole series'.
+    pub causal: bool,
 }
 
 impl Default for Params {
@@ -101,6 +111,7 @@ impl Default for Params {
             tmask_bands: Vec::new(),
             valid_min: 0.0,
             valid_max: 10000.0,
+            causal: false,
         }
     }
 }
@@ -514,6 +525,8 @@ fn fit_pixel(s: &Series, c: &Ctx, p: &Params, mut trace: Option<&mut Trace>) -> 
 
     let mut idclr = vec![false; num_t];
     let (mut n_clr, mut n_all) = (0i32, 0i32);
+    let causal = p.causal;
+    let mut seen = Vec::with_capacity(if causal { num_t } else { 0 }); // (clear, all) up to each date
     for t in 0..num_t {
         let mut ok = true;
         for b in 0..nb {
@@ -523,7 +536,11 @@ fn fit_pixel(s: &Series, c: &Ctx, p: &Params, mut trace: Option<&mut Trace>) -> 
         idclr[t] = ok && s.qa[t] < 2;
         n_clr += (s.qa[t] < 2) as i32;
         n_all += (s.qa[t] < 255) as i32;
+        if causal {
+            seen.push((n_clr, n_all));
+        }
     }
+    let cloudy = |(clr, all): (i32, i32)| (clr as f64) / (all as f64) < T_CLR;
     let mut d: Vec<usize> = (0..num_t).filter(|&t| idclr[t]).collect();
     if let Some(&last) = d.last() {
         mon.last_date = s.sdate[last] as i32;
@@ -533,7 +550,7 @@ fn fit_pixel(s: &Series, c: &Ctx, p: &Params, mut trace: Option<&mut Trace>) -> 
             tr.status[r] = status::QUEUE;
         }
     }
-    if n_all == 0 || d.is_empty() || (n_clr as f64) / (n_all as f64) < T_CLR {
+    if n_all == 0 || d.is_empty() || (!causal && cloudy((n_clr, n_all))) {
         return Ok((segs, mon));
     }
 
@@ -562,12 +579,18 @@ fn fit_pixel(s: &Series, c: &Ctx, p: &Params, mut trace: Option<&mut Trace>) -> 
 
     let mut adj_rmse = vec![0.0; nb];
     let mut diffs = Vec::with_capacity(d.len());
-    for b in 0..nb {
-        diffs.clear();
-        for i in 2..=d.len() as i32 {
-            diffs.push((y(&d, i, b) - y(&d, i - 1, b)).abs());
+    // the median absolute difference of the consecutive observations `of` the series
+    let mut set_adj_rmse = |adj_rmse: &mut [f64], of: &[usize]| {
+        for b in 0..nb {
+            diffs.clear();
+            for w in of.windows(2) {
+                diffs.push((s.line[w[1] * nb + b] - s.line[w[0] * nb + b]).abs());
+            }
+            adj_rmse[b] = if diffs.is_empty() { 0.0 } else { median_of(&diffs) };
         }
-        adj_rmse[b] = if diffs.is_empty() { 0.0 } else { median_of(&diffs) };
+    };
+    if !causal {
+        set_adj_rmse(&mut adj_rmse, &d);
     }
 
     let mut m = Models::new(nb);
@@ -596,6 +619,21 @@ fn fit_pixel(s: &Series, c: &Ctx, p: &Params, mut trace: Option<&mut Trace>) -> 
             if i_span < N_MIN || time_span < MINI_YRS {
                 i += 1;
                 continue;
+            }
+            if causal {
+                // what a run that ends at observation i + conse knows
+                let known = (i + conse) as usize;
+                if cloudy(seen[d[known - 1]]) {
+                    i += 1;
+                    continue;
+                }
+                // the adjusted RMSE of the queue: from the start or the last change, frozen while the model lasts
+                let first = if n_fc == 0 {
+                    1
+                } else {
+                    first_at_or_after(&d, last_break)
+                };
+                set_adj_rmse(&mut adj_rmse, &d[(first - 1) as usize..known]);
             }
             // Tmask over i_start .. i + conse
             let bl = auto_tmask(
@@ -808,6 +846,9 @@ fn fit_pixel(s: &Series, c: &Ctx, p: &Params, mut trace: Option<&mut Trace>) -> 
         segs.push(seg);
         mon.mode = 1;
     } else {
+        if causal && n_fc == 0 && cloudy((n_clr, n_all)) {
+            return Ok((segs, mon));
+        }
         mon.mode = 2;
         mon.n_queue = (len - i_start + 1).max(0);
     }
@@ -1039,6 +1080,56 @@ mod tests {
         assert_eq!(breaks, vec![dates[120]], "{:?}", r.segments);
         assert_eq!(r.monitor.mode, 1);
         assert_eq!(r.trace.status[120], status::BREAK);
+    }
+
+    #[test]
+    fn a_causal_run_never_takes_a_change_back() {
+        // noisy series (much more in the end, which raises the RMSE of the batch), a step and clouds: what a run
+        // up to any date has closed stays as it is
+        let mut state = 12345u64;
+        let mut noise = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) % 1000) as f64 / 1000.0 - 0.5
+        };
+        let (mut closed, mut batch_differs) = (0, 0);
+        for k in 0..12 {
+            let (dates, mut bands, mut qa) = pixel(160, Some(60 + 3 * k));
+            for t in 0..160 {
+                let end = if t < 100 { 1.0 } else { 8.0 };
+                let common = noise() * 40.0 * k as f64 * end;
+                for b in &mut bands {
+                    b[t] += common + noise() * 20.0 * k as f64;
+                    if t >= 60 + 3 * k {
+                        b[t] -= 650.0; // a smaller step, near the threshold
+                    }
+                }
+                if noise() > 0.0 && (k % 3 > 0 || t < 90) {
+                    qa[t] = 4;
+                }
+            }
+            for causal in [false, true] {
+                let p = Params {
+                    causal,
+                    ..Params::default()
+                };
+                let whole: Vec<Segment> = sccd(&dates, &bands, &qa, &p).unwrap().segments;
+                for n in 1..160 {
+                    let cut: Vec<Vec<f64>> = bands.iter().map(|b| b[..n].to_vec()).collect();
+                    let part = sccd(&dates[..n], &cut, &qa[..n], &p).unwrap().segments;
+                    let done: Vec<&Segment> = part.iter().filter(|s| s.t_break > 0).collect();
+                    let same = done.len() <= whole.len() && done.iter().zip(&whole).all(|(a, b)| **a == *b);
+                    if !causal {
+                        batch_differs += !same as i32;
+                    } else {
+                        assert!(same, "series {k}, causal {causal}, {n} dates");
+                        closed += done.len();
+                    }
+                }
+            }
+        }
+        assert!(closed > 100 && batch_differs > 0, "{closed} {batch_differs}");
     }
 
     #[test]

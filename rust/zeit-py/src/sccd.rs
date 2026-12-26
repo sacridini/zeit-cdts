@@ -18,6 +18,7 @@ fn params(
     tmask_bands: Option<Vec<i32>>,
     valid_min: f64,
     valid_max: f64,
+    causal: bool,
 ) -> PyResult<Params> {
     if conse < 1 {
         return Err(PyValueError::new_err(format!("conse must be at least 1, got {conse}")));
@@ -36,6 +37,7 @@ fn params(
         tmask_bands: tmask_bands.unwrap_or_default(),
         valid_min,
         valid_max,
+        causal,
     })
 }
 
@@ -47,7 +49,8 @@ fn params(
 /// change threshold.
 #[pyfunction]
 #[pyo3(signature = (dates, values, qa, conse = 6, prob_threshold = 0.99, outlier_prob = 0.99999, max_angle = 30.0,
-                    detection_bands = None, tmask_bands = None, valid_min = 0.0, valid_max = 10000.0))]
+                    detection_bands = None, tmask_bands = None, valid_min = 0.0, valid_max = 10000.0,
+                    causal = false))]
 #[allow(clippy::too_many_arguments)]
 fn sccd_pixel<'py>(
     py: Python<'py>,
@@ -62,6 +65,7 @@ fn sccd_pixel<'py>(
     tmask_bands: Option<Vec<i32>>,
     valid_min: f64,
     valid_max: f64,
+    causal: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let p = params(
         conse,
@@ -72,6 +76,7 @@ fn sccd_pixel<'py>(
         tmask_bands,
         valid_min,
         valid_max,
+        causal,
     )?;
     let dates: Vec<i32> = dates.as_array().to_vec();
     let qa: Vec<i32> = qa.as_array().to_vec();
@@ -131,7 +136,7 @@ fn sccd_pixel<'py>(
 #[pyfunction]
 #[pyo3(signature = (values_array, qa_array, dates_array, conse = 6, prob_threshold = 0.99, outlier_prob = 0.99999,
                     max_angle = 30.0, detection_bands = None, tmask_bands = None, valid_min = 0.0,
-                    valid_max = 10000.0, max_segments = 6, n_jobs = -1))]
+                    valid_max = 10000.0, max_segments = 6, n_jobs = -1, causal = false))]
 #[allow(clippy::too_many_arguments)]
 fn sccd_batch<'py>(
     py: Python<'py>,
@@ -148,6 +153,7 @@ fn sccd_batch<'py>(
     valid_max: f64,
     max_segments: i32,
     n_jobs: i32,
+    causal: bool,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
     let p = params(
         conse,
@@ -158,6 +164,7 @@ fn sccd_batch<'py>(
         tmask_bands,
         valid_min,
         valid_max,
+        causal,
     )?;
     let view = values_array.as_array();
     if view.ndim() != 4 {
@@ -190,7 +197,17 @@ fn sccd_batch<'py>(
 #[pyfunction]
 #[pyo3(signature = (n_bands, prob_threshold = 0.99, detection_bands = None))]
 fn threshold(n_bands: usize, prob_threshold: f64, detection_bands: Option<Vec<i32>>) -> PyResult<f64> {
-    let p = params(6, prob_threshold, 0.99999, 30.0, detection_bands, None, 0.0, 10000.0)?;
+    let p = params(
+        6,
+        prob_threshold,
+        0.99999,
+        30.0,
+        detection_bands,
+        None,
+        0.0,
+        10000.0,
+        false,
+    )?;
     sccd::threshold(&p, n_bands).map_err(PyValueError::new_err)
 }
 
