@@ -5992,6 +5992,19 @@ estado/20LKP/
   monitor: `zeit.spatial_normalize(cube, *, window, percentile=95, mask=None, method="difference" | "ratio", min_valid=...)`.
   A referência é um percentil alto dos pixels limpos da máscara dentro da janela. Alto, para continuar sendo de floresta
   mesmo com parte da janela já desmatada.
+- **Uma segunda forma, por região e tipo de floresta** (pedida em 2026-12-26): em cada data, a média e o desvio dos pixels
+  limpos de cada classe da máscara (mata densa, arbustiva...) numa região de dezenas de km, e o pixel vira um z-score. É a
+  ideia de Jaggy et al. (2026), que padronizam por tile de 35 km, com coníferas e folhosas separadas. Contra a janela por
+  pixel: muito mais barata, aguenta desmates grandes e não mistura tipos de floresta; mas perde variações locais, como uma
+  chuva isolada, e pode deixar degraus entre regiões e herdar os erros do mapa de tipos.
+  - Na API, um `classes=` (mapa de tipos) e um `region=` no lugar do `window=`; a forma exata, ao escrever. O `classes=`
+    serve também à janela.
+  - Média e desvio são puxados pela área já desmatada: comparar com a mediana e o MAD.
+- **O índice de perturbação** (DI, Healey et al. 2005): brilho menos verdor e umidade do tasseled cap, cada um padronizado
+  pela floresta da região. Junta todas as bandas num número só, que é o que o EWMACD aceita. O `zeit.tasseled_cap` já dá os
+  três componentes; a padronização é a do item acima, então não pede função nova, só um exemplo. O `"disturbance"` que ele
+  também dá é o `TC-DI` do FORCE, **sem** a padronização: não é este índice. **O sinal é o contrário do
+  NDVI:** a perda **aumenta** o DI, e o EWMACD a daria como ganho. Usar o DI com o sinal trocado.
 - **Sem estado:** cada data é tratada sozinha, então o modo contínuo dá o mesmo que o lote sem nada a mais. A janela, o
   percentil e a máscara entram no manifesto, e uma atualização com outros é erro.
 - **Não serve ao S-CCD como está:** a diferença sai do `valid_range` e da escala de reflectância que ele espera.
@@ -6009,7 +6022,19 @@ estado/20LKP/
   comparação com ela em caixa-preta.
 - **O experimento que decide se ela vale:** `ewmacd` com e sem a normalização, em tiles do Chaco seco e do úmido, num ano de
   seca forte. Contar os falsos alertas, as mudanças perdidas (separando os desmates grandes) e o atraso, com janelas de 1, 3
-  e 5 km e percentis 50, 90 e 95. Roda com o `ewmacd` em lote, sem esperar o `zeit.monitor`. O padrão sai desses números.
+  e 5 km e percentis 50, 90 e 95, e com a forma por região, com e sem os tipos de floresta. Em três índices: NDVI, NBR e o
+  DI (este só na forma por região, que faz parte dele). Roda com o `ewmacd` em lote, sem esperar o `zeit.monitor`. O padrão
+  sai desses números.
+
+- **Referência: Jaggy et al. (2026)**, *Towards a near real-time remote sensing monitoring system of forest canopy cover loss
+  in Bavaria, Germany*, Forestry 99(2), cpag022, doi:10.1093/forestry/cpag022 (CC BY 4.0). A Baviera inteira a 10 m, com
+  Sentinel-2 e Landsat em composições de 15 dias, o DI, um limiar de 3 desvios contra o histórico do pixel e 6 datas
+  seguidas para confirmar. Acurácia global de 0,85 em 1.042 pontos, com ~26% de comissão e ~10% de omissão na classe de
+  perda; o atraso da detecção não foi avaliado.
+  - **Lido só em parte:** métodos e números vieram de um resumo automático da página. Conferir no original e no suplemento
+    antes de implementar ou citar.
+  - Não se copia o detector (limiar por data; o EWMACD acumula desvios pequenos) nem as composições de 15 dias (seis seguidas
+    são uns três meses até confirmar). E é floresta temperada: os números não valem como expectativa para o Chaco.
 
 ### O que não entra
 
