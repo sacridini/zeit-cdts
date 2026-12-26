@@ -151,6 +151,7 @@ nav:
           - BFAST: tutorials/bfast.md
           - BFAST Monitor: tutorials/bfast_monitor.md
           - EWMACD: tutorials/ewmacd.md
+          - Continuous Monitoring: tutorials/monitoring.md
           - BFAST Lite: tutorials/bfast_lite.md
           - BEAST: tutorials/beast.md
           - Forest Degradation (CODED): tutorials/coded.md

@@ -5977,7 +5977,7 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
 - **Fica para a 34c:** guardar a lista de datas usadas (o motor não reconhece a repetição de uma data toda nublada), gravar e
   conferir os parâmetros (o estado não os carrega) e evitar a cópia do estado, que pesa quando entra uma data só.
 
-**34c: `zeit.monitor`, o disco e os alertas** (`zeit/_monitor.py`, só com o EWMACD)
+**34c: `zeit.monitor`, o disco e os alertas** (`zeit/_monitor.py`, só com o EWMACD) — **Feito** (2026-12-26)
 
 - `Monitor`, `open_monitor`, o formato em disco, as regras das datas e o mapa de alertas descritos acima.
 - `extract_events` aceita o mapa de alertas, para comparar com os outros algoritmos no `agreement`.
@@ -5986,8 +5986,8 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
   máscara diferentes dão erro; um bloco sem dado novo não é lido nem gravado (contado no teste); o pico de memória é o
   mesmo num tile e em quatro vezes a área dele.
 
-**O que foi feito até aqui** (2026-12-26): `zeit.monitor`, `open_monitor` e `Monitor` em memória e em disco, `extract_events`, a CLI
-(`zeit monitor start`, `update` e `status`) e a API na documentação. Falta o tutorial.
+**O que foi feito** (2026-12-26): `zeit.monitor`, `open_monitor` e `Monitor` em memória e em disco, `extract_events`, a CLI
+(`zeit monitor start`, `update` e `status`) a API e o tutorial.
 - **Em dado real** (dois tiles do Chaco, 1536 × 1536, 14 datas uma a uma, a pasta reaberta a cada uma, 3 processos mortos no meio
   de cada): igual ao cálculo de uma vez em memória e sem diferença do `zeit.ewmacd`; ~0,3 s por atualização com a leitura.
 - **Fuga do plano:** a grade é um `.npz`, os blocos do modelo também levam o número da geração, e os alertas de um monitor em
@@ -6016,6 +6016,24 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
 
   O corte é confirmado na 3a observação limpa (mediana), como as outras perdas. Os 92% do seco são o treino de 4 meses: a floresta
   perdeu as folhas num período que o modelo não viu. O tutorial precisa de anos de treino.
+
+- **Imagens do mesmo dia** (Landsat e Sentinel-2 no HLS) contam como uma observação, a média das limpas.
+- **Cena real do tutorial:** Chaco seco do Paraguai (Boquerón), janela HLS de 12 km, um bloco de ~500 ha derrubado em faixas de
+  abril a setembro de 2026. Treino de 2023 a 2025, 2026 data por data; floresta do WorldCover 2021. O bloco vem do próprio NDVI:
+  não é validação independente.
+
+  | | bloco confirmado | resto da floresta, no fim | resto, em algum momento |
+  |---|---|---|---|
+  | padrão | 100% | 1,4% | 24,6% |
+  | `sigmas=4` | 100% | 0,9% | 11,9% |
+  | `sigmas=4, persistence=5` | 99,8% | 0,8% | 8,2% |
+  | `sigmas=5, persistence=5` | 99,2% | 0,5% | 4,3% |
+
+  79% dos alertas passageiros começam de abril a setembro (58% em abril): a floresta perde folhas em datas diferentes a cada ano.
+  É a linha de base da 34i, que tem de baixar a última coluna sem perder o bloco nem atrasar a confirmação.
+- **Consertado no caminho:** `build_time_series` com L30 e S30 dava erro quando só um deles não tinha imagem no período.
+- **Fica para a 34g:** a validação com amostra interpretada e o OPERA DIST-ALERT como comparação. O mkdocs não está instalado aqui,
+  então o build estrito do site não foi rodado.
 
 **34d: o S-CCD causal** (`zeit.sccd(..., causal=False)`)
 

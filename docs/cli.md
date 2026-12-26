@@ -721,7 +721,7 @@ zeit monitor update state/20LKP ndvi_since.tif --at 2026-09-20
 zeit monitor status state/20LKP      # parameters, grid, last date, generations kept
 ```
 
-The inputs are rasters with one band per date, the dates in the band names (as `save_raster` writes them), one image per day. Dates already used are ignored, so running the same command twice changes nothing. The alerts written with `--alerts` are the variables of [`monitor`](api/change-detection.md#monitor) (`alert`: 0 none, 1 provisional, 2 confirmed, 3 recovered, 255 no model), one GeoTIFF per variable in a folder, or one `.tif` of all. The summary counts the pixels with a new, provisional, confirmed or recovered alert, in hectares too when the CRS is projected in metres. Only one process writes a folder at a time. Images are often published days after the overpass (HLS usually about 1.5 days), so leave some slack, or keep more generations.
+The inputs are rasters with one band per date, the dates in the band names (as `save_raster` writes them). The images of one day count as one observation. Dates already used are ignored, so running the same command twice changes nothing. The alerts written with `--alerts` are the variables of [`monitor`](api/change-detection.md#monitor) (`alert`: 0 none, 1 provisional, 2 confirmed, 3 recovered, 255 no model), one GeoTIFF per variable in a folder, or one `.tif` of all. The summary counts the pixels with a new, provisional, confirmed or recovered alert, in hectares too when the CRS is projected in metres. Only one process writes a folder at a time. Images are often published days after the overpass (HLS usually about 1.5 days), so leave some slack, or keep more generations.
 
 `start` takes:
 

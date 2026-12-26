@@ -209,7 +209,7 @@ def monitor(
 
     def train(task: tuple, threads: int) -> Tuple[Columns, Columns]:
         key, ys, xs = task
-        values = _prepare(_values(cube, ys, xs, mask_values[ys, xs]), images, params)
+        values = _prepare(_values(cube, ys, xs, mask_values[ys, xs], threads), images, params)
         return _train(values, years, doys, days, params, threads)
 
     mon._fill(store, overwrite, train, len(images))
@@ -445,7 +445,7 @@ class Monitor:
                 entry, inside = self._blocks[key], mask[ys, xs]
                 if not entry["modelled"]:
                     return None
-                values = _prepare(_values(cube, ys, xs, inside), images, params)
+                values = _prepare(_values(cube, ys, xs, inside, threads), images, params)
                 if not np.isfinite(values).any():  # a date left out of the chart writes nothing
                     return None
                 part = _advance(store.load(entry["model"]), store.load(entry["state"]), self._monitor_start,
@@ -654,25 +654,30 @@ def _positions(inside: np.ndarray) -> Optional[np.ndarray]:
     return None if inside.all() else np.flatnonzero(inside)
 
 
-def _values(cube: xr.DataArray, ys: slice, xs: slice, inside: np.ndarray) -> np.ndarray:
-    """(pixels of the mask, dates) of one block; only the block is read."""
+def _values(cube: xr.DataArray, ys: slice, xs: slice, inside: np.ndarray, threads: int) -> np.ndarray:
+    """(pixels of the mask, dates) of one block; only the block is read, its images on ``threads``."""
     block = cube.isel(y=ys, x=xs)
-    data = block.data.compute(scheduler="synchronous") if block.chunks is not None else block.values
+    if block.chunks is None:
+        data = block.values
+    elif threads > 1:
+        data = block.data.compute(scheduler="threads", num_workers=threads)
+    else:
+        data = block.data.compute(scheduler="synchronous")
     data = np.asarray(data, dtype=np.float64)
     flat = data.reshape(len(data), inside.size)
     return np.ascontiguousarray((flat if inside.all() else flat[:, inside.ravel()]).T)
 
 
 def _each(tasks: list, function: Any, n_jobs: int, size: int, n_dates: int) -> list:
-    """``function(task, threads)`` of every block, in order: several at once with the core on one
-    thread each, as many as their values fit in ``MEMORY``; else one after the other with the
-    core on all the threads. After an error nothing else starts."""
+    """``function(task, threads)`` of every block, in order: several at once, as many as their
+    values fit in ``MEMORY``, which share the threads (fewer blocks than threads: each reads and
+    computes on several). After an error nothing else starts."""
     threads = resolve(n_jobs)
     workers = min(threads, len(tasks), max(1, MEMORY // (size * size * max(n_dates, 1) * 8)))
     if workers <= 1:
         return [function(task, threads) for task in tasks]
     with ThreadPoolExecutor(workers) as pool:
-        futures = [pool.submit(function, task, 1) for task in tasks]
+        futures = [pool.submit(function, task, threads // workers) for task in tasks]
         try:
             for future in as_completed(futures):
                 future.result()

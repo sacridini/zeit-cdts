@@ -143,7 +143,7 @@ px = zeit.ewmacd(values, train_end=2017, dates=dates)
 !!! note "About this implementation"
     The flags are those of Brooks' EWMACD v1.3.0 R script, the paper's own; Earth Engine has the method as `ee.Algorithms.TemporalSegmentation.Ewmacd`. With `persistence=1` they were checked date by date on synthetic series and on 400 pixels of the sample data used here. With more persistence, the first disturbance is the same, and a few later dates differ where the script, which means to keep the previous lasting state, reads another date's flag. Values not above `low` are missing from the start, whereas the script still fits them in its first regression. On 10,000 pixels and 71 dates, the script takes 2.8 s, and Zeit 55 ms on one thread and 7 ms on 19. See [Against the Original Implementations](../benchmarks/vs-originals.md).
 
-For a regular series and a statistical test of the break, see [BFAST Monitor](bfast_monitor.md). For degradation in the tropics from the fractions of each observation, see [CODED](coded.md).
+To go on with new images from a saved state, without reading the series again, see [Continuous monitoring](monitoring.md). For a regular series and a statistical test of the break, see [BFAST Monitor](bfast_monitor.md). For degradation in the tropics from the fractions of each observation, see [CODED](coded.md).
 
 ## References
 

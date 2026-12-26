@@ -454,3 +454,20 @@ def test_hls_landsat_and_sentinel2_by_role(monkeypatch):
     import zeit
     with pytest.raises(ValueError, match="already bandpass-adjusted"):
         zeit.bandpass_adjust(cube.sel(band=["red", "nir"]), sensor="sentinel-2a")
+
+
+def test_hls_when_one_product_has_no_image():
+    from zeit.cube import _parts_with_images
+
+    def none():
+        raise ValueError("No images found for the given criteria.")
+
+    def broken():
+        raise ValueError("another problem")
+
+    assert _parts_with_images([lambda: "l30", none]) == ["l30"]
+    assert _parts_with_images([lambda: "l30", lambda: "s30"]) == ["l30", "s30"]
+    with pytest.raises(ValueError, match="No images found"):
+        _parts_with_images([none, none])
+    with pytest.raises(ValueError, match="another problem"):
+        _parts_with_images([lambda: "l30", broken])

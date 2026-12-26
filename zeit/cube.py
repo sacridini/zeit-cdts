@@ -10,7 +10,7 @@ STAC_CATALOGS = {
     "brazil_data_cube": "https://data.inpe.br/bdc/stac/v1/"
 }
 
-from typing import List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, List, Mapping, Optional, Sequence, Tuple, Union
 import xarray as xr
 
 import concurrent.futures
@@ -816,6 +816,22 @@ def _snap_to_lattice(bounds, lattice: Tuple[float, float], resolution: float) ->
             math.ceil((maxy - ly) / resolution - eps) * resolution + ly)
 
 
+def _parts_with_images(parts: List[Any]) -> List[xr.DataArray]:
+    """The cubes that ``parts`` build, without the collections that have no image in the period (a
+    few weeks may have Landsat alone); an error when none has."""
+    cubes = []
+    for build in parts:
+        try:
+            cubes.append(build())
+        except ValueError as e:
+            if "No images found" not in str(e):
+                raise
+            missing = e
+    if not cubes:
+        raise missing
+    return cubes
+
+
 def build_time_series(
     source: str = "earth_search",
     collection: Union[str, List[str]] = "sentinel-2-l2a", 
@@ -851,7 +867,8 @@ def build_time_series(
     source: A string from STAC_CATALOGS or a custom STAC API URL.
     collection: The dataset collection ID (e.g., "sentinel-2-l2a", "CBERS4A_WFI_L4_SR"). For
         HLS (Harmonized Landsat Sentinel-2: "hls2-l30", "hls2-s30" on Planetary Computer),
-        a list of both builds each and joins them into one series sorted by time.
+        a list of both builds each and joins them into one series sorted by time (one alone when
+        the other has no image in the period).
     bbox: [minx, miny, maxx, maxy] in WGS84 (EPSG:4326).
     vector_path: Path to a shapefile or geojson to derive the bounding box.
     tiles: List of specific MGRS/WRS tiles to fetch (e.g., ["20LKP"]). Not for Sentinel-1, which has no tiling
@@ -969,14 +986,14 @@ def build_time_series(
             added_blue = "blue" not in bands
             added_qa = bool(apply_cloud_mask) and "Fmask" not in bands
             part_bands = list(bands) + (["blue"] if added_blue else []) + (["Fmask"] if added_qa else [])
-            parts = [build_time_series(source=source, collection=c, bbox=bbox, vector_path=vector_path, tiles=tiles,
+            parts = [lambda c=c: build_time_series(source=source, collection=c, bbox=bbox, vector_path=vector_path, tiles=tiles,
                                        start_date=start_date, end_date=end_date, cloud_cover_max=cloud_cover_max,
                                        bands=list(part_bands), apply_cloud_mask=False, resolution=resolution,
                                        epsg=epsg, validate_items=validate_items, access_token=access_token,
                                        chunksize=chunksize, dtype=dtype, platforms=platforms, slc_off=slc_off,
                                        align=align, mask=None, buffer=None, noise=None,
                                        merge_granules=merge_granules) for c in collection]
-            joined = join_in_time(parts)
+            joined = join_in_time(_parts_with_images(parts))
             integer_output = np.issubdtype(np.dtype(dtype), np.integer)
             joined = _apply_qa_and_noise(
                 joined, "Fmask" if apply_cloud_mask else None, mask, buf_map, resolution,
@@ -986,14 +1003,14 @@ def build_time_series(
             if drop:
                 joined = joined.drop_sel(band=drop)
             return joined
-        parts = [build_time_series(source=source, collection=c, bbox=bbox, vector_path=vector_path, tiles=tiles,
+        parts = [lambda c=c: build_time_series(source=source, collection=c, bbox=bbox, vector_path=vector_path, tiles=tiles,
                                    start_date=start_date, end_date=end_date, cloud_cover_max=cloud_cover_max,
                                    bands=list(bands), apply_cloud_mask=apply_cloud_mask, resolution=resolution,
                                    epsg=epsg, validate_items=validate_items, access_token=access_token,
                                    chunksize=chunksize, dtype=dtype, platforms=platforms, slc_off=slc_off,
                                    align=align, mask=mask, buffer=buffer,
                                    merge_granules=merge_granules) for c in collection]
-        return join_in_time(parts)
+        return join_in_time(_parts_with_images(parts))
     renames = {}
     if hls[0] and bands:   # roles -> this product's assets, named back after the roles below
         roles = HLS_ROLES[hls[0]]

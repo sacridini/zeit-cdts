@@ -46,6 +46,11 @@ Find where and when the land surface changed.
   <span class="tile-body"><span class="tile-kicker">Irregular series</span><span class="tile-title">EWMACD</span><span class="tile-text">Control charts on every observation: disturbances, gains and recoveries, cloudy dates welcome.</span></span>
 </a>
 
+<a class="tile" href="monitoring/">
+  <img src="../assets/figures/thumbs/monitoring.webp" alt="" loading="lazy">
+  <span class="tile-body"><span class="tile-kicker">Near real time · experimental</span><span class="tile-title">Continuous monitoring</span><span class="tile-text">Train once, then give each new image: alerts from a saved state, without reading the past again.</span></span>
+</a>
+
 <a class="tile" href="bfast_lite/">
   <img src="../assets/figures/thumbs/bfast_lite.webp" alt="" loading="lazy">
   <span class="tile-body"><span class="tile-kicker">Regular series</span><span class="tile-title">BFAST Lite</span><span class="tile-text">The optimal number of breaks in a whole series, in a single fast pass.</span></span>

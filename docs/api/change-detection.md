@@ -639,7 +639,7 @@ px = zeit.ewmacd(ndvi.isel(x=120, y=80), train_end=2017)  # one pixel: its chart
 !!! warning "Experimental"
     `monitor`, `open_monitor` and the `Monitor` class are experimental: the interface, the maps and the format of the folder may still change.
 
-`ewmacd` reads a whole series every time. `monitor` trains the same model once, keeps the state of every pixel, and each new image is taken alone and gives the map of alerts, without reading the past again. After any split of the dates into updates the alerts are the same as those of all the dates at once, and the events are those of `ewmacd` with the same `xbar_sustained` (bit for bit with `precision="float64"`). `monitor` has it on by default, unlike `ewmacd`.
+`ewmacd` reads a whole series every time. `monitor` trains the same model once, keeps the state of every pixel, and each new image is taken alone and gives the map of alerts, without reading the past again. After any split of the dates into updates the alerts are the same as those of all the dates at once, and the events are those of `ewmacd` with the same `xbar_sustained` (bit for bit with `precision="float64"`). `monitor` has it on by default, unlike `ewmacd`. For a worked example on a real forest, see the [Continuous monitoring tutorial](../tutorials/monitoring.md).
 
 Two things to plan for:
 
