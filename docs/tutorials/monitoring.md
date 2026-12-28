@@ -300,7 +300,7 @@ In the dry Chaco of 2026 some 8% of the other pixels are the real clearing of th
 
 ## Sentinel-1: radar, through the clouds
 
-Radar sees through clouds, so in the wet season it may be the only regular source of images. The same monitor takes it, but not with the settings of the NDVI. This example is the clearing in Pará of the [Sentinel-1 tutorial](sentinel1.md):
+Radar sees through clouds, so in the wet season it may be the only regular source of images (see [which one to use](#optical-or-radar-which-one-to-use)). The same monitor takes it, but not with the settings of the NDVI. This example is the clearing in Pará of the [Sentinel-1 tutorial](sentinel1.md):
 
 ```python
 S1 = dict(source="planetary_computer", collection="sentinel-1-rtc", bands=["vv", "vh"],
@@ -356,6 +356,25 @@ Intact is what neither Hansen's map nor RADD has as lost, so RADD has no false a
 - **In the dry Chaco the same settings work better.** In four squares drawn in the same way, with 2021 monitored, they confirmed 92% (84% to 100%) of the loss. The backscatter falls more there, by 2 to 5 dB. They also confirmed 2.9% of the intact forest (0.1% to 8.5%), much of it in cells next to a clearing, where the filter and the 50 m cells mix the two. `sigmas=8` gives 87% and 1.8%. The forest of this test is Hansen's tree cover, not a threshold of VH.
 
 The numbers come from [`s1_monitor.py`](https://github.com/sacridini/zeit-cdts/blob/main/benchmarks/vs_references/s1_monitor.py).
+
+## Optical or radar: which one to use
+
+Count the clear optical observations of the place in a year. **With a few tens of them, use the optical series. With only a handful, use radar.**
+
+We compared the two in the areas of the section above, with HLS (NDVI, 2020 for training) and Sentinel-1 on the same 50 m cells, and 2021 monitored. The detector is the same for both, a simple cumulative sum (CUSUM), **not `zeit.monitor`**, so the numbers compare the sensors and are not those of the recipe above. The settings used in each area were chosen on the other areas of its region, for at most 1% of false alerts there:
+
+| | Humid Amazon (8 areas): found / false | Dry Chaco (4 areas): found / false |
+| :--- | ---: | ---: |
+| Sentinel-1 | 75.9% / 0.38% | 71.3% / 2.25% |
+| HLS, NDVI | 87.0% / 1.07% | 78.9% / 1.51% |
+| both, in one sum | 91.0% / 1.32% | 82.3% / 2.20% |
+
+- **Where there were 25 or more clear observations in the year** (seven of the eight areas of the Amazon), the NDVI alone found 97% to 100% of the loss, and adding radar changed nothing on average.
+- **In the cloudiest area, with 7**, the NDVI found 4%, radar 56% and both together 37%. The limit between the two cases is somewhere between 7 and 25: one cloudy area is not enough to place it.
+- **In the dry Chaco** all the areas had 50 or more, and it still depends on the place: the NDVI found more in two of the four areas, radar in the other two.
+- **Both together** did not clearly beat the better of the two in any area, so Zeit has no monitor that joins them. To watch a place with both, keep two monitors, each with its own state.
+
+The reference is again Hansen's map, which is made from optical images and may favour the NDVI, and one year of training is short. The numbers come from [`s1_hls_fusion.py`](https://github.com/sacridini/zeit-cdts/blob/main/benchmarks/vs_references/s1_hls_fusion.py).
 
 ## Sharp clearings
 

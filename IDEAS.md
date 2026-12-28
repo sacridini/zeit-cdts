@@ -6444,7 +6444,7 @@ entre as datas de dois vizinhos do mesmo evento:
 - `days=24` parte os cortes em pedaços (o achado cai a 62,7% com 1 ha, na Amazônia). De 120 dias a nenhum limite, quase nada muda.
 - **Ponto de partida:** `days=120` e 1 ha para o radar. No óptico, a medir.
 
-## Fase 36: óptico e radar no mesmo alerta (pedido de 2026-12-28)
+## Fase 36: óptico e radar no mesmo alerta (pedido de 2026-12-28) — **Encerrada** na medição (36a), sem função nova; o tutorial diz qual sensor usar
 
 Objetivo: um alerta só, com a evidência do HLS e do Sentinel-1 somada. O radar cobre os meses de nuvem; o óptico, os lugares em que o radar mal
 vê o corte (27 e 41% na 34h).
