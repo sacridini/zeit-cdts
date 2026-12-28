@@ -774,15 +774,44 @@ def _item_native(item) -> Optional[Tuple[int, Tuple[float, ...]]]:
     return None
 
 
-def _file_native(items, names: Optional[Sequence[str]]) -> Optional[Tuple[int, Tuple[float, ...]]]:
+def _told_epsg(item) -> Optional[int]:
+    """The EPSG code in the properties of a STAC item, None without one."""
+    props = _item_props(item)
+    told = str(props.get("proj:epsg") or props.get("proj:code") or "").split(":")[-1]
+    return int(told) if told.isdigit() else None
+
+
+def _utm_zone(epsg: int) -> Optional[int]:
+    return epsg % 100 if 32601 <= epsg <= 32660 or 32701 <= epsg <= 32760 else None
+
+
+def _file_epsg(told: Optional[int], crs) -> Optional[int]:
+    """The code of a file from that of its item: HLS files have a CRS without one ("Unknown datum based
+    upon..."). The hemisphere of a UTM zone is the file's: Planetary Computer tells 32720 for HLS files whose
+    northings are those of 32620."""
+    if told is None:
+        return crs.to_epsg() if crs else None
+    if _utm_zone(told) is not None and crs:
+        proj = crs.to_dict()
+        if proj.get("proj") in ("tmerc", "etmerc"):
+            return (32700 if proj.get("y_0", 0) == 10_000_000 else 32600) + _utm_zone(told)
+        if proj.get("proj") == "utm":
+            return (32700 if proj.get("south") else 32600) + _utm_zone(told)
+        if (crs.to_epsg() or 0) in (32600 + _utm_zone(told), 32700 + _utm_zone(told)):
+            return crs.to_epsg()
+    return told
+
+
+def _file_native(items, names: Optional[Sequence[str]], epsg: int) -> Optional[Tuple[int, Tuple[float, ...]]]:
     """``(epsg, transform)`` of the first of the items whose raster opens, from its header: for the
-    catalogs that leave ``proj:transform`` out of some items (Planetary Computer's older HLS). The
-    item's own code comes first: HLS files have a CRS without one ("Unknown datum based upon...")."""
+    catalogs that leave ``proj:transform`` out of some items (Planetary Computer's older HLS). The items
+    told to be in another CRS than ``epsg`` (a neighbouring UTM zone) are left out."""
     import rasterio
 
-    for item in items[:3]:
-        props = _item_props(item)
-        told = str(props.get("proj:epsg") or props.get("proj:code") or "").split(":")[-1]
+    def same(told):
+        return told is None or told == epsg or (_utm_zone(told) is not None and _utm_zone(told) == _utm_zone(epsg))
+
+    for item in [i for i in items if same(_told_epsg(i))][:3]:
         assets = getattr(item, "assets", None) or {}
         for name in names or list(assets):
             href = getattr(assets.get(name), "href", None)
@@ -790,7 +819,7 @@ def _file_native(items, names: Optional[Sequence[str]]) -> Optional[Tuple[int, T
                 continue
             try:
                 with GDAL_ENV.open, rasterio.open(href) as src:
-                    code = int(told) if told.isdigit() else src.crs.to_epsg() if src.crs else None
+                    code = _file_epsg(_told_epsg(item), src.crs)
                     if code is not None:
                         return code, tuple(src.transform)[:6]
             except rasterio.errors.RasterioError:
@@ -812,7 +841,7 @@ def _native_lattice(items, epsg: int, resolution: float,
     offsets = Counter()
     natives = [_item_native(item) for item in items]
     if items and not any(natives):
-        natives = [_file_native(items, names)]
+        natives = [_file_native(items, names, epsg)]
     for native in natives:
         if native is None:
             continue

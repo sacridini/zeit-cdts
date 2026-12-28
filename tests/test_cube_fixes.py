@@ -375,3 +375,20 @@ def test_the_grid_is_read_from_a_file_when_no_item_tells_it(tmp_path):
     assert _native_lattice([item(file)], 4326, 30) is None
     told = SimpleNamespace(id="y", properties={"proj:code": "EPSG:32720", "proj:transform": [30, 0, 15, 0, -30, 25]}, assets={})
     assert _native_lattice([item(missing), told], 32720, 30) == (15.0, 25.0)  # no file is opened
+
+    def tells(code):
+        return SimpleNamespace(id="z", properties={"proj:code": f"EPSG:{code}"}, assets=item(file).assets)
+
+    # the catalog says south, the file has the northings of the north
+    assert _native_lattice([tells(32720)], 32720, 30) == (0.0, 10.0)
+    # on the border of two zones the first scenes may all be of the other one
+    assert _native_lattice([tells(32621)] * 4 + [tells(32620)], 32720, 30) == (0.0, 10.0)
+    assert _native_lattice([tells(32621)], 32720, 30) is None
+    south = tmp_path / "south.tif"
+    with rasterio.open(south, "w", driver="GTiff", width=4, height=4, count=1, dtype="int16", crs="EPSG:32720",
+                       transform=from_origin(699960, 7600000, 30, 30)) as dst:
+        dst.write(np.ones((1, 4, 4), "int16"))
+    for code in (32620, 32720):
+        scene = SimpleNamespace(id="s", properties={"proj:code": f"EPSG:{code}"},
+                                assets={"B0": SimpleNamespace(href=str(south), extra_fields={})})
+        assert _native_lattice([scene], 32720, 30) == (0.0, 10.0)
