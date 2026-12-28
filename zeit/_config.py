@@ -6,6 +6,9 @@ for the whole system needs an administrator).
 ``threads``: the threads of ``n_jobs=-1`` outside a batch job, read by the core as well
 (``rust/zeit-core/src/parallel.rs``), after ``ZEIT_NUM_THREADS`` and before
 ``OMP_NUM_THREADS``. ``auto`` removes it.
+
+``memory``: the memory budget of ``chunks="auto"`` outside a batch job (``_memory.py``), after
+``ZEIT_MEMORY``. ``auto`` removes it.
 """
 
 import os
@@ -14,7 +17,8 @@ from pathlib import Path
 from typing import Dict, Optional
 
 # The settings and what each takes.
-SETTINGS = {"threads": "a number of threads, or auto (zeit decides; the default)"}
+SETTINGS = {"threads": "a number of threads, or auto (zeit decides; the default)",
+            "memory": "an amount such as 16GB or 40%, or auto (half of the free memory; the default)"}
 
 
 def config_dir() -> Path:
@@ -51,6 +55,12 @@ def threads() -> Optional[int]:
     except ValueError:
         return None
     return n if n > 0 else None
+
+
+def memory() -> Optional[str]:
+    """``zeit config memory`` as written, or None (auto)."""
+    value = read().get("memory", "")
+    return value if value and value.lower() != "auto" else None
 
 
 def set_setting(key: str, value: Optional[str]) -> Path:
@@ -91,7 +101,18 @@ def run(key: Optional[str], value: Optional[str]) -> None:
         return
     if value == "auto":
         path = set_setting(key, None)
-        print(f"threads: auto (removed from {path})")
+        print(f"{key}: auto (removed from {path})")
+        return
+    if key == "memory":
+        from ._memory import parse
+
+        try:
+            parse(value)
+        except ValueError as e:
+            raise SystemExit(f"zeit config memory: {e}")
+        path = set_setting(key, value.strip())
+        print(f'memory = {value.strip()}, in {path}: the memory budget of chunks="auto" outside a batch job, unless '
+              "ZEIT_MEMORY is set")
         return
     try:
         n = int(value)

@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from . import _memory
 from ._threads import resolve
 from ._time import fractional_years, to_datetime_index
 
@@ -69,7 +70,7 @@ def _series_cube(data: Any, *, dates: Any, band: Any, chunks: Any, need_dates: b
         data, band = data[band], None
     cube = load_raster(data, dates=dates, **kwargs)
     if chunks is not None and cube.chunks is None and isinstance(data, (xr.DataArray, np.ndarray)):
-        cube = cube.chunk(chunks)
+        cube = _memory.chunk(cube, chunks)
     if "band" in cube.dims and "time" in cube.dims:
         if band is None:
             if cube.sizes["band"] != 1:

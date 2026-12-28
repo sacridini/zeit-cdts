@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from . import _memory
 from ._landtrendr import run_landtrendr_batch
 from ._threads import resolve
 from ._time import years as _years_of
@@ -231,7 +232,7 @@ def _as_series_cube(data: Any, *, years: Any, band: Any, chunks: Any, ftv: Seque
     cube = load_raster(data, start_year=None, dates=None, **kwargs)
     ftv_cubes = {name: load_raster(var, start_year=None, dates=None) for name, var in ftv_cubes.items()}
     if chunks is not None and cube.chunks is None and isinstance(data, (xr.DataArray, np.ndarray)):
-        cube = cube.chunk(chunks)
+        cube = _memory.chunk(cube, chunks)
 
     if "band" in cube.dims and "time" in cube.dims:
         bands = list(np.atleast_1d(cube.band.values))

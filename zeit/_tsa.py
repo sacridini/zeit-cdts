@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from . import _memory
 from ._threads import resolve
 
 _BY = ("year", "quarter", "month", "week", "doy")
@@ -1441,6 +1442,8 @@ def screen_noise(data: Any, valid: Any, *, above: float = 3.0, below: float = 1.
     if lazy:
         import dask.array as da
 
+        if isinstance(chunks, str) and chunks == "auto":
+            chunks = (-1,) + _memory.block_shape(d.shape[1:], d.shape[0])
         if hasattr(d, "dask"):
             d = d.rechunk(chunks) if chunks is not None else d
         else:

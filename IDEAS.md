@@ -6525,6 +6525,55 @@ achados até o fim dele; falsos acumulados até o último ano:
 - Nos dados reais, igual ao protótipo nas dez áreas (falsos com até 0,02 ponto de diferença numa delas). Bloco de 512 x 512: treino 1,5 s, uma data
   0,03 s; 110 bytes por pixel com `order=2`.
 
+## Fase 38: dados maiores que a memória, sem o usuário perceber (pedido de 2026-12-28)
+
+**Pedido:** quem usa o Zeit não deve se preocupar com as tecnicalidades de ter um dado maior que a memória do computador ou servidor. Quem
+tem conhecimento técnico deve poder configurar. Então: automático por padrão, com ajustes ao lado, como já é com as threads
+(`zeit config threads`). Uma máquina só; o cubo dividido entre várias máquinas continua em Para depois.
+
+```python
+nbr = zeit.load_raster("nbr_1985_2024.tif")      # 135 GB numa máquina de 64: o Zeit percebe e lê por blocos
+zeit.save_raster(zeit.landtrendr(nbr), "lt")     # calcula e grava bloco a bloco, dentro da memória livre
+```
+
+**Medido antes de começar** (2026-12-28, scripts em `build/dask_memory`):
+
+- `chunks="auto"`, o caminho que a documentação indica para um arquivo maior que a memória, não protege: o rioxarray escolhe até 128 MB *por
+  banda*, e as funções juntam as datas. 40 anos de Landsat (7800 x 7800, int16) viram **um bloco só**, o cubo inteiro (4,5 GB, 18 GB em float64);
+  300 datas de um tile do Sentinel-2 (135 GB, float32), blocos de 35 GB.
+- Pico do Mann-Kendall num cubo de 0,31 GB (2048 x 2048 x 40, int16, 2 threads): 3,6 GB em memória, **4,8 GB com `chunks="auto"`**, 1,0 GB com
+  blocos de 512.
+- `chunks=None`, o padrão, carrega tudo sem olhar a memória livre.
+- Numa chamada simples com um cubo dask, 30 funções ficam lazy e 46 já leem pixels (`coded`, `twdtw`, `mnf`, `snic`, `extract_events`, `unmix`,
+  `speckle_filter`...). A sonda não separa quem lê uma amostra de quem lê tudo, e não chegou a testar as que pedem outros argumentos.
+
+### Etapas
+
+- **38a, o tamanho dos blocos e o orçamento de memória.** Um módulo só (`zeit/_memory.py`): a memória livre (e o limite do contêiner ou do job), o
+  orçamento, e o bloco que cabe nele com todas as datas e bandas, alinhado com os blocos do arquivo. `chunks="auto"` passa a usar isso, e o
+  `save_raster` calcula ao mesmo tempo só os blocos que cabem. Ajustes: `ZEIT_MEMORY` > `zeit config memory 16GB` > automático; `chunks=` por
+  chamada continua mandando no bloco. O `zeit doctor` mostra o orçamento e de onde veio.
+  **Feita** (2026-12-28). `chunks="auto"` antes e depois, no bloco calculado: Landsat de 40 anos, de 4,5 GB (o cubo inteiro) para 0,04 GB; Sentinel-2
+  de 300 datas, de 35 GB para 0,07 GB. Um cubo de 1,25 GB no disco (4096 x 4096 x 40, int16; 5 GB em float64), de arquivo a arquivo, com 8 threads e
+  o cache do GDAL em 64 MB nos dois casos por blocos, com os mesmos bits nos três modos:
+
+  | | em memória | `ZEIT_MEMORY=2GB` | `ZEIT_MEMORY=300MB` |
+  | :--- | ---: | ---: | ---: |
+  | Mann-Kendall | 14,0 GB, 40 s | 0,74 GB, 28 s | 0,31 GB, 30 s |
+  | LandTrendr | 16,5 GB, 39 s | 0,74 GB, 30 s | 0,33 GB, 33 s |
+
+  Fica por cima do orçamento o cache de blocos do GDAL (até 5% da memória da máquina), não alterado.
+- **38b, automático por padrão.** `chunks=None` lê em memória o que cabe no orçamento (como hoje) e por blocos o que não cabe, no `load_raster` e em
+  toda função que recebe um caminho. `chunks=False` obriga a carregar. Também: um cubo lazy do usuário com blocos ruins (um
+  por data, com a imagem inteira) vira um bloco enorme no `rechunk` das datas; e, com o cubo em memória, o `_metrics_dataset` calcula com todos os
+  processadores.
+- **38c, as funções que leem tudo.** Separar as que leem amostra ou resumo das que carregam o cubo; por tiles com margem onde o resultado é o
+  mesmo, e um erro claro, com o tamanho e a saída, onde a imagem inteira é mesmo necessária.
+- **38d, não calcular duas vezes.** Um resultado lazy usado em vários produtos (gravar, extrair eventos, plotar) é recalculado a cada uso: guardar em
+  disco o que é caro, na pasta de cache, e limpar depois.
+
+**Aceite:** os mesmos bits que em memória; o pico dentro do orçamento num cubo várias vezes maior que ele; sem perda de velocidade no que já cabia.
+
 ## Para depois
 
 - Fase 19: `zeit.ai.predict` com fp16 na GPU (2,4× no Siamese, medido) vale para todos os

@@ -19,6 +19,7 @@ import rasterio
 import rioxarray  # noqa: F401  (registers the .rio accessor)
 import xarray as xr
 
+from . import _memory
 from ._nodata import nodata_of
 from ._time import dates_from_labels, find_date, images_of_dates, to_datetime_index
 from ._qa import normalize_mask as qa_mask_classes
@@ -101,7 +102,8 @@ def load_raster(
         Dataset: band or variable names.
     chunks
         ``None`` (default) loads the data into memory; ``"auto"`` or a dict of chunk
-        sizes returns a lazy dask-backed cube, read block by block.
+        sizes returns a lazy dask-backed cube, read block by block. ``"auto"``: blocks of
+        all the dates which fit the memory budget (``ZEIT_MEMORY``, `zeit config memory`).
     clip
         Read only a region: bounds ``(xmin, ymin, xmax, ymax)`` in the raster's CRS,
         or geometries (GeoDataFrame, GeoSeries, shapely or GeoJSON-like); cells outside
@@ -342,7 +344,9 @@ def load_raster(
     common = dict(dates=dates, start_year=start_year, chunks=chunks, clip=clip, masked=masked, pattern=pattern,
                   date_format=date_format, recursive=recursive, like=like, crs=crs, res=res,
                   resampling=resampling, scale=scale, window=win, point=point, extent=extent, tap=bool(tap),
-                  nodata=nodata, dtype=dtype, cutline=cutline)
+                  nodata=nodata, dtype=dtype, cutline=cutline,
+                  # the reads whose blocks end up together: each band of bands=, and the quality band
+                  share=(len(bands) if isinstance(bands, dict) else 1) + (qa is not None))
     if bands is not None:
         if band is not None:
             raise ValueError("give band= or bands=, not both")
@@ -380,6 +384,7 @@ def _read(
     nodata: Any = None,
     dtype: Any = None,
     cutline: Any = None,
+    share: int = 1,
 ) -> xr.DataArray:
     """``load_raster`` without ``bands``, ``qa`` and ``validate``."""
     if dates is not None and start_year is not None:
@@ -399,6 +404,7 @@ def _read(
     target = target or (like is None and (nodata is not None or dtype is not None or cutline is not None))
     warp_kw = dict(nodata=nodata, dtype=dtype, cutline=cutline)
     grid = grid_of(like) if like is not None and not is_array else None
+    regrid = grid is not None or target  # a warp makes its own blocks
     early = False  # the window is already cut (a raster file is read in the window only)
 
     if is_array:
@@ -410,13 +416,13 @@ def _read(
         files = _expand(source, recursive)
         if len(files) == 1 and not _is_collection(source):
             da = _open_one(files[0], band=band, chunks=chunks, date_format=date_format, scale=scale,
-                           window=window)
+                           window=window, share=share)
             early = not _is_xarray_file(files[0])
         else:
             da = _open_many(files, band=band, chunks=chunks, pattern=pattern, date_format=date_format,
                             dates=dates, start_year=start_year, grid=grid, resampling=resampling,
                             target=(crs, res, extent, tap, cutline) if target else None, scale=scale,
-                            window=window, warp_kw=warp_kw)
+                            window=window, warp_kw=warp_kw, share=share)
             early = True
             target = False  # already on the grid: the folder's extent is that of all its files
         band = None
@@ -439,7 +445,10 @@ def _read(
     if chunks is None and not isinstance(source, (xr.DataArray, xr.Dataset)):
         da = da.load()
     elif chunks is not None and da.chunks is None:
-        da = da.chunk(chunks)
+        da = _memory.chunk(da, chunks)
+    elif regrid and isinstance(chunks, str) and chunks == "auto" and {"y", "x"} <= set(da.dims):
+        rows, cols = _memory.block_of(da, share=share)
+        da = da.chunk({"y": rows, "x": cols})
     return da
 
 
@@ -622,11 +631,35 @@ def _open_rio(path: str, chunks: Any, *, quiet: bool) -> xr.DataArray:
         return rioxarray.open_rasterio(path, masked=False, chunks=chunks)
 
 
+def _xarray_chunks(path: str, engine: Optional[str], band: Any, share: int) -> Dict[str, int]:
+    """``chunks="auto"`` of a Zarr store or NetCDF file: every date and band, in blocks made of
+    the stored ones."""
+    with xr.open_dataset(path, engine=engine, decode_coords="all") as ds:
+        names = [v for v in ds.data_vars if ds[v].ndim >= 2]
+        if isinstance(band, str):
+            names = [band]
+        elif isinstance(band, (list, tuple)) and all(isinstance(b, str) for b in band):
+            names = list(band)
+        spatial = {str(d): _DIM_ALIASES.get(str(d).lower(), str(d).lower()) for d in ds.dims}
+        spatial = {d: a for d, a in spatial.items() if a in ("y", "x")}
+        found = {a: d for d, a in spatial.items()}
+        if len(found) != 2 or not names or any(n not in ds.data_vars for n in names):
+            return {}  # the stored chunks; _normalize or _from_xarray says what is wrong
+        y, x = found["y"], found["x"]
+        values = sum(int(np.prod([n for d, n in ds[v].sizes.items() if d not in spatial])) for v in names)
+        preferred = ds[names[0]].encoding.get("preferred_chunks", {})
+        stored = (preferred[y], preferred[x]) if y in preferred and x in preferred else None
+        rows, cols = _memory.block_shape((ds.sizes[y], ds.sizes[x]), values * share, stored)
+        return {d: {y: rows, x: cols}.get(d, -1) for d in map(str, ds.dims)}
+
+
 def _open_one(path: str, *, band: Any, chunks: Any, date_format: Optional[str], scale: bool = False,
-              window: Optional[Tuple[int, int, int, int]] = None) -> xr.DataArray:
+              window: Optional[Tuple[int, int, int, int]] = None, share: int = 1) -> xr.DataArray:
     lower = path.rstrip("/\\").lower()
     if _is_xarray_file(path):
         engine = "zarr" if _is_store(lower) else None
+        if isinstance(chunks, str) and chunks == "auto":
+            chunks = _xarray_chunks(path, engine, band, share)
         ds = xr.open_dataset(path, engine=engine, chunks=chunks if chunks is not None else {},
                              decode_coords="all")
         renamed = {n: c.attrs["zeit_name"] for n, c in ds.coords.items() if "zeit_name" in c.attrs}   # by save_raster
@@ -638,6 +671,10 @@ def _open_one(path: str, *, band: Any, chunks: Any, date_format: Optional[str], 
         descriptions = list(src.descriptions)
         tags = src.tags()
         scales, offsets = _scale_offsets(src) if scale else (None, None)
+        if isinstance(chunks, str) and chunks == "auto" and src.count:
+            values = share * (src.count if band is None else np.size(band))
+            rows, cols = _memory.block_shape(src.shape, values, src.block_shapes[0])
+            chunks = {"band": -1, "y": rows, "x": cols}
     tag = tags.get(TIME_TAG)
     # With scale= the scales are applied per band here; with one band picked the other bands' scales are
     # of no interest: rioxarray's "Scales differ across bands" does not apply to either.
@@ -773,7 +810,7 @@ def _open_many(files: List[str], *, band: Any, chunks: Any, pattern: Optional[st
                date_format: Optional[str], dates: Any, start_year: Optional[int], grid: Any = None,
                resampling: str = "auto", target: Optional[Tuple[Any, ...]] = None, scale: bool = False,
                window: Optional[Tuple[int, int, int, int]] = None,
-               warp_kw: Optional[Dict[str, Any]] = None) -> xr.DataArray:
+               warp_kw: Optional[Dict[str, Any]] = None, share: int = 1) -> xr.DataArray:
     import re
 
     regex = re.compile(pattern) if pattern else None
@@ -812,6 +849,11 @@ def _open_many(files: List[str], *, band: Any, chunks: Any, pattern: Optional[st
             with rasterio.open(path) as src:
                 headers.append((src.transform, (src.height, src.width), src.crs))
         grid = suggested_grid(headers, *target)
+
+    if isinstance(chunks, str) and chunks == "auto":
+        with rasterio.open(records[0][0]) as src:
+            rows, cols = _memory.block_shape(src.shape, share * len(records), src.block_shapes[0])
+        chunks = {"y": rows, "x": cols}
 
     layers = []
     reference = None

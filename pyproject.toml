@@ -38,6 +38,7 @@ dependencies = [
     "zarr",
     "pyarrow",
     "rioxarray",
+    "psutil",
     "geotessera>=0.11; python_version >= '3.12'"
 ]
 

@@ -1,5 +1,5 @@
 """``zeit doctor``: what zeit finds on this computer, the first thing to look at on a cluster
-and to paste in an issue: the threads and where their number comes from, the job, the caches
+and to paste in an issue: the threads and where their number comes from, the memory budget, the job, the caches
 and whether they can be written, the network, the versions."""
 
 import os
@@ -68,6 +68,16 @@ def _threads() -> List[str]:
                      f"modules often set it for MPI programs): set ZEIT_NUM_THREADS={found.job_processors}, which "
                      "zeit reads first")
     return lines
+
+
+def _memory() -> List[str]:
+    from . import _memory as memory
+
+    try:
+        found = memory.budget()
+    except ValueError as e:
+        return [f"Memory: ! {e}"]
+    return [f"Memory (chunks=\"auto\"): budget {found.describe()}"]
 
 
 def _job() -> List[str]:
@@ -151,7 +161,7 @@ def _extras() -> List[str]:
 
 def report(network: bool = True, timeout: float = 5.0) -> str:
     """What ``zeit doctor`` prints."""
-    lines = _versions() + _threads() + _job() + _caches()
+    lines = _versions() + _threads() + _memory() + _job() + _caches()
     if network:
         lines += _network(timeout)
     lines += _extras()
@@ -160,7 +170,7 @@ def report(network: bool = True, timeout: float = 5.0) -> str:
 
 def doctor(network: bool = True) -> None:
     """Print what zeit finds on this computer: the threads it uses and where that number comes
-    from, the batch job (Slurm, PBS, LSF) it runs in, its caches and whether they can be
-    written, whether the services it downloads from answer, and the versions. Also
-    ``zeit doctor`` on the command line."""
+    from, its memory budget and the machine's memory, the batch job (Slurm, PBS, LSF) it runs in,
+    its caches and whether they can be written, whether the services it downloads from answer,
+    and the versions. Also ``zeit doctor`` on the command line."""
     print(report(network=network), file=sys.stdout, flush=True)

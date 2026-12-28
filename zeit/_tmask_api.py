@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from . import _memory
 from ._pixel import accepts_pixel
 
 _MIN_OBSERVATIONS = 5  # pixels with this many valid dates or fewer are left as they are
@@ -73,7 +74,7 @@ def tmask(
         kwargs["chunks"] = chunks
     cube = load_raster(data, **kwargs)
     if chunks is not None and cube.chunks is None and isinstance(data, xr.DataArray):
-        cube = cube.chunk(chunks)
+        cube = _memory.chunk(cube, chunks)
     if "time" not in cube.dims or "time" not in cube.coords:
         raise ValueError("tmask needs dates: load the data with zeit.load_raster(..., dates=...)")
     if "band" not in cube.dims:

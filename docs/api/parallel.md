@@ -234,6 +234,18 @@ Every function with `n_jobs` counts the threads of `n_jobs=-1` (the default) wit
 
 On a node of 128 cores, a job of `--cpus-per-task=16` gets 16 threads, without `--jobs`. Clusters' modules often export `OMP_NUM_THREADS=1` (for MPI programs): zeit then warns once that it leaves the job's other processors idle, and `ZEIT_NUM_THREADS`, read first, sets zeit's count without touching the other programs'.
 
+## Memory
+
+Nothing to set. With `chunks="auto"`, a raster larger than memory is read and computed block by block. Each block holds every date and band of a square of pixels, and the blocks that run at once fit in the budget: half of the free memory. A container's limit (cgroup) and a Slurm job's `--mem` lower what counts as free.
+
+To choose the budget, the first that applies:
+
+1. `ZEIT_MEMORY`, for one run: `16GB`, `500MB`, `0.5TB`, or `40%` of the machine's memory.
+2. [`zeit config memory 16GB`](../cli.md#24-this-users-settings-zeit-config), the user's own setting, outside a batch job.
+3. Half of the free memory.
+
+A dict as `chunks=` sets the block itself, and the budget is then not used. The budget covers zeit's blocks: GDAL's own block cache (`GDAL_CACHEMAX`, 5% of the machine's memory by default) is on top of it. [`save_raster`](data.md#save_raster) computes as many blocks at once as zeit's threads (`n_jobs=-1`), unless dask's `num_workers` or scheduler is configured, or a `distributed` client is active. `zeit doctor` shows the budget and where it comes from.
+
 ### `doctor` { .api }
 
 <!-- sig: zeit.doctor -->
@@ -241,7 +253,7 @@ On a node of 128 cores, a job of `--cpus-per-task=16` gets 16 threads, without `
 zeit.doctor(network=True)
 ```
 
-Prints what zeit finds on this computer: the threads of `n_jobs=-1` and where the number comes from (`16 threads (16 of 128 processors available to this process; Slurm job 123456)`), the users with a session it divides them among, `zeit config threads` if set, the job and array task it runs in, the [caches](../getting-started/installation.md#caches) and whether they can be written, whether the services zeit downloads from answer (STAC, Earth Engine, Hugging Face, the embeddings), the Earth Engine credentials and the versions. The same as `zeit doctor` in a terminal: the first thing to run on a new cluster, and to paste in an issue.
+Prints what zeit finds on this computer: the threads of `n_jobs=-1` and where the number comes from (`16 threads (16 of 128 processors available to this process; Slurm job 123456)`), the users with a session it divides them among, `zeit config threads` if set, the [memory budget](#memory), the job and array task it runs in, the [caches](../getting-started/installation.md#caches) and whether they can be written, whether the services zeit downloads from answer (STAC, Earth Engine, Hugging Face, the embeddings), the Earth Engine credentials and the versions. The same as `zeit doctor` in a terminal: the first thing to run on a new cluster, and to paste in an issue.
 
 <div class="params" markdown>
 

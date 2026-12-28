@@ -3,6 +3,7 @@
 
 import json
 import os
+import sys
 import warnings
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
@@ -19,6 +20,7 @@ from rasterio.windows import Window
 
 from ._load import RASTER_EXTENSIONS, TIME_TAG
 from ._nodata import nodata_of
+from ._threads import resolve
 
 _XARRAY_EXTENSIONS = (".nc", ".nc4", ".zarr")
 
@@ -468,14 +470,31 @@ def _strips(arrays: List[Any]):
         return
     import dask
 
+    workers = _workers()
     height, width = lazy[0].shape[-2:]
     row = 0
     for size in lazy[0].chunks[-2]:
         parts = [a[..., row:row + size, :] for a in arrays]
-        computed = iter(dask.compute(*[p for p in parts if _is_lazy(p)]))
+        computed = iter(dask.compute(*[p for p in parts if _is_lazy(p)], **workers))
         blocks = [next(computed) if _is_lazy(p) else np.asarray(p) for p in parts]
         yield Window(0, row, width, size), blocks
         row += size
+
+
+def _workers() -> Dict[str, int]:
+    """zeit's threads as dask's ``num_workers`` (its default is every processor, and each block
+    at once takes memory), unless the user configured dask or a distributed client is active."""
+    import dask
+
+    if any(dask.config.get(key, None) is not None for key in ("num_workers", "pool", "scheduler")):
+        return {}
+    if "distributed" in sys.modules:
+        try:
+            sys.modules["distributed"].get_client()
+            return {}
+        except ValueError:  # no client
+            pass
+    return {"num_workers": resolve(-1)}
 
 
 def _spatial_last(da: xr.DataArray) -> xr.DataArray:

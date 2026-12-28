@@ -591,7 +591,7 @@ When a raster file has two images on the same date (Landsat 7 and 9, or HLS L30 
 | `dates` | list | `None` | Date of each time step: strings, datetimes, years (`1985`) or fractional years (`2020.5`). Overrides the dates found in the data. |
 | `start_year` | `int` | `None` | Annual series: year of the first time step. |
 | `band` | `int`, `str` or list | `None` | Bands to read: 1-based band numbers in a raster file, band or variable names in a cube or Dataset. |
-| `chunks` | `"auto"`, `dict` | `None` | `None` loads the data into memory; anything else returns a lazy dask-backed cube, read block by block. |
+| `chunks` | `"auto"`, `dict` | `None` | `None` loads the data into memory; anything else returns a lazy dask-backed cube, read block by block. `"auto"`: blocks of all the dates which fit the [memory budget](parallel.md#memory). |
 | `clip` | bounds or geometries | `None` | Read only a region: `(xmin, ymin, xmax, ymax)` in the raster's CRS, or polygons (GeoDataFrame, GeoSeries, shapely). |
 | `masked` | `"auto"`, `bool` | `"auto"` | `"auto"`: NoData becomes NaN in float rasters, while integer rasters (e.g. NDVI × 10000 in Int16) keep their values and type. `True`: NaN everywhere (integers become floats). `False`: values as stored. |
 | `pattern` | `str` | `None` | Several files: regular expression with a named group `date` and optionally `band`, matched against each file name. |

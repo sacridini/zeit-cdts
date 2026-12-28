@@ -647,9 +647,12 @@ zeit config                   # every setting, and the file
 zeit config threads 12        # the threads of --jobs -1 / n_jobs=-1, for this user
 zeit config threads           # the current value
 zeit config threads auto      # back to what zeit decides
+zeit config memory 16GB       # the memory budget of chunks="auto" (also 500MB, 40%, auto)
 ```
 
 Keeps settings for the user in `config.toml` of the config folder (`ZEIT_CONFIG_DIR`, or `%APPDATA%\zeit` on Windows, `~/.config/zeit` elsewhere), for those who would rather not set an environment variable: on a shared Windows server, a variable for the whole system needs an administrator. `threads` comes after `ZEIT_NUM_THREADS` and before `OMP_NUM_THREADS`, and is not used in a batch job, whose processors are the job's (see [Threads](api/parallel.md#threads-n_jobs)). Processes already running see a change within 30 seconds.
+
+`memory` is the [memory budget](api/parallel.md#memory) of `chunks="auto"`, after `ZEIT_MEMORY` and, like `threads`, not used in a batch job. Without it, half of the free memory.
 
 ### 25. Sentinel-2 Level 1C to surface reflectance (`zeit level2`)
 

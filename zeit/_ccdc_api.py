@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from . import _memory
 from ._threads import resolve
 from ._time import ordinal_days, to_datetime_index
 
@@ -271,7 +272,7 @@ def _as_ccdc_cube(data: Any, *, qa: Any, dates: Any, bands: Any, chunks: Any):
             kwargs["chunks"] = chunks
         cube = load_raster(data, **kwargs)
         if chunks is not None and cube.chunks is None and isinstance(data, (xr.DataArray, np.ndarray)):
-            cube = cube.chunk(chunks)
+            cube = _memory.chunk(cube, chunks)
 
     # A stack interleaved by date without descriptions: (layers, y, x) + dates + bands.
     if "time" not in cube.dims and "band" in cube.dims and cube.ndim == 3:

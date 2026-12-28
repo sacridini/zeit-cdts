@@ -1445,11 +1445,12 @@ def build_parser() -> argparse.ArgumentParser:
     dr_parser.add_argument("--no-network", action="store_true", help="Do not check the services zeit downloads from")
 
     cf_parser = subparsers.add_parser("config", help="The settings zeit keeps for this user (config.toml): "
-                                                     "`zeit config threads 12`, `zeit config threads auto`")
+                                                     "`zeit config threads 12`, `zeit config memory 16GB`")
     cf_parser.add_argument("key", nargs="?", default=None, help="threads: the threads of n_jobs=-1 outside a "
-                           "batch job (after ZEIT_NUM_THREADS); without it, every setting")
-    cf_parser.add_argument("value", nargs="?", default=None, help="A number of threads, or auto (zeit decides); "
-                           "without it, the current value")
+                           "batch job (after ZEIT_NUM_THREADS); memory: the memory budget of chunks=\"auto\" (after "
+                           "ZEIT_MEMORY); without it, every setting")
+    cf_parser.add_argument("value", nargs="?", default=None, help="A number of threads, an amount of memory (16GB, "
+                           "40%%), or auto (zeit decides); without it, the current value")
     return parser
 
 

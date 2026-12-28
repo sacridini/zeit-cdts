@@ -9,6 +9,7 @@ import pandas as pd
 import xarray as xr
 from scipy.signal import savgol_filter
 
+from . import _memory
 from ._threads import resolve
 
 _METHODS = ("whittaker", "savgol")
@@ -95,7 +96,7 @@ def smooth(
             kwargs["chunks"] = chunks
         cube = load_raster(data, **kwargs)
         if chunks is not None and cube.chunks is None and isinstance(data, xr.DataArray):
-            cube = cube.chunk(chunks)
+            cube = _memory.chunk(cube, chunks)
     if "time" not in cube.dims or "time" not in cube.coords:
         raise ValueError("smooth needs a time dim with dates (load the data with zeit.load_raster(..., dates=...))")
     if cube.sizes["time"] < 3:

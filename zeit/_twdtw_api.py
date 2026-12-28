@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from . import _memory
 from ._threads import resolve
 
 _ANY_TIME = 2**31 - 1  # max_elapsed=None: no limit
@@ -200,7 +201,7 @@ def _as_cube(data: Any, *, bands: Optional[List[str]], band: Any, chunks: Any) -
         kwargs["chunks"] = chunks
     cube = data if pixel else load_raster(data, **kwargs)
     if not pixel and chunks is not None and cube.chunks is None and isinstance(data, xr.DataArray):
-        cube = cube.chunk(chunks)
+        cube = _memory.chunk(cube, chunks)
     if "time" not in cube.dims or "time" not in cube.coords:
         raise ValueError("TWDTW needs dates: load the data with zeit.load_raster(..., dates=...)")
     if "band" in cube.dims:
