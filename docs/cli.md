@@ -706,7 +706,7 @@ zeit force-tsa tsa.prm --tiles X0069_Y0042 --overwrite
 !!! warning "Experimental"
     The commands and the format of the folder may still change.
 
-[`zeit.monitor`](api/change-detection.md#monitor) from the command line, for a scheduler to call: the history is read once, the state is kept in a folder, and each run takes the new images alone. `--method` is `ewmacd` (one index, the default) or `sccd` (several bands together, on every pixel).
+[`zeit.monitor`](api/change-detection.md#monitor) from the command line, for a scheduler to call: the history is read once, the state is kept in a folder, and each run takes the new images alone. `--method` is `ewmacd` (one index, the default), `sccd` (several bands together, on every pixel) or `cusum` (one index, the [cumulative sum](api/change-detection.md#monitor-cusum) of the residuals).
 
 ```bash
 # once: train on the years before 2025 (stable years) and write the state
@@ -735,6 +735,13 @@ zeit monitor start bands_history.tif state/sccd --method sccd --qa fmask --train
 zeit monitor update state/sccd bands_new.tif --qa fmask --alerts alerts_2026-10-01
 ```
 
+With CUSUM, the input is one index, and `--slack` and `--limit` are required (measured: `1` and `8` with `--order 1` for Sentinel-1 in dB, `2` and `13` for HLS NDVI, both after `zeit.spatial_normalize`):
+
+```bash
+zeit monitor start s1_normalized.tif state/radar --method cusum --train-end 2025 --order 1 --slack 1 --limit 8
+zeit monitor update state/radar s1_new.tif --alerts alerts_2026-10-01
+```
+
 The inputs are rasters with one band per date, or per date and spectral band (`2026-10-01_red`), the dates in the band names (as `save_raster` writes them). The images of one day count as one observation. Dates already used are ignored, so running the same command twice changes nothing. The alerts written with `--alerts` are the variables of [`monitor`](api/change-detection.md#monitor) (`alert`: 0 none, 1 provisional, 2 confirmed, 3 recovered, 255 no model), one GeoTIFF per variable in a folder, or one `.tif` of all. The summary counts the pixels with a new, provisional, confirmed or recovered alert, in hectares too when the CRS is projected in metres; with S-CCD also those waiting for a model, which are not watched. Only one process writes a folder at a time. Images are often published days after the overpass (HLS usually about 1.5 days), so leave some slack, or keep more generations.
 
 `start` takes:
@@ -742,14 +749,14 @@ The inputs are rasters with one band per date, or per date and spectral band (`2
 | Option | Type | Default | Description |
 | :--- | :---: | :---: | :--- |
 | `input`, `folder` | path | required | The history, and the folder of the state (new or empty). |
-| `--method` | `str` | `ewmacd` | `ewmacd` or `sccd`. An option of the other method is an error. |
-| `--train-end` | `int` | | `ewmacd`: required, the first year after the training period. `sccd`: optional, only breaks from this year on are alerts. |
+| `--method` | `str` | `ewmacd` | `ewmacd`, `sccd` or `cusum`. An option of another method is an error. |
+| `--train-end` | `int` | | `ewmacd` and `cusum`: required, the first year after the training period. `sccd`: optional, only breaks from this year on are alerts. |
 | `--train-start` | `int` | first year | First year of the training. |
 | `--order`, `--lmbda`, `--sigmas`, `--persistence` | | `2`, `0.3`, `3`, `3` | As in [`zeit.ewmacd`](api/change-detection.md#ewmacd). `--sigmas` is `11` by default for an input saved from [`zeit.spatial_normalize`](api/change-detection.md#spatial_normalize). |
 | `--xbar-train`, `--xbar-monitor` | `float` | `1.5`, `20` | As in `zeit.ewmacd`. |
 | `--xbar-sustained`, `--no-xbar-sustained` | `flag` | on | An anomaly beyond `--xbar-monitor` that lasts `--persistence` observations is taken, as a clear-cut; an isolated one is still left out. On by default, as in [`zeit.monitor`](api/change-detection.md#monitor). |
 | `--low` | `float` | | Values not above it are missing. |
-| `--direction` | `str` | `loss` | `gain`: with `ewmacd`, for an index that rises with a loss of vegetation; with `sccd`, to watch gains. |
+| `--direction` | `str` | `loss` | `gain`: with `ewmacd` and `cusum`, for an index that rises with a loss of vegetation; with `sccd`, to watch gains. |
 | `--mask` | path | | Raster of 0/1 on the input's grid: the pixels to monitor (NoData counts as 0). |
 | `--band` | `str` | | The index in an input with several bands per date. |
 | `--keep` | `int` | `2` | Generations of the state kept. |
@@ -757,7 +764,15 @@ The inputs are rasters with one band per date, or per date and spectral band (`2
 | `--overwrite` | `flag` | `False` | Replace the monitor already in the folder. |
 | `--precision` | `str` | `float32` | `float32` or `float64`. |
 
-`--train-start` to `--low` and `--band` are of `ewmacd`. Those of `sccd`:
+`--train-start` to `--low` and `--band` are of `ewmacd`; `--train-start`, `--order`, `--low` and `--band` of `cusum` too. Those of `cusum` alone:
+
+| Option | Type | Default | Description |
+| :--- | :---: | :---: | :--- |
+| `--slack` | `float` | required | What is taken from each observation, in standard deviations, `0` or more. |
+| `--limit` | `float` | required | The cumulative sum above which a loss is confirmed. |
+| `--clip` | `float` | `6` | The most one observation counts, in standard deviations; above `--slack`. |
+
+Those of `sccd`:
 
 | Option | Type | Default | Description |
 | :--- | :---: | :---: | :--- |
@@ -777,7 +792,7 @@ The inputs are rasters with one band per date, or per date and spectral band (`2
 | :--- | :---: | :---: | :--- |
 | `--late` | `str` | `error` | Images older than the last date used: stop, or `skip` them with a warning. |
 | `--at` | date | | Go on from the latest generation kept that ends on this date or before. |
-| `--band` | `str` | | `ewmacd`: the index in an input with several bands per date. |
+| `--band` | `str` | | `ewmacd` and `cusum`: the index in an input with several bands per date. |
 | `--qa`, `--bands`, `--scale` | | | `sccd`, as in `start`. `--qa` is required if `start` had it. |
 | `--log` | path | | A `.parquet` [`AlertLog`](api/change-detection.md#alertlog) that records the new losses; with `--tiles`, a folder of `<tile>.parquet`. |
 

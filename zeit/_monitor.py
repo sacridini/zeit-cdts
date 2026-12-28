@@ -1,15 +1,15 @@
 """``zeit.monitor``: continuous monitoring that goes on from each pixel's saved state. The model
 is trained once; every new image is taken alone and gives the map of alerts. Experimental.
 
-Two methods, EWMACD (here) and S-CCD (``_monitor_sccd``): what differs between them is in one
-object each (``_Ewmacd``, ``_monitor_sccd.Sccd``, chosen by ``_how``); the generations, the blocks,
-the threads, the dates and the grid are common.
+Three methods, EWMACD (here), S-CCD (``_monitor_sccd``) and CUSUM (``_monitor_cusum``): what differs
+between them is in one object each (``_Ewmacd``, ``_monitor_sccd.Sccd``, ``_monitor_cusum._Cusum``,
+chosen by ``_how``); the generations, the blocks, the threads, the dates and the grid are common.
 
 The state is kept per spatial block of ``BLOCK`` x ``BLOCK`` pixels, in memory or in a folder
 (``_monitor_store``): for each block with pixels in the mask, a dictionary of columns, one value
 (or a few rows) per pixel of the mask, row by row. The functions that compute take and return
 such columns and keep nothing. The engines are ``_core.ewmacd.monitor_*`` and
-``_core.sccd.monitor_*``, in Rust.
+``_core.sccd.monitor_*``, in Rust; CUSUM is in NumPy.
 """
 
 import json
@@ -35,6 +35,17 @@ ALERTS = ("none", "provisional", "confirmed", "recovered")
 NONE, PROVISIONAL, CONFIRMED, RECOVERED = range(4)
 NO_MODEL = 255
 DIRECTIONS = ("loss", "gain")
+METHODS = ("ewmacd", "sccd", "cusum")
+_INDEX = ("ewmacd", "cusum")  # the methods of one index, with a training period
+#: The options that not every method takes: name -> (the default of ``monitor``, the methods).
+_OPTIONS = {
+    "train_start": (None, _INDEX), "order": (2, _INDEX), "lmbda": (0.3, ("ewmacd",)), "sigmas": (None, ("ewmacd",)),
+    "persistence": (3, ("ewmacd",)), "xbar_train": (1.5, ("ewmacd",)), "xbar_monitor": (20.0, ("ewmacd",)),
+    "xbar_sustained": (True, ("ewmacd",)), "rounding": (True, ("ewmacd",)), "low": (None, _INDEX),
+    "band": (None, _INDEX), "slack": (None, ("cusum",)), "limit": (None, ("cusum",)), "clip": (None, ("cusum",)),
+    **{name: (None, ("sccd",)) for name in ("qa", "bands", "conse", "prob_threshold", "outlier_prob", "max_angle",
+                                            "detection_bands", "tmask_bands", "valid_range", "scale", "max_queue")},
+}
 SIGMAS, SIGMAS_NORMALIZED = 3.0, 11.0   # the defaults for a plain series (Brooks') and a normalized one (measured)
 BLOCK = 512             # the side of the blocks of a new monitor's state
 MEMORY = 2 << 30        # the values of the blocks read at once: blocks x pixels x dates x 8 bytes
@@ -95,12 +106,15 @@ def monitor(
     valid_range: Optional[tuple] = None,
     scale: Union[float, str, None] = None,
     max_queue: Optional[int] = None,
+    slack: Optional[float] = None,
+    limit: Optional[float] = None,
+    clip: Optional[float] = None,
 ) -> "Monitor":
     """Continuous monitoring from a saved state: give the history once, then each new image to
     :meth:`Monitor.update`, which returns the map of alerts without reading the past again.
     **Experimental**: the interface and the maps may still change.
 
-    Two methods. ``"ewmacd"`` (``zeit.ewmacd``: a harmonic model of the training years and an EWMA
+    Three methods. ``"ewmacd"`` (``zeit.ewmacd``: a harmonic model of the training years and an EWMA
     control chart of its residuals) watches one index. The model is fitted on the data given here,
     so it holds the whole training period: the updates bring dates of ``train_end`` on only. After
     any split of those dates into updates the alerts are the same as those of all the dates at
@@ -114,6 +128,18 @@ def monitor(
     ``max_queue``, the breaks are those of ``zeit.sccd(causal=True)`` with the same parameters and
     one image per day.
 
+    ``"cusum"`` watches one index, like ``"ewmacd"``: a harmonic model of the training years,
+    fitted once by least squares (no outlier screen), and the one-sided cumulative sum of Page
+    (1954) of its residuals. Each clear observation of the monitoring gives ``r = value - model``,
+    then ``t = -r / (sd * sqrt(1 + x' (X'X)^-1 x))`` (the error of a prediction, so that a model of
+    few dates is not overconfident), then the ``z`` of the standard normal with the same
+    probability as ``t`` in the Student distribution of ``n - p`` degrees of freedom (positive for
+    a loss), limited to ``[-clip, clip]``, and ``S = max(0, S + z - slack)``. A loss is confirmed
+    when ``S > limit``: ``alert_date`` is the day ``S`` left 0. While it is open ``S`` is held at
+    ``limit``, and it is over when ``S`` is back at 0. After any split of the dates into updates
+    the state is the same, bit for bit. A pixel with fewer than ``p + 5`` clear observations in
+    the training years (``p = 1 + 2 * order``) has no model.
+
     The images of one day count as one observation, the mean of the clear ones (HLS has Landsat
     and Sentinel-2 on some days), and must arrive together: a day already used takes no more.
     The state is kept in memory, or in
@@ -122,20 +148,21 @@ def monitor(
     Parameters
     ----------
     data
-        The history. ``"ewmacd"``: one index, as for ``zeit.ewmacd``, or a ``pandas.DataFrame``
+        The history. ``"ewmacd"`` and ``"cusum"``: one index, as for ``zeit.ewmacd``, or a ``pandas.DataFrame``
         with ``band=``; it may end before ``train_end`` (nothing monitored yet). ``"sccd"``: the
         bands, as for ``zeit.sccd`` (a ``(time, band, y, x)`` cube, or one pixel as a
         ``pandas.DataFrame`` or ``(time, band)`` DataArray).
     method
-        ``"ewmacd"`` or ``"sccd"``.
+        ``"ewmacd"``, ``"sccd"`` or ``"cusum"``. An option of another method is refused.
 
-    **Both methods**
+    **All methods**
 
     train_end
-        ``"ewmacd"``: required, as for ``zeit.ewmacd``. ``"sccd"``: optional, a year; only breaks
-        from 1 January of it on are alerts (all of them without it).
+        ``"ewmacd"`` and ``"cusum"``: required, as for ``zeit.ewmacd``. ``"sccd"``: optional, a
+        year; only breaks from 1 January of it on are alerts (all of them without it).
     direction
-        ``"loss"``: a loss of vegetation is watched. ``"gain"``: the opposite. ``"ewmacd"``: a loss
+        ``"loss"``: a loss of vegetation is watched. ``"gain"``: the opposite. ``"ewmacd"`` and
+        ``"cusum"``: a loss
         lowers the index (NDVI, NBR), a gain raises it (a disturbance index): the sign is changed
         before the model, and ``magnitude`` comes out positive. ``"sccd"``: a break with red < 0,
         NIR > 0 and SWIR1 < 0 is a gain, any other a loss. The bands are found by their names
@@ -157,9 +184,29 @@ def monitor(
         With ``path``, as in :meth:`Monitor.save`: the generations kept (2), ``"lz4"``,
         ``"zstd"`` or None, and whether to replace the monitor already in the folder.
 
+    **method="ewmacd" and method="cusum"**
+
+    train_start, order, band
+        As for ``zeit.ewmacd``.
+    low
+        Values not above it are missing, on the data as given (before ``direction``).
+
+    **method="cusum" only**
+
+    slack
+        What is taken from ``z`` at each observation, 0 or more: departures smaller than about it
+        do not add up. Required, with ``limit``: no default serves every data. Measured: ``slack=1,
+        limit=8, order=1`` for Sentinel-1 in dB after ``zeit.spatial_normalize``; ``slack=2,
+        limit=13`` for the NDVI of HLS, normalized.
+    limit
+        The ``S`` above which a loss is confirmed, positive. Required.
+    clip
+        The largest ``|z|`` of one observation (default: 6), above ``slack``: one outlier cannot
+        confirm a loss by itself.
+
     **method="ewmacd" only**
 
-    train_start, order, lmbda, persistence, xbar_train, xbar_monitor, rounding, band
+    lmbda, persistence, xbar_train, xbar_monitor, rounding
         As for ``zeit.ewmacd``.
     sigmas
         As for ``zeit.ewmacd``. Default: 11 for a series of ``zeit.spatial_normalize`` (told by its
@@ -174,8 +221,6 @@ def monitor(
         confirmed at the ``persistence``-th, while an isolated cloud that the mask missed is
         provisional only until the next clear observation. Not in Brooks' script nor in Earth
         Engine.
-    low
-        Values not above it are missing, on the data as given (before ``direction``).
 
     **method="sccd" only**
 
@@ -212,6 +257,11 @@ def monitor(
         the control limit (negative, or positive with ``direction="gain"``); NaN for a
         provisional loss that is still pending and without one.
 
+        With ``"cusum"``, provisional is ``S`` above ``limit / 2`` with no loss open,
+        ``n_anomalies`` the observations since ``S`` left 0, and ``magnitude`` the mean residual
+        ``r`` from then to the confirmation (or so far), in the units of the index: negative, or
+        positive with ``direction="gain"``.
+
         With ``"sccd"``, provisional is a pixel whose latest observations depart from its model
         in the watched sense, ``magnitude`` is ``(band, y, x)``, the median difference from the
         model in the units of ``zeit.sccd`` (NaN without an alert), and there is also
@@ -236,8 +286,18 @@ def monitor(
 
     >>> mon = zeit.monitor(cube, method="sccd", qa="fmask", train_end=2025)
     >>> alerts = mon.update(new_cube, qa="fmask")
+
+    CUSUM on radar backscatter in dB (the mean of VV and VH), less the median of the forest on each date:
+
+    >>> s1_n = zeit.spatial_normalize(s1, region=max(forest.shape), percentile=50, mask=forest)
+    >>> mon = zeit.monitor(s1_n, method="cusum", train_end=2025, order=1, slack=1, limit=8, mask=forest)
+
+    References
+    ----------
+    Page, E. S. (1954). Continuous inspection schemes. Biometrika 41(1/2), 100-115.
+    https://doi.org/10.1093/biomet/41.1-2.100
     """
-    of_ewmacd, of_sccd = _check_options(dict(locals()))  # first: the arguments alone
+    options = _check_options(dict(locals()))  # first: the arguments alone
     from ._embeddings import refuse
 
     refuse(data, "zeit.monitor")
@@ -261,8 +321,7 @@ def monitor(
     years, doys = _date_columns(times)
     grid = _grid_of(cube, pixel)
     mask_values = _mask_of(mask, grid)
-    given_params = {name: value for name, (value, _) in of_ewmacd.items() if name != "band"}
-    given_params.update({name: value for name, value in of_sccd.items() if name not in ("qa", "bands", "scale")})
+    given_params = {name: value for name, value in options.items() if name not in ("band", "qa", "bands", "scale")}
     given_params.update(train_end=train_end, direction=direction, precision=precision)
     params = how.setup(source, names, years, _normalization(cube), given_params)
 
@@ -277,34 +336,48 @@ def monitor(
     return mon
 
 
-def _check_options(given: Mapping[str, Any]) -> Tuple[Dict[str, tuple], Dict[str, Any]]:
+def _check_options(given: Mapping[str, Any]) -> Dict[str, Any]:
     """What :func:`monitor` refuses without the data, from its arguments by name: here so that
-    ``start_monitors`` can refuse it before any tile. Returns the parameters of each method."""
+    ``start_monitors`` can refuse it before any tile. Returns the options of the methods."""
     method, direction, precision = given["method"], given["direction"], given["precision"]
-    if method not in ("ewmacd", "sccd"):
-        raise ValueError(f"method must be 'ewmacd' or 'sccd', got {method!r}")
+    if method not in METHODS:
+        raise ValueError(f"method must be 'ewmacd', 'sccd' or 'cusum', got {method!r}")
     if direction not in DIRECTIONS:
         raise ValueError(f"direction must be 'loss' or 'gain', got {direction!r}")
     if precision not in ("float32", "float64"):
         raise ValueError(f"precision must be 'float32' or 'float64', got {precision!r}")
-    defaults = dict(train_start=None, order=2, lmbda=0.3, sigmas=None, persistence=3, xbar_train=1.5,
-                    xbar_monitor=20.0, xbar_sustained=True, rounding=True, low=None, band=None)
-    of_ewmacd = {name: (given[name], default) for name, default in defaults.items()}
-    of_sccd = {name: given[name] for name in ("qa", "bands", "conse", "prob_threshold", "outlier_prob", "max_angle",
-                                              "detection_bands", "tmask_bands", "valid_range", "scale", "max_queue")}
-    if method == "sccd":
-        wrong = [name for name, (value, default) in of_ewmacd.items()
-                 if not (value is default or (np.isscalar(value) and value == default))]
-    else:
-        wrong = [name for name, value in of_sccd.items() if value is not None]
+    wrong: Dict[tuple, list] = {}  # the methods an option is of -> the options given here
+    for name, (default, methods) in _OPTIONS.items():
+        value = given[name]
+        if method not in methods and not (value is default or (np.isscalar(value) and value == default)):
+            wrong.setdefault(methods, []).append(name)
     if wrong:
-        other = "ewmacd" if method == "sccd" else "sccd"
-        raise ValueError(f"{', '.join(wrong)}: only with method={other!r}, not with method={method!r}")
-    if method == "ewmacd":
+        raise ValueError("; ".join(f"{', '.join(names)}: only with method={' or '.join(map(repr, methods))}, not with "
+                                   f"method={method!r}" for methods, names in wrong.items()))
+    if method in _INDEX:
         if given["train_end"] is None:
-            raise TypeError("zeit.monitor: method='ewmacd' needs train_end=, the first year monitored")
+            raise TypeError(f"zeit.monitor: method={method!r} needs train_end=, the first year monitored")
         _check_model(given["lmbda"], given["order"])
-    return of_ewmacd, of_sccd
+    if method == "cusum":
+        _check_cusum(given["slack"], given["limit"], given["clip"])
+    return {name: given[name] for name in _OPTIONS}
+
+
+def _check_cusum(slack: Optional[float], limit: Optional[float], clip: Optional[float]) -> None:
+    if slack is None or limit is None:
+        raise TypeError("zeit.monitor: method='cusum' needs slack= and limit=, there is no default that serves every "
+                        "data. Measured: slack=1, limit=8, order=1 for Sentinel-1 in dB, normalized; slack=2, limit=13 "
+                        "for the normalized NDVI of HLS")
+    if not (np.isfinite(slack) and slack >= 0):
+        raise ValueError(f"slack must be 0 or more, got {slack!r}")
+    if not (np.isfinite(limit) and limit > 0):
+        raise ValueError(f"limit must be positive, got {limit!r}")
+    if clip is None:
+        from ._monitor_cusum import CLIP
+
+        clip = CLIP
+    if not (np.isfinite(clip) and clip > slack):  # otherwise S could never rise
+        raise ValueError(f"clip must be above slack ({slack!r}), got {clip!r}")
 
 
 def _normalization(cube: xr.DataArray) -> Optional[Dict[str, Any]]:
@@ -368,10 +441,10 @@ def open_monitor(path: Any, *, at: Any = None, n_jobs: int = -1) -> "Monitor":
 class Monitor:
     """The saved state of :func:`zeit.monitor`, which goes on with new images. Experimental.
 
-    The same for both methods: :meth:`update` takes new dates and returns the maps of
+    The same for all methods: :meth:`update` takes new dates and returns the maps of
     ``alerts``, :meth:`save` puts the state in a folder, ``method``, ``params``, ``dates``,
     ``last_date`` and ``path`` say what it holds. What the state is, the parameters and the maps
-    of ``"ewmacd"`` and ``"sccd"`` are told in :func:`zeit.monitor`.
+    of ``"ewmacd"``, ``"sccd"`` and ``"cusum"`` are told in :func:`zeit.monitor`.
     """
 
     def __init__(self, method: str, params: Dict[str, Any], grid: _Grid, mask: np.ndarray, names: tuple,
@@ -496,12 +569,12 @@ class Monitor:
         be on the grid of the training, and of its band and scale where both are known; on any
         error the state is left as it was.
 
-        ``band`` is of ``method="ewmacd"``; ``qa``, ``bands`` and ``scale`` are of ``"sccd"`` and
+        ``band`` is of ``method="ewmacd"`` and ``"cusum"``; ``qa``, ``bands`` and ``scale`` are of ``"sccd"`` and
         as in :func:`zeit.monitor`: give the ``qa`` of the new images each time (an error
         without it, if the monitor was created with one), and the same ``bands`` in the same order and the same units.
 
-        In a folder, a block without new data is neither read nor written: ``"ewmacd"``, without a
-        clear observation; ``"sccd"``, without an observation (cloudy ones are counted, so they
+        In a folder, a block without new data is neither read nor written: ``"ewmacd"`` and
+        ``"cusum"``, without a clear observation; ``"sccd"``, without an observation (cloudy ones are counted, so they
         write the state alone). The new generation counts only once it is complete. Only one
         process writes a folder at a time, and a monitor opened before another one updated it must
         be opened again.
@@ -639,6 +712,10 @@ def _how(method: str) -> Any:
         from ._monitor_sccd import SCCD
 
         return SCCD
+    if method == "cusum":
+        from ._monitor_cusum import CUSUM
+
+        return CUSUM
     raise ValueError(f"unknown method {method!r}")
 
 
@@ -655,7 +732,7 @@ class _Ewmacd:
              scale: Any) -> Tuple[xr.DataArray, bool, tuple]:
         given = [n for n, v in (("qa", qa), ("bands", bands), ("scale", scale)) if v is not None]
         if given:
-            raise ValueError(f"{', '.join(given)}: only with method='sccd', not with method='ewmacd'")
+            raise ValueError(f"{', '.join(given)}: only with method='sccd', not with method={self.name!r}")
         return _read(data, dates=dates, band=band, nodata=nodata, chunks=chunks)
 
     def cube(self, source: xr.DataArray) -> xr.DataArray:
@@ -719,9 +796,13 @@ class _Ewmacd:
         values = _prepare(_values(source, ys, xs, inside, threads), images, params)
         if not np.isfinite(values).any():  # a date left out of the chart writes nothing
             return None
-        state = _advance(load(entry["model"]), load(entry["state"]), monitor_start, values, years, doys, days,
-                         params, threads)
+        state = self.next_state(load(entry["model"]), load(entry["state"]), monitor_start, values, years, doys, days,
+                                params, threads)
         return {"state": state}, None
+
+    def next_state(self, model: Columns, state: Columns, monitor_start: int, values: np.ndarray, years: np.ndarray,
+                   doys: np.ndarray, days: np.ndarray, params: Dict[str, Any], threads: int) -> Columns:
+        return _advance(model, state, monitor_start, values, years, doys, days, params, threads)
 
     def alert_columns(self, load: Any, entry: dict, monitor_start: int, since: int, params: Dict[str, Any],
                       threads: int) -> Columns:

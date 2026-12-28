@@ -408,22 +408,27 @@ def _monitor_report(mon, args: argparse.Namespace) -> None:
         print(f"Saved the alerts to {args.alerts}")
 
 
-#: The options of ``zeit monitor start`` of one method alone, as their names in the arguments.
+#: The options of ``zeit monitor start`` that not every method takes, as their names in the arguments.
 _MONITOR_OF = {
     "ewmacd": ("train_start", "order", "lmbda", "sigmas", "persistence", "xbar_train", "xbar_monitor",
                "xbar_sustained", "low", "band"),
     "sccd": ("qa", "bands", "scale", "conse", "prob_threshold", "outlier_prob", "max_angle", "detection_bands",
              "tmask_bands", "valid_range", "max_queue"),
+    "cusum": ("train_start", "order", "low", "band", "slack", "limit", "clip"),
 }
 
 
 def _monitor_options(args: argparse.Namespace) -> dict:
     """The options of ``zeit monitor start`` as those of ``zeit.monitor``: the ones given, so that
-    its defaults hold for the rest and one of the other method is refused."""
-    other = "sccd" if args.method == "ewmacd" else "ewmacd"
-    wrong = ["--" + name.replace("_", "-") for name in _MONITOR_OF[other] if getattr(args, name) is not None]
+    its defaults hold for the rest and one of another method is refused."""
+    wrong: dict = {}  # the methods an option is of -> the options given here
+    for name in dict.fromkeys(name for names in _MONITOR_OF.values() for name in names):
+        if name not in _MONITOR_OF[args.method] and getattr(args, name) is not None:
+            methods = " or ".join(method for method, names in _MONITOR_OF.items() if name in names)
+            wrong.setdefault(methods, []).append("--" + name.replace("_", "-"))
     if wrong:
-        raise ValueError(f"{', '.join(wrong)}: only with --method {other}, not with --method {args.method}")
+        raise ValueError("; ".join(f"{', '.join(names)}: only with --method {methods}, not with --method {args.method}"
+                                   for methods, names in wrong.items()))
     options = dict(method=args.method, train_end=args.train_end, direction=args.direction, keep=args.keep,
                    compression=None if args.compression == "none" else args.compression, overwrite=args.overwrite,
                    precision=args.precision)
@@ -637,6 +642,10 @@ def _monitor_status_cli(args: argparse.Namespace) -> None:
         names = mon._names[0]
         listed = f"{p['n_bands']} without names" if names is None else ", ".join(names)
         print(f"  Bands:      {listed}{', masked by qa' if p['masked_by_qa'] else ''}")
+    elif mon.method == "cusum":
+        low = "" if p["low"] is None else f", low {p['low']:g}"
+        print(f"  Parameters: training {p['train_start']}-{p['train_end'] - 1}, order {p['order']}, slack {p['slack']:g}, "
+              f"limit {p['limit']:g}, clip {p['clip']:g}{low}")
     else:
         low = "" if p["low"] is None else f", low {p['low']:g}"
         print(f"  Parameters: training {p['train_start']}-{p['train_end'] - 1}, order {p['order']}, lmbda {p['lmbda']:g}, sigmas {p['sigmas']:g}, "
@@ -708,12 +717,12 @@ def _add_monitor_args(subparsers) -> None:
     mo_sub = mo_parser.add_subparsers(dest="monitor_command")
     dates = "(dates in the band names, as save_raster writes them)"
     start = mo_sub.add_parser("start", help="Train on the history and write the state into a folder")
-    start.add_argument("input", help=f"The history: one index (ewmacd) or the bands (sccd) {dates}")
+    start.add_argument("input", help=f"The history: one index (ewmacd, cusum) or the bands (sccd) {dates}")
     start.add_argument("folder", help="The folder of the state: new or empty")
-    start.add_argument("--method", choices=["ewmacd", "sccd"], default="ewmacd", help="The monitoring method "
+    start.add_argument("--method", choices=["ewmacd", "sccd", "cusum"], default="ewmacd", help="The monitoring method "
                        "(default: ewmacd)")
-    start.add_argument("--train-end", type=int, default=None, help="ewmacd (required): first year after the training "
-                       "period. sccd (optional): only breaks from this year on are alerts")
+    start.add_argument("--train-end", type=int, default=None, help="ewmacd, cusum (required): first year after the "
+                       "training period. sccd (optional): only breaks from this year on are alerts")
     start.add_argument("--direction", choices=["loss", "gain"], default="loss",
                        help="The changes watched: a loss of vegetation or a gain (default: loss)")
     start.add_argument("--mask", default=None, help="Raster of 0/1 on the input's grid: the pixels to monitor "
@@ -724,7 +733,7 @@ def _add_monitor_args(subparsers) -> None:
     start.add_argument("--overwrite", action="store_true", help="Replace the monitor already in the folder")
     start.add_argument("--precision", choices=["float32", "float64"], default="float32",
                        help="Numbers of the state (default: float32)")
-    ew = start.add_argument_group("options of --method ewmacd")
+    ew = start.add_argument_group("options of --method ewmacd (--train-start, --order, --low and --band: cusum too)")
     ew.add_argument("--train-start", type=int, default=None, help="First year of the training (default: the first)")
     ew.add_argument("--order", type=int, default=None, help="Sine and cosine pairs of the model (default: 2)")
     ew.add_argument("--lmbda", type=float, default=None, help="Weight of each new residual in the EWMA (default: 0.3)")
@@ -738,6 +747,13 @@ def _add_monitor_args(subparsers) -> None:
                          "as a clearcut; an isolated one is still left out (default: on)")
     ew.add_argument("--low", type=float, default=None, help="Values not above it are missing")
     ew.add_argument("--band", default=None, help="The index in an input with several bands per date")
+    cu = start.add_argument_group("options of --method cusum")
+    cu.add_argument("--slack", type=float, default=None, help="Required: what each observation takes from the sum, in "
+                    "standard deviations (measured: 1 for Sentinel-1 in dB, 2 for HLS NDVI, both normalized)")
+    cu.add_argument("--limit", type=float, default=None, help="Required: the sum that confirms a loss (measured: 8 for "
+                    "Sentinel-1 with --slack 1 --order 1, 13 for HLS NDVI with --slack 2)")
+    cu.add_argument("--clip", type=float, default=None, help="The most one observation counts, in standard deviations "
+                    "(default: 6)")
     sc = start.add_argument_group("options of --method sccd")
     _add_monitor_sccd_input(sc)
     sc.add_argument("--conse", type=int, default=None, help="Consecutive anomalous observations to flag a change "
@@ -763,7 +779,7 @@ def _add_monitor_args(subparsers) -> None:
                         help="Images older than the last date used: stop (default) or leave them out")
     update.add_argument("--at", default=None, help="Go on from the latest generation kept that ends on this date "
                         "or before, to take a late image (give it with every date since)")
-    update.add_argument("--band", default=None, help="ewmacd: the index in an input with several bands per date")
+    update.add_argument("--band", default=None, help="ewmacd, cusum: the index in an input with several bands per date")
     update.add_argument("--log", default=None, metavar="FILE", help="Record the new losses in this .parquet "
                         "(zeit.AlertLog), for `zeit monitor events`; with --tiles, a folder of <tile>.parquet")
     _add_monitor_sccd_input(update.add_argument_group("options of a monitor of method sccd"))

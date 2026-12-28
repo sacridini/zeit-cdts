@@ -173,7 +173,8 @@ class _Sccd:
              scale: Any) -> Tuple[_Source, bool, tuple]:
         """The data, True for one pixel, and (band names, scale_factor, add_offset), None where unknown."""
         if band is not None:
-            raise ValueError("band: only with method='ewmacd', not with method='sccd' (bands= chooses its bands)")
+            raise ValueError("band: only with method='ewmacd' or 'cusum', not with method='sccd' (bands= chooses its "
+                             "bands)")
         data, qa = _one_date(data, qa, chunks)
         cube, codes, pixel = _as_ccdc_cube(data, qa=qa, dates=dates, bands=bands, chunks=chunks)
         times = pd.DatetimeIndex(cube.time.values)

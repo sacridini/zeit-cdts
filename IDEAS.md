@@ -6496,7 +6496,7 @@ passam de 1 desvio padrão e alerta quando a soma passa de 8. Limites dos dois m
 - **Decisão proposta:** não entra agora como mais um método do `zeit.monitor`. É candidato a motor da Fase 36, porque soma evidência de sensores
   diferentes sem mudar de forma. O risco dele é o viés do modelo, que também se soma; só foi testado em um ano de monitoramento.
 
-## Fase 37: CUSUM como método do `zeit.monitor`, para o corte parcial (proposta de 2026-12-28)
+## Fase 37: CUSUM como método do `zeit.monitor`, para o corte parcial (proposta de 2026-12-28) — **Feito**
 
 **37a, vários anos de monitoramento** — **Medida** (2026-12-28). A dúvida era se o viés do modelo se acumula na soma. Ajustes fixos: a receita da 34h
 e o CUSUM do teste anterior (`slack=1`, `limit=8`), com cada observação limitada a 6 desvios. Cortes simulados em 1º de março de um dos anos,
@@ -6515,6 +6515,15 @@ achados até o fim dele; falsos acumulados até o último ano:
 - HLS (NDVI normalizado, treino 2021 a 2023, monitoramento 2024 a 2026, uma área seca e uma úmida): com o ajuste escolhido na seca, 76 / 2,1% contra
   76 / 2,5% (`sigmas=11, persistence=3`) nela, e 79 / 4,8% contra 80 / 8,9% na úmida. Escolhido na úmida, só troca falsos por achados na seca.
 - Limites: cortes simulados e permanentes (o corte real no radar se apaga em meses), e poucas áreas. Scripts em `build/s1_monitor/cusum_years`.
+
+**37b, `zeit.monitor(method="cusum")`** — **Feita** (2026-12-28), `zeit/_monitor_cusum.py`, em NumPy; o EWMACD continua o padrão.
+
+- `slack` e `limit` são obrigatórios: o par do radar (1 e 8) daria uns 30% de falsos no NDVI em três anos, e o do NDVI (2 e 13) quase não acharia
+  nada no radar. O erro sugere os dois pares.
+- Além do protótipo: a perda acaba quando a soma volta a 0 (aberta, ela fica presa em `limit`), e outra pode ser alertada depois. Cada observação é
+  limitada a 6 desvios para os dois lados. A soma usa o erro de predição, para um treino curto não dar confiança demais.
+- Nos dados reais, igual ao protótipo nas dez áreas (falsos com até 0,02 ponto de diferença numa delas). Bloco de 512 x 512: treino 1,5 s, uma data
+  0,03 s; 110 bytes por pixel com `order=2`.
 
 ## Para depois
 

@@ -266,6 +266,27 @@ A loss of a small part of the pixel needs a lower `sigmas`, and a higher `persis
 
 The simulated losses stay to the end of the year. Selective logging closes within months and leaves less bare soil, so expect less of it to be found.
 
+#### `method="cusum"`: small losses that add up
+
+[`method="cusum"`](../api/change-detection.md#monitor-cusum) adds up the residuals date after date, less a `slack`, and confirms a loss when the sum passes `limit`. A small loss that lasts is found with fewer false alerts, mostly in radar:
+
+```python
+zeit.monitor(ndvi_normalized, method="cusum", train_end=2026, slack=2, limit=13)            # HLS
+zeit.monitor(prepare(history), method="cusum", train_end=2021, mask=forest,                 # Sentinel-1, with
+             order=1, slack=1, limit=8)                                                     # prepare() from below
+```
+
+Both numbers are required, because no single pair works for every kind of data. We let both methods run for several years, with losses of 20% of the cell put in on one date of each year and looked for until its end. The false alerts are those of all the years together:
+
+| | EWMACD: found / false | CUSUM: found / false |
+| :--- | ---: | ---: |
+| Sentinel-1, humid Amazon (4 areas, 2021 to 2024) | 44% / 1.2% | 59% / 0.6% |
+| Sentinel-1, dry Chaco (4 areas, 2021 and 2025) | 50% / 4.9% | 54% / 4.0% |
+| HLS NDVI, dry Chaco (1 area, 2024 to 2026) | 76% / 2.5% | 76% / 2.1% |
+| HLS NDVI, humid Chaco (1 area, 2024 to 2026) | 80% / 8.9% | 79% / 4.8% |
+
+EWMACD has the settings of this page (`sigmas=6, order=1` for radar, the default for the NDVI). The settings of CUSUM for the NDVI were chosen on the dry area of the table. In radar CUSUM confirms these losses about 10 days later, and clear-cuts are found equally often by both, so EWMACD stays the default.
+
 ## S-CCD: on every pixel, or only on the alerts
 
 The steps above use EWMACD on one index. [`monitor`](../api/change-detection.md#monitor) also runs **S-CCD**, on every pixel, with several bands together and no training period:

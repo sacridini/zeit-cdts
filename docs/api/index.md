@@ -160,7 +160,7 @@
 | [`bfast`](change-detection.md#bfast) | Trend and seasonal breaks |
 | [`coded`](change-detection.md#coded) | Forest degradation and deforestation from the NDFI (CODED) |
 | [`ewmacd`](change-detection.md#ewmacd) | Monitoring of irregular series with EWMA control charts (EWMACD): disturbance, recovery, gain |
-| [`monitor`](change-detection.md#monitor) | Continuous monitoring from a saved state, with EWMACD or S-CCD on every pixel: each new image gives the map of alerts (experimental) |
+| [`monitor`](change-detection.md#monitor) | Continuous monitoring from a saved state, with EWMACD, S-CCD or CUSUM on every pixel: each new image gives the map of alerts (experimental) |
 | [`open_monitor`](change-detection.md#open_monitor) | The monitor saved in a folder, at its last state or an earlier one |
 | [`Monitor`](change-detection.md#monitor-class) | The saved state: `update`, `save`, `alerts` |
 | [`start_monitors`](change-detection.md#start_monitors) | One monitor per tile, over a folder of tiles (experimental) |

@@ -32,6 +32,8 @@ FORMAT_VERSION = 1
 #: The format of an S-CCD monitor, which has a queue per block. A number of its own, so that a zeit
 #: that only knows the EWMACD folders says it cannot read it; those are not changed.
 SCCD_FORMAT_VERSION = 3
+#: The format of a CUSUM monitor, a model and a state of its own, which an older zeit cannot read.
+CUSUM_FORMAT_VERSION = 4
 FORMAT = "zeit.monitor"
 COMPRESSIONS = ("lz4", "zstd", None)
 
@@ -353,9 +355,9 @@ def _canonical(data: Dict[str, Any]) -> bytes:
 
 
 def _check_version(version: Any, file: Path) -> None:
-    if version not in (FORMAT_VERSION, SCCD_FORMAT_VERSION):
-        raise ValueError(f"{file} has the format_version {version!r}, and this zeit reads {FORMAT_VERSION} and "
-                         f"{SCCD_FORMAT_VERSION}: "
+    if version not in (FORMAT_VERSION, SCCD_FORMAT_VERSION, CUSUM_FORMAT_VERSION):
+        raise ValueError(f"{file} has the format_version {version!r}, and this zeit reads {FORMAT_VERSION}, "
+                         f"{SCCD_FORMAT_VERSION} and {CUSUM_FORMAT_VERSION}: "
                          "it was written by another version of zeit; update zeit to open it")
 
 

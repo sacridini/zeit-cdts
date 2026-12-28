@@ -94,7 +94,8 @@ def start_monitors(images: Any, root: Any, *, mask: Any = None, alerts: Any = No
         Print one line per tile and a summary.
     **monitor_options
         The options of :func:`zeit.monitor`, the same for every tile: ``method="ewmacd"`` (default;
-        ``train_end`` is required) or ``"sccd"``. ``qa`` is the name of a band of the tiles'
+        ``train_end`` is required), ``"sccd"`` or ``"cusum"`` (``train_end``, ``slack`` and
+        ``limit`` are required). ``qa`` is the name of a band of the tiles'
         images (``"fmask"``): an array would not serve every tile.
 
     Returns

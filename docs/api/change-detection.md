@@ -642,7 +642,7 @@ px = zeit.ewmacd(ndvi.isel(x=120, y=80), train_end=2017)  # one pixel: its chart
 !!! warning "Experimental"
     `monitor`, `open_monitor` and the `Monitor` class are experimental: the interface, the maps and the format of the folder may still change.
 
-`ewmacd` reads a whole series every time. `monitor` trains the same model once, keeps the state of every pixel, and each new image is taken alone and gives the map of alerts, without reading the past again. After any split of the dates into updates the alerts are the same as those of all the dates at once, and the events are those of `ewmacd` with the same `xbar_sustained` (bit for bit with `precision="float64"`). `monitor` has it on by default, unlike `ewmacd`. For a worked example on a real forest, see the [Continuous monitoring tutorial](../tutorials/monitoring.md).
+`ewmacd` reads a whole series every time. `monitor` trains a model once, keeps the state of every pixel, and each new image is taken alone and gives the map of alerts, without reading the past again. After any split of the dates into updates the alerts are the same as those of all the dates at once, and with `method="ewmacd"` the events are those of `ewmacd` with the same `xbar_sustained` (bit for bit with `precision="float64"`). `monitor` has it on by default, unlike `ewmacd`. For a worked example on a real forest, see the [Continuous monitoring tutorial](../tutorials/monitoring.md).
 
 Two things to plan for:
 
@@ -654,46 +654,62 @@ Two things to plan for:
 <!-- sig: zeit.monitor -->
 ```python
 zeit.monitor(
-    data, *, method="ewmacd", train_end=None, train_start=None, order=2,
-    lmbda=0.3, sigmas=None, persistence=3, xbar_train=1.5,
+    data, *, method="ewmacd", train_end=None, train_start=None,
+    order=2, lmbda=0.3, sigmas=None, persistence=3, xbar_train=1.5,
     xbar_monitor=20.0, xbar_sustained=True, rounding=True, low=None,
-    direction="loss",
-    mask=None, precision="float32", dates=None, band=None,
-    nodata="auto", chunks=None, n_jobs=-1, path=None, keep=2,
-    compression="lz4", overwrite=False,
-    qa=None, bands=None, conse=None, prob_threshold=None,
-    outlier_prob=None, max_angle=None, detection_bands=None,
-    tmask_bands=None, valid_range=None, scale=None, max_queue=None,
+    direction="loss", mask=None, precision="float32", dates=None,
+    band=None, nodata="auto", chunks=None, n_jobs=-1, path=None,
+    keep=2, compression="lz4", overwrite=False, qa=None, bands=None,
+    conse=None, prob_threshold=None, outlier_prob=None,
+    max_angle=None, detection_bands=None, tmask_bands=None,
+    valid_range=None, scale=None, max_queue=None, slack=None,
+    limit=None, clip=None,
 )
 ```
 
-Takes the history and returns a [`Monitor`](#monitor-class), which goes on with each new image. Two methods, both on every pixel of the mask:
+Takes the history and returns a [`Monitor`](#monitor-class), which goes on with each new image. Three methods, all on every pixel of the mask:
 
 - `"ewmacd"` ([`ewmacd`](#ewmacd)): one index, a model of the training years and a control chart. Light: about 40 bytes of state per pixel on disk, two generations included.
 - `"sccd"` ([`sccd`](#sccd) with `causal=True`): several bands together and no training period, since the model follows the series. Its state is much larger, about 1 KB per pixel in memory and 0.9 KB on disk per generation. After a break a pixel waits about a year for a new model, and is not watched meanwhile: the map `mode` says where.
+- `"cusum"`: one index, a harmonic model of the training years and the one-sided cumulative sum of its residuals ([CUSUM](#monitor-cusum), Page 1954). With `order=2`, about 110 bytes of model and state per pixel in memory. `slack` and `limit` are required.
 
 To have S-CCD check only the pixels that another monitor alerted, see [`confirm_alerts`](#confirm_alerts).
 
 The images of one day count as one observation, the mean of the clear ones: HLS has Landsat and Sentinel-2 on some days. They must arrive in the same update, since a day already used takes no more.
 
+#### CUSUM { #monitor-cusum }
+
+The model is fitted once, by least squares on the clear observations of the training years, with no outlier screen: a constant and `order` sine and cosine pairs of the day of the year (`p = 1 + 2 * order` coefficients). A pixel with fewer than `p + 5` of them, or without noise, has no model (`alert` 255). Each later clear observation gives:
+
+1. `r = value - model`;
+2. `t = -r / (sd * sqrt(1 + x' (X'X)^-1 x))`, the error of a prediction, so a model of few dates is not overconfident;
+3. `z`, the standard normal with the same probability as `t` in the Student distribution of `n - p` degrees of freedom, positive for a loss, limited to `[-clip, clip]`;
+4. `S = max(0, S + z - slack)`.
+
+A loss is confirmed when `S > limit`: `alert_date` is the day `S` left 0, `confirm_date` the day it passed `limit`. While it is open `S` is held at `limit`, and the loss is over (`alert` 3) when `S` is back at 0. Without an open loss, `S > limit / 2` is provisional. A cloudy date changes nothing, and any split of the dates into updates gives the same state, bit for bit.
+
+`slack` and `limit` have no default, since none serves every data. Measured values to start from: `slack=1, limit=8, order=1` for Sentinel-1 in dB after [`spatial_normalize`](#spatial_normalize); `slack=2, limit=13` for the normalized NDVI of HLS.
+
+Page, E. S. (1954). Continuous inspection schemes. *Biometrika* 41(1/2), 100-115. [doi:10.1093/biomet/41.1-2.100](https://doi.org/10.1093/biomet/41.1-2.100)
+
 <div class="params" markdown>
 
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `data` | `DataArray`, `Dataset`, path, `pd.Series`, `DataFrame`, `ndarray` or list | required | `"ewmacd"`: the history of one index, as for [`ewmacd`](#ewmacd) (a `DataFrame` with `band=`); it may end before `train_end`. `"sccd"`: the bands, as for [`sccd`](#sccd). |
-| `method` | `str` | `"ewmacd"` | `"ewmacd"` or `"sccd"`. A parameter of the other method is refused. |
-| `train_end` | `int` | `None` | `"ewmacd"`: required, the first year after the training period, exclusive; updates bring dates of this year on. `"sccd"`: optional, the breaks before this year are no alerts. |
+| `data` | `DataArray`, `Dataset`, path, `pd.Series`, `DataFrame`, `ndarray` or list | required | `"ewmacd"` and `"cusum"`: the history of one index, as for [`ewmacd`](#ewmacd) (a `DataFrame` with `band=`); it may end before `train_end`. `"sccd"`: the bands, as for [`sccd`](#sccd). |
+| `method` | `str` | `"ewmacd"` | `"ewmacd"`, `"sccd"` or `"cusum"`. A parameter of another method is refused. |
+| `train_end` | `int` | `None` | `"ewmacd"` and `"cusum"`: required, the first year after the training period, exclusive; updates bring dates of this year on. `"sccd"`: optional, the breaks before this year are no alerts. |
 | `train_start` | `int` | `None` | The first year of the training. Default: the first year. |
-| `order` | `int` | `2` | As in `ewmacd`. |
-| `lmbda` | `float` | `0.3` | As in `ewmacd`. |
+| `order` | `int` | `2` | As in `ewmacd`. `"cusum"` too. |
+| `lmbda` | `float` | `0.3` | `"ewmacd"` only, as in `ewmacd`. |
 | `sigmas` | `float` | `None` | As in `ewmacd`. Default: `11` for a series of [`spatial_normalize`](#spatial_normalize), told by its attribute, and `3` for any other. |
-| `persistence` | `int` | `3` | As in `ewmacd`: the dates a loss must last to be confirmed. |
-| `xbar_train` | `float` | `1.5` | As in `ewmacd`. |
-| `xbar_monitor` | `float` | `20.0` | As in `ewmacd`. |
+| `persistence` | `int` | `3` | `"ewmacd"` only, as in `ewmacd`: the dates a loss must last to be confirmed. |
+| `xbar_train` | `float` | `1.5` | `"ewmacd"` only, as in `ewmacd`. |
+| `xbar_monitor` | `float` | `20.0` | `"ewmacd"` only, as in `ewmacd`. |
 | `xbar_sustained` | `bool` | `True` | As in `ewmacd`, but on by default here (the only default that differs): a clear-cut of a stable forest is often beyond `xbar_monitor` standard deviations and, screened out, would never be alerted. With it, such a loss is provisional from its first observation and confirmed at the `persistence`-th; an isolated cloud the mask missed is provisional until the next clear observation, then gone. Not in Brooks' script nor in Earth Engine. |
-| `rounding` | `bool` | `True` | As in `ewmacd`. |
+| `rounding` | `bool` | `True` | `"ewmacd"` only, as in `ewmacd`. |
 | `low` | `float` | `None` | Values not above it are missing, on the data as given (before `direction`). |
-| `direction` | `str` | `"loss"` | `"loss"`: a loss of vegetation is watched; `"gain"`: the opposite. `"ewmacd"`: a loss lowers the index (NDVI, NBR); with `"gain"` it raises it (a disturbance index), the sign is changed before the model and `magnitude` comes out positive. `"sccd"`: a break with red < 0, NIR > 0 and SWIR1 < 0 is a gain, any other a loss; the bands are known by their names or, with 6 bands, by the order Blue, Green, Red, NIR, SWIR1, SWIR2. |
+| `direction` | `str` | `"loss"` | `"loss"`: a loss of vegetation is watched; `"gain"`: the opposite. `"ewmacd"` and `"cusum"`: a loss lowers the index (NDVI, NBR); with `"gain"` it raises it (a disturbance index), the sign is changed before the model and `magnitude` comes out positive. `"sccd"`: a break with red < 0, NIR > 0 and SWIR1 < 0 is a gain, any other a loss; the bands are known by their names or, with 6 bands, by the order Blue, Green, Red, NIR, SWIR1, SWIR2. |
 | `mask` | `DataArray` or array | `None` | Boolean or 0/1 `(y, x)` on the grid of the data: the pixels to monitor. The others have no state and are not computed. |
 | `precision` | `str` | `"float32"` | `"float32"` (compact state) or `"float64"`. |
 | `dates` | list | `None` | The dates of a series that has none. |
@@ -711,6 +727,9 @@ The images of one day count as one observation, the mean of the clear ones: HLS 
 | `outlier_prob` | `float` | `None` | `"sccd"` only: `1 - (1 - prob_threshold) / 10`, at least `0.99999`. |
 | `max_angle`, `detection_bands`, `tmask_bands`, `valid_range` | | `None` | `"sccd"` only, with the defaults of `sccd`. |
 | `max_queue` | `int` | `None` | `"sccd"` only: `300`, the most observations a pixel keeps while it waits for a model (`0`: no limit). |
+| `slack` | `float` | `None` | `"cusum"` only, required: what is taken from `z` at each observation, `0` or more. |
+| `limit` | `float` | `None` | `"cusum"` only, required: the `S` above which a loss is confirmed, positive. |
+| `clip` | `float` | `None` | `"cusum"` only: `6`, the largest `\|z\|` of one observation, above `slack`. |
 
 </div>
 
@@ -720,13 +739,13 @@ The images of one day count as one observation, the mean of the clear ones: HLS 
 
 | Variable | Meaning |
 | :--- | :--- |
-| `alert` | `0` none. `1` provisional: a loss too short to count yet (fewer than `persistence` or `conse` dates), held anomalies of `xbar_sustained` included. `2` confirmed: a loss that lasted and is still on (S-CCD: the latest one). `3` recovered: the latest loss was confirmed and is over (S-CCD: a gain came after it). `255` no model or outside the mask (NoData). |
+| `alert` | `0` none. `1` provisional: a loss too short to count yet (fewer than `persistence` or `conse` dates), held anomalies of `xbar_sustained` included; `"cusum"`: `S > limit / 2`. `2` confirmed: a loss that lasted and is still on (S-CCD: the latest one). `3` recovered: the latest loss was confirmed and is over (S-CCD: a gain came after it). `255` no model or outside the mask (NoData). |
 | `alert_date` | The first observation of the latest loss (of the pending one, when provisional). `NaT` without one. |
 | `confirm_date` | The observation that confirmed it. `NaT` while provisional. |
 | `last_observation` | The last clear observation used (`NaT` without a model): tells "nothing" from "cloudy for three months". |
 | `new` | A loss was confirmed in this update (the creation counts as the first one). With `alert` 1, that loss is already over and another one is pending. |
-| `n_anomalies` | Observations of the provisional loss so far, `0` otherwise. With `xbar_sustained`, those in the chart and those held, which can add up to more than `persistence`. |
-| `magnitude` | The most extreme flag of the loss, in multiples of the control limit (negative, positive with `direction="gain"`). `NaN` for a provisional loss still pending, and without a loss. S-CCD: `(band, y, x)`, the median difference from the model in reflectance × 10,000, of the provisional loss too. |
+| `n_anomalies` | Observations of the provisional loss so far, `0` otherwise. `"cusum"`: since `S` left 0. With `xbar_sustained`, those in the chart and those held, which can add up to more than `persistence`. |
+| `magnitude` | The most extreme flag of the loss, in multiples of the control limit (negative, positive with `direction="gain"`). `NaN` for a provisional loss still pending, and without a loss. CUSUM: the mean residual from the day `S` left 0 to the confirmation (of the provisional loss so far too), in the units of the index, negative (positive with `direction="gain"`). S-CCD: `(band, y, x)`, the median difference from the model in reflectance × 10,000, of the provisional loss too. |
 | `mode` | S-CCD only. `0` waiting for the observations to start a model (the pixel is not watched), `1` monitoring, `255` outside the mask. |
 
 Whatever the split of the dates into updates, the maps are those of one run (`new` aside, which is of the latest update). With `precision="float64"`, one image a day and no pixel past `max_queue`, the breaks of `"sccd"` are those of `sccd(causal=True)` with the same parameters.
@@ -746,6 +765,9 @@ alerts = mon.update(new_images)                            # lazy (dask), one ch
 
 mon = zeit.monitor(cube, method="sccd", qa="fmask", train_end=2025, mask=forest)   # S-CCD, every pixel
 alerts = mon.update(new_cube, qa="fmask")
+
+s1_n = zeit.spatial_normalize(s1, region=max(forest.shape), percentile=50, mask=forest)   # VV and VH, dB
+mon = zeit.monitor(s1_n, method="cusum", train_end=2025, order=1, slack=1, limit=8, mask=forest)
 ```
 
 The command line has the same three steps: [`zeit monitor start`, `update` and `status`](../cli.md#27-continuous-monitoring-zeit-monitor).
@@ -784,7 +806,7 @@ The saved state, from `monitor` or `open_monitor`.
 | `dates` | The dates already used, cloudy ones included (`pd.DatetimeIndex`). |
 | `last_date` | The last of them. |
 | `params` | The parameters of the model (a copy). |
-| `method` | `"ewmacd"` or `"sccd"`. |
+| `method` | `"ewmacd"`, `"sccd"` or `"cusum"`. |
 | `path` | The folder of the state, `None` in memory. |
 
 The `alerts` of a monitor in a folder are lazy (dask, one chunk per block), read from the files of its generation: compute or save them before later updates remove that generation (with `keep=2`, the second update after), or they can no longer be read. Those of a monitor in memory are computed at once.
@@ -808,7 +830,7 @@ Takes new dates and returns the alerts. Dates already used are left out, so runn
 | `data` | as for `monitor` | required | One or more new dates of the same index (of years from `train_end` on) or bands. |
 | `late` | `str` | `"error"` | A date older than `last_date` cannot enter the state: `"error"` raises, `"skip"` leaves it out with a warning. |
 | `dates` | list | `None` | The dates of data that has none. |
-| `band` | `str` or `int` | `None` | The index in data with several bands. |
+| `band` | `str` or `int` | `None` | The index in data with several bands (`"ewmacd"` and `"cusum"`). |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. |
 | `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory. |
 | `qa`, `bands`, `scale` | | `None` | `"sccd"` only, as in `monitor`. The `qa` of the new images is required if the monitor was created with one. |
@@ -858,7 +880,7 @@ One [`monitor`](#monitor) per tile, in `root/<tile>/`. **Experimental.** A tile 
 | `shard` | `str` | `None` | `"i/n"`: only part `i` (from 0) of `n` of the tiles. Automatic in a Slurm job array. |
 | `n_jobs` | `int` | `-1` | Threads, as in `ewmacd`. |
 | `verbose` | `bool` | `True` | One line per tile and a summary. |
-| `**monitor_options` | | | The options of [`monitor`](#monitor) (`train_end` required by `"ewmacd"`), the same for every tile. With `method="sccd"`, `qa` is the name of a band of the files. |
+| `**monitor_options` | | | The options of [`monitor`](#monitor) (`train_end` required by `"ewmacd"` and `"cusum"`, `slack` and `limit` by `"cusum"`), the same for every tile. With `method="sccd"`, `qa` is the name of a band of the files. |
 
 </div>
 
