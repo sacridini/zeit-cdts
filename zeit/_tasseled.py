@@ -14,6 +14,8 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 import numpy as np
 import xarray as xr
 
+from . import _memory
+
 #: The six input bands, in the order of the coefficients, and their names as ``zeit.spectral_adjust`` finds them.
 ROLES = ("blue", "green", "red", "nir", "swir1", "swir2")
 
@@ -235,7 +237,8 @@ def tasseled_cap(
         ``None``. A pixel with a band missing is missing in every component (FORCE never reads a nodata value: a mask
         decides which pixels are computed, and its output is truncated to 16 bits).
     chunks
-        Inputs read from disk: ``None`` in memory, ``"auto"`` or a dict lazily.
+        Inputs read from disk: ``None`` reads into memory what fits and the rest by blocks (see
+        ``zeit.load_raster``); ``False`` into memory; ``"auto"`` or a dict lazily.
     n_jobs
         Threads for an in-memory cube: the processors zeit may use by default (``-1``). A dask cube is parallel by
         its chunks.
@@ -317,7 +320,7 @@ def tasseled_cap(
     if work.chunks is not None:
         import dask.array as da
 
-        arr = arr.rechunk({1: -1})
+        arr = _memory.whole_series(arr, (1,))
         chunks_out = (arr.chunks[0], (len(out_names),)) + arr.chunks[2:]
         out = da.map_blocks(_block, arr, src=src, matrices=matrices, rows=rows, disturbance=base, missing=missing,
                             dtype=np.float32, chunks=chunks_out, meta=np.empty((0, 0, 0, 0), np.float32))

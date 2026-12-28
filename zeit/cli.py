@@ -139,7 +139,7 @@ def run_mmu_filter_cli(args: argparse.Namespace) -> None:
         from ._load import load_raster
         from ._save import save_raster
 
-        save_raster(apply_mmu_filter(load_raster(args.input), mmu_pixels=args.mmu_pixels), args.output)
+        save_raster(apply_mmu_filter(load_raster(args.input, chunks=False), mmu_pixels=args.mmu_pixels), args.output)
         print(f"MMU filtering applied. Saved to {args.output}")
     except Exception as e:
         print(f"Error running MMU filter: {e}")
@@ -157,7 +157,7 @@ def _run_cube_cli(args: argparse.Namespace, name: str, compute, *, lazy: bool = 
     from ._save import save_raster
 
     try:
-        chunks = {"time": -1, "band": -1, "y": args.chunk_size, "x": args.chunk_size} if lazy else None
+        chunks = {"time": -1, "band": -1, "y": args.chunk_size, "x": args.chunk_size} if lazy else False
         result = compute(load_raster(args.input, chunks=chunks))
         os.makedirs(args.output_dir, exist_ok=True)
         stem = os.path.join(args.output_dir, args.prefix)
@@ -475,7 +475,7 @@ def _monitor_start_cli(args: argparse.Namespace) -> None:
         return
     mask = None
     if args.mask is not None:  # NoData in the mask: not monitored
-        mask = load_raster(args.mask, masked=True).fillna(0)
+        mask = load_raster(args.mask, masked=True, chunks=False).fillna(0)
     mon = monitor(_monitor_cube(args.input, args.chunk_size), path=args.folder, mask=mask, n_jobs=args.jobs,
                   **_monitor_options(args))
     print(f"Created the monitor in {mon.path} with {len(mon.dates)} dates")
@@ -1447,8 +1447,8 @@ def build_parser() -> argparse.ArgumentParser:
     cf_parser = subparsers.add_parser("config", help="The settings zeit keeps for this user (config.toml): "
                                                      "`zeit config threads 12`, `zeit config memory 16GB`")
     cf_parser.add_argument("key", nargs="?", default=None, help="threads: the threads of n_jobs=-1 outside a "
-                           "batch job (after ZEIT_NUM_THREADS); memory: the memory budget of chunks=\"auto\" (after "
-                           "ZEIT_MEMORY); without it, every setting")
+                           "batch job (after ZEIT_NUM_THREADS); memory: the memory budget, of what is read into "
+                           "memory and of the blocks (after ZEIT_MEMORY); without it, every setting")
     cf_parser.add_argument("value", nargs="?", default=None, help="A number of threads, an amount of memory (16GB, "
                            "40%%), or auto (zeit decides); without it, the current value")
     return parser

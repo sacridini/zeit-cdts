@@ -48,7 +48,7 @@ def _as_cube(data: Any) -> xr.DataArray:
     else:
         from ._load import load_raster
 
-        cube = load_raster(data)
+        cube = load_raster(data, chunks=False)
     if "y" not in cube.dims or "x" not in cube.dims:
         raise ValueError(f"expected y and x dims, got {cube.dims}")
     return cube

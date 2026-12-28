@@ -101,7 +101,7 @@ def _driver(y: Any, x_cube: xr.DataArray, nodata: Any):
         if "time" not in y.coords:
             raise ValueError("a 1-D y needs a time coordinate")
         return np.asarray(y.values, dtype=np.float64), y.time.values, True
-    cube, pixel = _series_cube(y, dates=None, band=None, chunks=None, need_dates=True, nodata=nodata)
+    cube, pixel = _series_cube(y, dates=None, band=None, chunks=False, need_dates=True, nodata=nodata)
     if pixel:
         return cube.values.reshape(-1).astype(np.float64), cube.time.values, True
     cube = sorted_by_time(cube).transpose("time", "y", "x")
@@ -226,7 +226,7 @@ def lagged_correlation(
     if not 0.0 < float(alpha_fdr) < 1.0:
         raise ValueError(f"alpha_fdr must be in (0, 1), got {alpha_fdr!r}")
     jobs = resolve(n_jobs)
-    cube, _ = _series_cube(x, dates=None, band=band, chunks=None, need_dates=True, nodata=nodata)
+    cube, _ = _series_cube(x, dates=None, band=band, chunks=False, need_dates=True, nodata=nodata)
     cube = sorted_by_time(cube).transpose("time", "y", "x")
     nt, ny, nx = cube.shape
     xv = np.ascontiguousarray(np.asarray(cube.values, dtype=np.float64)).reshape(nt, ny * nx)

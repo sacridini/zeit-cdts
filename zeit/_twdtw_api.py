@@ -73,8 +73,8 @@ def twdtw(
         Value marking a missing observation, as in ``zeit.landtrendr``: ``"auto"`` (the
         raster's NoData; ``0`` for integer data without one), a number, or ``None``.
     chunks
-        Inputs read from disk: ``None`` reads into memory; ``"auto"`` or a dict keeps the
-        result lazy, computed block by block.
+        Inputs read from disk: ``None`` reads into memory what fits and the rest by blocks (see
+        ``zeit.load_raster``); ``False`` into memory; ``"auto"`` or a dict lazily.
     n_jobs
         CPU threads (``-1``: all but one).
 
@@ -135,7 +135,7 @@ def twdtw(
     if cube.chunks is not None:
         import dask.array as da
 
-        arr = cube.data.rechunk({0: -1, 1: -1} if multiband else {0: -1})
+        arr = _memory.whole_series(cube.data, (0, 1) if multiband else (0,))
         out = da.map_blocks(_block, arr, dtype=np.float64, drop_axis=[0, 1] if multiband else [0],
                             new_axis=0, chunks=((k + 2,),) + arr.chunks[-2:])
     else:

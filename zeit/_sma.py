@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from . import _memory
 from ._threads import resolve
 
 #: Endmembers of Souza et al. (2005) for Landsat surface reflectance (blue, green, red, NIR,
@@ -157,7 +158,8 @@ def unmix(
         Missing values besides NaN: ``"auto"`` (the raster's NoData; 0 for integers without
         one), a number or ``None``.
     chunks
-        Inputs read from disk: ``None`` in memory, ``"auto"`` or a dict lazily.
+        Inputs read from disk: ``None`` reads into memory what fits and the rest by blocks (see
+        ``zeit.load_raster``); ``False`` into memory; ``"auto"`` or a dict lazily.
     n_jobs
         CPU threads (``-1``: all but one).
 
@@ -195,7 +197,7 @@ def unmix(
         return out.reshape(shape + (k + 1,)).astype(np.float32)
 
     if cube.chunks is not None:
-        cube = cube.chunk({"band": -1})
+        cube = _memory.whole_series(cube, "band")
     fractions = xr.apply_ufunc(_unmix, cube, input_core_dims=[["band"]], output_core_dims=[["fraction"]],
                                dask="parallelized", output_dtypes=[np.float32],
                                dask_gufunc_kwargs={"output_sizes": {"fraction": k + 1}})

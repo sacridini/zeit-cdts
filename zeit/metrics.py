@@ -5,6 +5,8 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from . import _memory
+
 _SORT_IDS = {"greatest": 1, "newest": 2, "fastest": 3, "longest": 4, "dsnr": 5}
 _EVENT_DTYPES = {"yod": np.uint16, "magnitude": np.float32, "duration": np.uint16, "pre_val": np.float32,
                  "post_val": np.float32, "rate": np.float32, "dsnr": np.float32}
@@ -228,7 +230,7 @@ def _extract_dataset(lt: xr.Dataset, event_type: Optional[str], sort_by: str, mi
     if years.chunks is not None:
         import dask.array as da
 
-        y_d = years.data.rechunk({0: -1})
+        y_d = _memory.whole_series(years.data)
         v_d = values.data.rechunk({0: -1, 1: y_d.chunks[1], 2: y_d.chunks[2]})
         r_d = rmse.data.rechunk((y_d.chunks[1], y_d.chunks[2])) if hasattr(rmse.data, "rechunk") \
             else da.from_array(np.asarray(rmse.data), chunks=(y_d.chunks[1], y_d.chunks[2]))

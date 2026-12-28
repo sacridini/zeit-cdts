@@ -537,7 +537,7 @@ def _mask(mask: Any, name: str) -> Any:
 
     if not os.path.isfile(value):
         raise FileNotFoundError(f"no mask for the tile {name}: {value}")
-    return load_raster(value, masked=True).fillna(0)
+    return load_raster(value, masked=True, chunks=False).fillna(0)
 
 
 # ---------------------------------------------------------------------------

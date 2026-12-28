@@ -13,7 +13,7 @@ import pandas as pd
 import xarray as xr
 
 from . import _memory
-from ._threads import resolve
+from ._threads import dask_options, resolve
 from ._time import fractional_years, to_datetime_index
 
 
@@ -109,7 +109,7 @@ def _as_dask(cube: xr.DataArray):
     import dask.array as da
 
     if cube.chunks is not None:
-        return cube.data.rechunk({0: -1}), True
+        return _memory.whole_series(cube.data), True
     return da.from_array(np.asarray(cube.values), chunks=(-1, "auto", "auto")), False
 
 
@@ -117,7 +117,7 @@ def _metrics_dataset(out: Any, names: List[str], cube: xr.DataArray, pixel: bool
                      attrs: Dict[str, Any], extra_dims: Tuple[str, ...] = (), extra_coords: Optional[dict] = None
                      ) -> xr.Dataset:
     if not lazy:
-        out = np.asarray(out.compute() if hasattr(out, "compute") else out)
+        out = np.asarray(out.compute(**dask_options()) if hasattr(out, "compute") else out)
     dims = extra_dims + ("y", "x")
     variables = {name: (dims, out[i]) for i, name in enumerate(names)}
     coords = dict(extra_coords or {})
@@ -205,8 +205,8 @@ _COMMON_DOC = """    data
         Value marking a missing observation besides NaN: ``"auto"`` (default) the raster's
         NoData, or ``0`` for integer data without one; a number; or ``None``.
     chunks
-        Inputs read from disk: ``None`` reads them into memory; ``"auto"`` or a dict keeps
-        them lazy.
+        Inputs read from disk: ``None`` reads into memory what fits and the rest by blocks (see
+        ``zeit.load_raster``); ``False`` into memory; ``"auto"`` or a dict lazily.
     n_jobs
         CPU threads (``-1``: all but one).
 """

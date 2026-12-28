@@ -77,7 +77,9 @@ def _memory() -> List[str]:
         found = memory.budget()
     except ValueError as e:
         return [f"Memory: ! {e}"]
-    return [f"Memory (chunks=\"auto\"): budget {found.describe()}"]
+    return [f"Memory: budget {found.describe()}",
+            "  rasters that fit it are read into memory (a series counts as 32 bytes a value), larger ones block by "
+            "block, in blocks sized to it"]
 
 
 def _job() -> List[str]:

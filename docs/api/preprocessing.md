@@ -53,7 +53,7 @@ Normalizes reflectance to what a sensor at nadir would see with the sun at a cho
 | `bands` | `dict` | `None` | The cube's band of each role, when its names are not the usual ones. |
 | `params` | `dict` | `None` | `{role: (f_iso, f_geo, f_vol)}` replacing the parameters of those roles (reflectance 0-1). |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Missing values besides NaN (the raster's NoData; 0 for integers without one). They stay missing. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads (the processors zeit may use by default). |
 | `return_cfactor` | `bool` | `False` | Also return the c-factors `(time, band, y, x)` of the normalized bands. They are not clipped; in a Landsat's field of view they stay within 0.95-1.05. |
 
@@ -184,7 +184,7 @@ Takes Sentinel-2 reflectance to the bands of Landsat 8's OLI with the bandpass a
 | `bands` | `dict` | `None` | The cube's band of each role (`coastal`, `blue`, `green`, `red`, `nir`, `swir1`, `swir2`), when its names are not the usual ones (`red`, `B04`, `SR_B4`...). With a list of cubes, one dict for all or one per cube. |
 | `scale` | `"auto"` or `float` | `"auto"` | What the reflectance is multiplied by in the data: 10000 for integers or values above 2, else 1 (a lazy cube is checked on a small window). The intercepts are in reflectance. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Missing values besides NaN (the raster's NoData; 0 for integers without one). They stay missing. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 
 </div>
 
@@ -220,7 +220,7 @@ Takes Landsat 4, 5, 7, 8 and 9 and MODIS (Terra and Aqua) surface reflectance to
 | `bands` | `dict` | `None` | The cube's band of each role (`blue`, `green`, `red`, `nir`, `swir1`, `swir2`; for MODIS `swir1` is band 6 and `swir2` band 7; and the ten Sentinel-2 names for Sentinel-2 dates), when its names are not the usual ones. |
 | `scale` | `"auto"` or `float` | `"auto"` | What the reflectance is multiplied by in the data: 10000 for integers or values above 2, else 1. The method works on reflectance times 10000 (its intercepts are not scale-free): the data are converted to that and the result back to the data's scale. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Missing values besides NaN (the raster's NoData; 0 for integers without one). A pixel with a missing band is missing in all ten. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads (the processors zeit may use by default). |
 | `force_search` | `bool` | `False` | FORCE's first search as it is (cluster 9 skipped, the global cluster a possible first pick), so that the values truncated to integers are FORCE's in every pixel. |
 
@@ -261,7 +261,7 @@ The Tasseled Cap of a reflectance cube: brightness (soil, built-up), greenness (
 | `sensor` | `str` or list | `None` | Each date's sensor for `coefficients="sensor"`: by default the `platform` coordinate or attribute of the cube; or one name for every date (`"landsat-8"`, `"LC09"`, `"sentinel-2a"`...), or one per date. |
 | `bands` | `dict` | `None` | The cube's band of each of the six roles (`blue`, `green`, `red`, `nir`, `swir1`, `swir2`) when its names are not the usual ones. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Missing values besides NaN (the raster's NoData; 0 for integers without one). A pixel with a band missing is missing in every component. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads for an in-memory cube (a dask cube is parallel by its chunks). |
 
 </div>
@@ -318,7 +318,7 @@ The MNF components of a multiband image, the highest SNR first. It fits the tran
 | `per_date` | `bool` | `False` | With a time axis: one transform per date, each applied to its date, instead of statistics pooled over all dates and one transform for all (the components then mean the same in every date). |
 | `scale` | `"noise"` or `"unit"` | `"noise"` | Noise of unit variance (variance = eigenvalue), or unit variance. |
 | `return_transform` | `bool` | `False` | Also return the `MNFTransform` (a list with `per_date`). |
-| `chunks` | `"auto"`, `dict` | `None` | For a path: `None` reads into memory; otherwise the result is lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads for an in-memory cube. The result does not depend on it, bit for bit. |
 
 </div>
@@ -1195,7 +1195,7 @@ Flags clouds and cloud shadows the QA band missed, from each pixel's time series
 | `swir` | `str` or `int` | `"swir1"` | The SWIR band (SWIR1, ~1.6 µm), by name or position. |
 | `scale` | `float` | `10000.0` | Reflectance scale of the data (`1.0` for reflectance in 0-1); the thresholds are in reflectance. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation: the raster's NoData (`0` for integer data without one), a number, or `None`. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy, computed block by block. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 
 </div>
 
@@ -1357,7 +1357,7 @@ Smooths time series along `time`, keeping their dates, georeferencing and type. 
 | `window` | `int` | `5` | Savitzky-Golay: window length in dates (odd). |
 | `polyorder` | `int` | `2` | Savitzky-Golay: order of the local polynomial. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation: the raster's NoData (`0` for integer data without one), a number, or `None`. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Whittaker: threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -1440,7 +1440,7 @@ The grid is FORCE's: from `start` (default the first date) every `step` days, `f
 | `dates` | list | `None` | Date of each time step, for inputs that carry none. |
 | `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN, as in [`smooth`](#smooth). |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -1484,7 +1484,7 @@ Standardizes every pixel's series along an axis (FORCE's STANDARDIZE and STANDAR
 | `dates` | list | `None` | Date of each time step, for inputs that carry none (not needed for the result). |
 | `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>

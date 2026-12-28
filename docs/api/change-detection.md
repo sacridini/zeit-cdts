@@ -53,7 +53,7 @@ LandTrendr needs one value per year: a series whose years repeat raises an error
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing year, which is left out of the fit (NaN always is). `"auto"`: the raster's NoData value; for integer data without one, `0` (how Earth Engine exports masked pixels). A number: that value. `None`: only NaN. |
 | `fitted` | `bool` | `False` | Also return the fitted trajectory, `fitted (time, y, x)`: the series rebuilt from the vertices (LT-GEE's fitted values). |
 | `ftv` | list of `str` | `None` | Other bands to fit to the vertices of `band` (LT-GEE's fitted-to-vertex bands), by name: bands of the `(time, band, y, x)` cube or variables of the `Dataset`. Each is desawtoothed and fitted segment by segment through the vertex years found, in its own scale (not flipped by `direction`), as the original's `ftv_v1`. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads the raster into memory; `"auto"` or a dict of chunk sizes keeps it lazy, so the result is computed block by block, for rasters larger than memory. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -213,7 +213,7 @@ On a LandTrendr result the metrics are measured on the fitted trajectory (the li
 | `years` | list | `None` | One pixel's series without dates: its years. |
 | `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; `"auto"` or a dict keeps them lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -350,7 +350,7 @@ Values are **surface reflectance × 10,000** (the original's thresholds, range t
 | `thermal_range` | `tuple` | `(-9320.0, 7070.0)` | Valid range of the thermal band. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. `"auto"`: the raster's NoData value; for integer data without one, `0`. A number: that value. `None`: only NaN. |
 | `scale` | `float`, `"auto"` or `None` | `None` | The units of the spectral bands: the value that means reflectance 1. `None` or `10000`: reflectance × 10,000, as they are. `1`: reflectance 0-1, multiplied by 10,000. `"auto"`: 1 if the 99th percentile of the values is 2 or less, else 10,000, as [`unmix`](preprocessing.md#unmix). Landsat Collection 2 digital numbers cannot be told from reflectance × 10,000: read them with `load_raster(..., scale=True)`. The thermal band is not scaled. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads the raster into memory; `"auto"` or a dict of chunk sizes keeps it lazy, so the result is computed block by block, for rasters larger than memory. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -425,7 +425,7 @@ A change is `conse` consecutive observations whose departures from the model, st
 | `valid_range` | `tuple` | `(0.0, 10000.0)` | Valid range of the values. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN, as [`ccdc`](#ccdc). A date with any band NaN is no observation. |
 | `scale` | `float`, `"auto"` or `None` | `None` | The units of the bands, as [`ccdc`](#ccdc): `None`/`10000` reflectance × 10,000; `1` reflectance 0-1; `"auto"` tells them. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; `"auto"` or a dict keeps them lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -608,7 +608,7 @@ The flags are those of Brooks' EWMACD v1.3.0 script, the paper's own (Earth Engi
 | `dates` | list | `None` | The dates of a series that has none. |
 | `band` | `str` or `int` | `None` | The index in a `(time, band, y, x)` cube or a `Dataset`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; `"auto"` or a dict keeps them lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -715,7 +715,7 @@ Page, E. S. (1954). Continuous inspection schemes. *Biometrika* 41(1/2), 100-115
 | `dates` | list | `None` | The dates of a series that has none. |
 | `band` | `str` or `int` | `None` | The index in a `(time, band, y, x)` cube, a `Dataset` or a `DataFrame`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads, as in `ewmacd`. |
 | `path` | path | `None` | A folder for the state (new or empty): the training writes each block of 512 x 512 pixels as it is done. `None` keeps the state in memory. |
 | `keep` | `int` | `2` | With `path`: the generations of the state kept, as in [`save`](#monitor-save). |
@@ -832,7 +832,7 @@ Takes new dates and returns the alerts. Dates already used are left out, so runn
 | `dates` | list | `None` | The dates of data that has none. |
 | `band` | `str` or `int` | `None` | The index in data with several bands (`"ewmacd"` and `"cusum"`). |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `qa`, `bands`, `scale` | | `None` | `"sccd"` only, as in `monitor`. The `qa` of the new images is required if the monitor was created with one. |
 
 </div>
@@ -997,7 +997,7 @@ A second opinion on the alerts of a cheaper monitor: S-CCD over the whole series
 | `qa` | `str`, `DataArray` or `ndarray` | `None` | The Fmask codes, as in [`sccd`](#sccd). |
 | `codes` | sequence of `int` | `(2,)` | The values of `alert` to check. `(1, 2)`: the provisional ones too. |
 | `window` | `int` | `90` | Days between the dates of the alert and of the S-CCD change for both to be the same event. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads, as in `ewmacd`. |
 | `**sccd_options` | | | `bands`, `conse`, `prob_threshold`, `outlier_prob`, `max_angle`, `detection_bands`, `tmask_bands`, `valid_range`, `scale`, `max_queue`, `direction`, `precision`, `nodata`, `dates`, as in [`monitor`](#monitor) with `method="sccd"`. |
 
@@ -1058,7 +1058,7 @@ Keep in mind:
 | `step` | `int` | `None` | With `window`: the percentile is computed every `step` pixels (and on the last row and column) and interpolated bilinearly. Default `max(1, window // 8)`; `1` is exact everywhere and much slower. |
 | `dates` | list | `None` | The dates of a series that has none. |
 | `band` | `str` or `int` | `None` | The index in a `(time, band, y, x)` cube or a `Dataset`. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. |
 | `n_jobs` | `int` | `-1` | Threads, as in `ewmacd` (lazy cubes use dask's). |
 
@@ -1115,7 +1115,7 @@ Near-real-time disturbance monitoring (`bfastmonitor`, Verbesselt et al. 2012): 
 | `min_valid` | `int` | `10` | Minimum valid history observations. |
 | `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset` (band or variable name). |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. `"auto"`: the raster's NoData value; for integer data without one, `0` (how Earth Engine exports masked pixels). A number: that value. `None`: only NaN. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads the raster into memory; `"auto"` or a dict of chunk sizes keeps it lazy, so the result is computed block by block, for rasters larger than memory. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -1384,7 +1384,7 @@ Change vector analysis of two dates. For each pixel the change vector holds the 
 | `em_init` | `float` | `0.2` | The width of the EM seed sets around the middle of the magnitude range. |
 | `sample` | `int` or `None` | `1_000_000` | The threshold and the `scale` are estimated on a lattice of this many valid pixels (every s-th row and column from the first: deterministic); `None`: every pixel. The output is for every pixel. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Missing values besides NaN (the raster's NoData; 0 for integers without one). |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy, block by block with the threshold fixed. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. A lazy result is computed block by block with the threshold fixed. |
 | `n_jobs` | `int` | `-1` | Threads for an in-memory cube. |
 
 </div>

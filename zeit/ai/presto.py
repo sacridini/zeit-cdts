@@ -38,6 +38,7 @@ ALIASES = {
     "elevation": ("elevation", "dem"), "slope": ("slope",),
 }
 
+from .. import _memory
 from .._weights import PRESTO_SHA256 as WEIGHTS_SHA256, PRESTO_URL as WEIGHTS_URL  # noqa: E402
 VERSION = "nasaharvest/presto@11e207a"
 
@@ -398,7 +399,7 @@ def presto_embeddings(
             (r0, _), (c0, _) = block_info[0]["array-location"][2:]
             return run(b, r0, c0)
 
-        arr = arr.rechunk({0: -1, 1: -1})
+        arr = _memory.whole_series(arr, (0, 1))
         values = arr.map_blocks(block, dtype=np.float32, chunks=((1,), (dims,)) + arr.chunks[2:])
     else:
         values = run(np.asarray(arr), 0, 0)

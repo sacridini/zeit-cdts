@@ -313,6 +313,7 @@ def _as_map(source: Any, band: Any = None, like: Any = None) -> xr.DataArray:
 
     if isinstance(source, (str, os.PathLike)) or like is not None:
         kw = {"like": like} if like is not None else {}
+        kw["chunks"] = False
         if band is not None:
             kw["band"] = band
         da = load_raster(source, masked=True, **kw)
@@ -409,7 +410,7 @@ def polygonize(raster: Any, *, band: Optional[int] = None, connectivity: int = 4
     cols = ["value"]
     if mean_of is not None:
         other = _as_map(mean_of, mean_band, like=raster) if isinstance(mean_of, (str, os.PathLike)) \
-            else load_raster(mean_of, like=raster, masked=True)
+            else load_raster(mean_of, like=raster, masked=True, chunks=False)
         ids = burn_shapes(zip(patches.geometry, range(1, len(patches) + 1)), raster.shape, transform=t,
                           dtype="int32")
         patches[mean_name] = pd.Series(np.asarray(other.values).ravel().astype("float64")).groupby(

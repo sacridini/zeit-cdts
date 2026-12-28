@@ -3,6 +3,8 @@ from typing import Any, Optional
 import numpy as np
 import xarray as xr
 
+from ._threads import dask_options
+
 
 def regularize_time_series(
     cube: Any,
@@ -122,7 +124,7 @@ def _clearest(cube: xr.DataArray, freq: str) -> xr.DataArray:
     ranking of the dates by the share of pixels that have every band (stable: the earlier date wins a tie)."""
     spatial = [d for d in ("y", "x") if d in cube.dims]
     have_all = cube.notnull().all("band") if "band" in cube.dims else cube.notnull()
-    share = have_all.mean(spatial).compute()
+    share = have_all.mean(spatial).compute(**dask_options())
 
     def _pick(group: xr.DataArray) -> xr.DataArray:
         order = np.argsort(-share.sel(time=group.time).values, kind="stable")

@@ -225,7 +225,7 @@ def improphe(coarse: Any, fine: Any, *, by: Any = "auto", seasons: Sequence[int]
         Values that mean missing besides NaN: ``"auto"`` (the raster's NoData of each input; 0 for an integer `fine`
         without one, as ``tasseled_cap``), a number for both, or ``None``.
     chunks
-        For inputs read from disk (``zeit.load_raster``): ``None`` in memory (dask inputs are loaded in any case).
+        Kept for ``zeit.load_raster``; the inputs are held in memory in any case (dask inputs are loaded).
     n_jobs
         Threads (``-1``: the processors zeit may use by default).
 
@@ -259,6 +259,7 @@ def improphe(coarse: Any, fine: Any, *, by: Any = "auto", seasons: Sequence[int]
 
     refuse(coarse, "zeit.improphe")
     refuse(fine, "zeit.improphe")
+    chunks = False if chunks is None else chunks  # both are held whole below
     fine = fine if isinstance(fine, xr.DataArray) else load_raster(fine, chunks=chunks)
     coarse = coarse if isinstance(coarse, xr.DataArray) else load_raster(coarse, chunks=chunks)
     if not {"time", "band", "y", "x"} <= set(fine.dims) or fine.ndim != 4:

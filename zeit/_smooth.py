@@ -56,8 +56,8 @@ def smooth(
         Value marking a missing observation, as in ``zeit.landtrendr``: ``"auto"`` (the
         raster's NoData; ``0`` for integer data without one), a number, or ``None``.
     chunks
-        Inputs read from disk: ``None`` reads into memory; ``"auto"`` or a dict keeps the
-        result lazy.
+        Inputs read from disk: ``None`` reads into memory what fits and the rest by blocks (see
+        ``zeit.load_raster``); ``False`` into memory; ``"auto"`` or a dict lazily.
     n_jobs
         Whittaker: CPU threads (``-1``: all but one).
 
@@ -149,7 +149,9 @@ def smooth(
         core.append(["time"])
     lazy = cube.chunks is not None
     if lazy:
-        args = [a.chunk({"time": -1}) for a in args]
+        args[0] = _memory.whole_series(args[0], "time")
+        blocks = {d: c for d, c in args[0].chunksizes.items()}
+        args[1:] = [a.chunk(blocks) for a in args[1:]]                  # the weights in the same blocks
     out = xr.apply_ufunc(_run, *args, input_core_dims=core, output_core_dims=[["time"]],
                          dask="parallelized" if lazy else "forbidden",
                          output_dtypes=[dtype if keep_int else work], keep_attrs=True)

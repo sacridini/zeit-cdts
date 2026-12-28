@@ -1,4 +1,7 @@
-"""The memory of ``chunks="auto"``, one rule for all of zeit.
+"""The memory of a raster, one rule for all of zeit: what is read in memory and the blocks of the rest.
+
+With ``chunks=None``, ``load_raster`` reads in memory what fits the budget (``fits``) and the rest as
+``chunks="auto"``, in blocks.
 
 The budget is, from the first that applies: ``ZEIT_MEMORY``; ``zeit config memory``, outside a
 batch job; half of the free memory. Free memory is the machine's, lowered by the limit of the
@@ -155,6 +158,14 @@ def budget() -> Memory:
     return Memory(free // 2, None, None, free, total)
 
 
+def fits(pixels: int, values_per_pixel: int, series: bool, itemsize: int) -> bool:
+    """Whether a raster of ``pixels`` with ``values_per_pixel`` (dates x bands) may be read in memory:
+    a series costs as much as its blocks (the functions copy it to float64), one date or map 4 times
+    its bytes as loaded (``itemsize`` each value)."""
+    each = values_per_pixel * (_BYTES_PER_VALUE if series else 4 * itemsize)
+    return pixels * each <= budget().bytes
+
+
 def _workers() -> int:
     """The blocks that may run at once: dask's ``num_workers`` when set, else what dask or
     ``save_raster`` would use, the larger."""
@@ -204,8 +215,37 @@ def block_of(cube: Any, stored: Optional[Tuple[int, int]] = None, share: int = 1
 
 
 def chunk(cube: Any, chunks: Any) -> Any:
-    """``cube.chunk(chunks)``, where ``"auto"`` is every date and band in blocks that fit the budget."""
+    """``cube.chunk(chunks)``, where ``"auto"`` is every date and band in blocks that fit the budget, and
+    ``None`` or ``False`` leave the cube as it is."""
+    if chunks is None or chunks is False:
+        return cube
     if not (isinstance(chunks, str) and chunks == "auto") or not {"y", "x"} <= set(cube.dims):
         return cube.chunk(chunks)
     rows, cols = block_of(cube)
     return cube.chunk({d: {"y": rows, "x": cols}.get(d, -1) for d in cube.dims})
+
+
+def _pieces(chunks: Tuple[int, ...], size: int) -> Tuple[int, ...]:
+    """Each chunk cut in pieces of ``size`` at most, so that no piece reads two of them."""
+    return tuple(n for c in chunks for n in [size] * (c // size) + ([c % size] if c % size else []))
+
+
+def whole_series(arr: Any, dims: Any = (0,)) -> Any:
+    """A lazy ``(..., y, x)`` cube with ``dims`` in one chunk each, and its blocks in ``y`` and ``x`` cut
+    only when one, with all those values, does not fit the budget (a cube with a chunk per date of the
+    whole image would become one block of everything). ``arr``: a dask array, with ``dims`` the axes,
+    or a DataArray, with ``dims`` their names."""
+    named = hasattr(arr, "dims")
+    dims = (dims,) if isinstance(dims, (str, int)) else tuple(dims)
+    names = list(arr.dims) if named else list(range(arr.ndim))
+    chunks = dict(zip(names, arr.chunks))
+    spatial = ("y", "x") if named else (arr.ndim - 2, arr.ndim - 1)
+    new = {d: -1 for d in dims}
+    if all(d in chunks for d in spatial):
+        ys, xs = chunks[spatial[0]], chunks[spatial[1]]
+        values = math.prod(sum(c) if d in dims else max(c) for d, c in chunks.items() if d not in spatial)
+        pixels = budget().bytes // (_workers() * max(1, values) * _BYTES_PER_VALUE)
+        if max(ys) * max(xs) > max(pixels, _MIN_SIDE ** 2):
+            rows, cols = block_shape((sum(ys), sum(xs)), values)
+            new[spatial[0]], new[spatial[1]] = _pieces(ys, rows), _pieces(xs, cols)
+    return arr.chunk(new) if named else arr.rechunk(new)

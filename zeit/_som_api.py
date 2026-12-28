@@ -12,6 +12,7 @@ from typing import Any, Optional
 import numpy as np
 import xarray as xr
 
+from . import _memory
 from ._threads import resolve
 
 _NEIGHBORHOODS = ("gaussian", "mexican_hat", "bubble", "triangle")
@@ -231,7 +232,7 @@ def som(
     if feats.chunks is not None:
         import dask.array as dsa
 
-        arr = feats.data.rechunk({0: -1})
+        arr = _memory.whole_series(feats.data)
         out = dsa.map_blocks(_block, arr, dtype=np.float32, chunks=((2,),) + arr.chunks[1:])
         counts = dsa.bincount(out[0].ravel().astype(np.int64), minlength=n + 1)[1:]
     else:

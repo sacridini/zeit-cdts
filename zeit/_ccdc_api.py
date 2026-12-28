@@ -93,8 +93,8 @@ def ccdc(
         (Landsat Collection 2 before its scale and offset) cannot be told from reflectance
         x 10000: read them with ``load_raster(..., scale=True)``. The thermal band is not scaled.
     chunks
-        Inputs read from disk: ``None`` reads the raster into memory; ``"auto"`` or a dict
-        keeps it lazy, computed block by block.
+        Inputs read from disk: ``None`` reads into memory what fits and the rest by blocks (see
+        ``zeit.load_raster``); ``False`` into memory; ``"auto"`` or a dict lazily.
     n_jobs
         CPU threads (``-1``: all but one).
 
@@ -168,7 +168,7 @@ def ccdc(
         import dask.array as da
 
         arr = cube.data if cube.chunks is not None else da.from_array(cube.values)
-        arr = arr.rechunk({0: -1, 1: -1})
+        arr = _memory.whole_series(arr, (0, 1))
         qa_arr = (qa_cube.data if qa_cube is not None else da.zeros(
             (cube.sizes["time"],) + arr.shape[2:], dtype=np.int16, chunks=(-1,) + arr.chunks[2:]))
         if not hasattr(qa_arr, "dask"):

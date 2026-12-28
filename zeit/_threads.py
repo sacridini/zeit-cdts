@@ -19,7 +19,7 @@ pool of that many threads (one pool per count, per process), so they never ask f
 import os
 import sys
 import warnings
-from typing import NamedTuple, Optional
+from typing import Dict, NamedTuple, Optional
 
 _warned = False
 _warned_shared = False
@@ -138,3 +138,20 @@ def _warn_shared(found: Threads) -> None:
     _warned_shared = True
     warnings.warn(f"{why}. To change it, pass n_jobs (--jobs on the command line), set ZEIT_NUM_THREADS, or "
                   "run `zeit config threads N` once.", RuntimeWarning, stacklevel=3)
+
+
+def dask_options() -> Dict[str, int]:
+    """zeit's threads as dask's ``num_workers`` for what zeit itself computes (dask's default is every
+    processor, and each block at once takes memory), unless the user configured dask or a distributed
+    client is active."""
+    import dask
+
+    if any(dask.config.get(key, None) is not None for key in ("num_workers", "pool", "scheduler")):
+        return {}
+    if "distributed" in sys.modules:
+        try:
+            sys.modules["distributed"].get_client()
+            return {}
+        except ValueError:  # no client
+            pass
+    return {"num_workers": resolve(-1)}

@@ -6567,6 +6567,12 @@ zeit.save_raster(zeit.landtrendr(nbr), "lt")     # calcula e grava bloco a bloco
   toda função que recebe um caminho. `chunks=False` obriga a carregar. Também: um cubo lazy do usuário com blocos ruins (um
   por data, com a imagem inteira) vira um bloco enorme no `rechunk` das datas; e, com o cubo em memória, o `_metrics_dataset` calcula com todos os
   processadores.
+  **Feita** (2026-12-28). A decisão sai só dos cabeçalhos (série: 32 bytes por valor; um mapa ou uma data: 4 vezes os bytes carregados). Sem nenhum
+  `chunks`, com `ZEIT_MEMORY=1GB`, o cubo da tabela acima fica em 0,7 GB no Mann-Kendall e no LandTrendr, com os mesmos bits; o que cabe não muda
+  de tempo nem de pico. Numa pasta de 500 arquivos a decisão custa 0,5% da leitura, e 15% com `crs=`/`res=`, que abre o cabeçalho de todos.
+  - Um cubo lazy do usuário com a imagem inteira em cada data tem os blocos cortados, mas o dask segura cada data até todos os seus pedaços serem
+    usados: o pico ainda pode chegar perto do cubo inteiro. Fica para a 38c.
+  - Se o usuário chamar `.compute()` no resultado, o dask usa todos os processadores; o que o Zeit calcula usa as threads do Zeit.
 - **38c, as funções que leem tudo.** Separar as que leem amostra ou resumo das que carregam o cubo; por tiles com margem onde o resultado é o
   mesmo, e um erro claro, com o tamanho e a saída, onde a imagem inteira é mesmo necessária.
 - **38d, não calcular duas vezes.** Um resultado lazy usado em vários produtos (gravar, extrair eventos, plotar) é recalculado a cada uso: guardar em

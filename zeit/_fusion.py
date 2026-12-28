@@ -54,7 +54,8 @@ def _series(data: Any, what: str, chunks: Any) -> xr.DataArray:
     from ._load import load_raster
 
     refuse(data, f"zeit.{what}")
-    cube = data if isinstance(data, xr.DataArray) else load_raster(data, chunks=chunks)
+    # the strips below read whole dates again and again: in memory unless the caller asks otherwise
+    cube = data if isinstance(data, xr.DataArray) else load_raster(data, chunks=False if chunks is None else chunks)
     if not {"time", "band", "y", "x"} <= set(cube.dims):
         raise ValueError(f"{what}: the series must be (time, band, y, x), got {cube.dims}")
     if cube.rio.crs is None:

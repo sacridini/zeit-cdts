@@ -1438,6 +1438,7 @@ def screen_noise(data: Any, valid: Any, *, above: float = 3.0, below: float = 1.
     threads = resolve(n_jobs)
     args = (ce, None if scale is None else float(scale), float(above), float(below), arithmetic, threads)
     d = cube.data
+    chunks = None if chunks is False else chunks
     lazy = chunks is not None or hasattr(d, "dask") or hasattr(valid, "dask")
     if lazy:
         import dask.array as da
@@ -1448,7 +1449,7 @@ def screen_noise(data: Any, valid: Any, *, above: float = 3.0, below: float = 1.
             d = d.rechunk(chunks) if chunks is not None else d
         else:
             d = da.from_array(np.asarray(d), chunks=chunks if chunks is not None else (-1, "auto", "auto"))
-        d = d.rechunk({0: -1})
+        d = _memory.whole_series(d)
         v = valid if hasattr(valid, "dask") else da.from_array(np.asarray(valid))
         v = v.rechunk(d.chunks)
         out = da.map_blocks(_noise_block, d, v, *args, dtype=bool, meta=np.empty((0, 0, 0), bool))

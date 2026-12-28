@@ -132,7 +132,7 @@ Classifies every pixel of a cube with a model trained by `train` (or loaded by `
 | `probability` | `bool` | `False` | Also return each class's probability. |
 | `device` | `str` | `"auto"` | As in `train`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation. |
-| `chunks` | `"auto"`, `dict` | `None` | A raster path: read lazily. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | A raster path: as in [`load_raster`](data.md#load_raster). |
 
 </div>
 
@@ -364,7 +364,7 @@ Presto's encoding of every pixel of a cube, as an embedding cube `(1, 128, y, x)
 | `batch_size` | `int` | `8192` | Pixels per step. |
 | `device` | `str` | `"auto"` | `"auto"` (the GPU if there is one), `"cpu"`, `"cuda"`... |
 | `nodata` | any | `"auto"` | Value marking a missing observation. |
-| `chunks` | any | `None` | A raster path: read lazily with these chunks. A lazy cube stays lazy. |
+| `chunks` | any | `None` | A raster path: as in [`load_raster`](data.md#load_raster). A lazy cube stays lazy. |
 
 </div>
 

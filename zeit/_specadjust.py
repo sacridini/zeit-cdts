@@ -12,6 +12,8 @@ from typing import Any, Dict, List, Optional, Sequence, Union
 import numpy as np
 import xarray as xr
 
+from . import _memory
+
 #: The sensors of FORCE's tables, by FORCE's name.
 SENSORS = ("LND04", "LND05", "LND07", "LND08", "LND09", "MOD01", "MOD02")
 
@@ -227,7 +229,8 @@ def spectral_adjust(
         Missing values besides NaN: ``"auto"`` (the raster's NoData; 0 for integers without one), a number or
         ``None``.
     chunks
-        Inputs read from disk: ``None`` in memory, ``"auto"`` or a dict lazily.
+        Inputs read from disk: ``None`` reads into memory what fits and the rest by blocks (see
+        ``zeit.load_raster``); ``False`` into memory; ``"auto"`` or a dict lazily.
     n_jobs
         Threads: the processors zeit may use by default (``-1``).
     force_search
@@ -290,7 +293,7 @@ def spectral_adjust(
     if work.chunks is not None:
         import dask.array as da
 
-        arr = arr.rechunk({1: -1})
+        arr = _memory.whole_series(arr, (1,))
         chunks_out = (arr.chunks[0], (len(TARGET_BANDS),)) + arr.chunks[2:]
         out = da.map_blocks(_adjust_block, arr, sensors, src, dst, factor, threads, dtype, force_search, dtype=dtype,
                             chunks=chunks_out, meta=np.empty((0, 0, 0, 0), dtype))

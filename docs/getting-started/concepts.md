@@ -82,7 +82,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | **One pixel** | Exploring, plotting, testing parameters on a few series | `zeit.landtrendr(values, years=years)`, `zeit.ccdc(df)`, `zeit.mann_kendall(values)` |
 | **Array or cube** | The data fits in memory | `zeit.landtrendr(cube)`, `zeit.ccdc(cube, qa="fmask")`, `zeit.phenology(cube)` |
-| **Raster file** | A GeoTIFF too big for memory. It is read and computed in blocks. | `zeit.landtrendr("stack.tif", chunks="auto")`, `zeit.bfast_monitor("ndvi_16d.tif", "2022-01-01", chunks="auto")` |
+| **Raster file** | Any size. What fits in memory is read at once; what does not, in [blocks](../api/parallel.md#memory). | `zeit.landtrendr("stack.tif")`, `zeit.bfast_monitor("ndvi_16d.tif", "2022-01-01")` |
 | **Dask cube** | Lazy cubes (STAC, Zarr), clusters, cloud storage | `zeit.landtrendr(cube)`, `cube.zeit.ccdc()`, `cube.zeit.bfast_lite()` |
 | **CLI** | Scripts, cron jobs and HPC schedulers, no Python needed | `zeit landtrendr ...`, `zeit ccdc ...`, `zeit bfast-monitor ...`, `zeit mann-kendall ...` |
 

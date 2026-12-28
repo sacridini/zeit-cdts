@@ -101,9 +101,10 @@ def load_raster(
         in a folder: the band of each file; in a cube with a ``band`` dim or a
         Dataset: band or variable names.
     chunks
-        ``None`` (default) loads the data into memory; ``"auto"`` or a dict of chunk
-        sizes returns a lazy dask-backed cube, read block by block. ``"auto"``: blocks of
-        all the dates which fit the memory budget (``ZEIT_MEMORY``, `zeit config memory`).
+        ``None`` (default) reads into memory what fits the memory budget (``ZEIT_MEMORY``, `zeit config
+        memory`) and returns a lazy dask-backed cube, read block by block, of what does not; the results
+        are the same. ``"auto"``: always lazy, in blocks of all the dates which fit the budget; a dict of
+        chunk sizes: lazy, in those; ``False``: always into memory.
     clip
         Read only a region: bounds ``(xmin, ymin, xmax, ymax)`` in the raster's CRS,
         or geometries (GeoDataFrame, GeoSeries, shapely or GeoJSON-like); cells outside
@@ -341,12 +342,18 @@ def load_raster(
         cutline = cutline_of(cutline)
         if extent is not None:
             raise ValueError("give extent= or cutline=, not both: gdalwarp crops to the cutline and ignores -te")
-    common = dict(dates=dates, start_year=start_year, chunks=chunks, clip=clip, masked=masked, pattern=pattern,
-                  date_format=date_format, recursive=recursive, like=like, crs=crs, res=res,
+    from_disk = isinstance(source, (str, os.PathLike, list, tuple))
+    common = dict(dates=dates, start_year=start_year, chunks=None if chunks is False else chunks, clip=clip,
+                  masked=masked, pattern=pattern, date_format=date_format, recursive=recursive, like=like, crs=crs, res=res,
                   resampling=resampling, scale=scale, window=win, point=point, extent=extent, tap=bool(tap),
                   nodata=nodata, dtype=dtype, cutline=cutline,
                   # the reads whose blocks end up together: each band of bands=, and the quality band
                   share=(len(bands) if isinstance(bands, dict) else 1) + (qa is not None))
+    if chunks is None and from_disk and not point:
+        read = next(iter(bands.values()), None) if isinstance(bands, dict) else band
+        size = _read_size(source, read, common)
+        if size is not None and not _memory.fits(*size):
+            common["chunks"] = "auto"
     if bands is not None:
         if band is not None:
             raise ValueError("give band= or bands=, not both")
@@ -450,6 +457,116 @@ def _read(
         rows, cols = _memory.block_of(da, share=share)
         da = da.chunk({"y": rows, "x": cols})
     return da
+
+
+# ---------------------------------------------------------------------------
+# What is read, from the headers
+# ---------------------------------------------------------------------------
+
+def _read_size(source: Any, band: Any, common: Dict[str, Any]) -> Optional[Tuple[int, int, bool, int]]:
+    """``(pixels, values a pixel, a series, bytes a value)`` of what ``load_raster`` would read, from the
+    headers alone, or None when they do not tell (it is then read into memory, and what is wrong with it
+    is said there)."""
+    try:
+        files = _expand(source, common["recursive"])
+        explicit = common["dates"] is not None or common["start_year"] is not None
+        if len(files) == 1 and not _is_collection(source) and _is_xarray_file(files[0]):
+            return _store_size(files[0], band, common)
+        if len(files) == 1 and not _is_collection(source):
+            with rasterio.open(files[0]) as src:
+                tags, descriptions = src.tags(), list(src.descriptions)
+                header = (src.transform, (src.height, src.width), src.crs, src.dtypes[0])
+                count = src.count
+            times, _ = _band_times(files[0], tags, descriptions, count, common["date_format"])
+            picked = np.arange(count) if band is None else np.atleast_1d(band).astype(int) - 1
+            layers = len(picked)
+            if explicit or times is None:  # bands which are not known to be one date may be a series
+                series = layers > 1
+            else:
+                series = times[picked].nunique() > 1
+            headers = [header[:3]]
+        else:
+            records = _records(files, common["pattern"], common["date_format"])
+            with rasterio.open(records[0][0]) as src:
+                header = (src.transform, (src.height, src.width), src.crs, src.dtypes[0])
+            layers = len(records)
+            series = layers > 1 if explicit else len({w for _, w, _ in records}) > 1
+            headers = [header[:3]]
+            if common["crs"] is not None or common["res"] is not None:  # a grid which covers every file
+                headers = []
+                for path, _, _ in records:
+                    with rasterio.open(path) as src:
+                        headers.append((src.transform, (src.height, src.width), src.crs))
+        transform, (height, width), crs, dtype = header
+        pixels = _pixels_read(transform, height, width, crs, headers, common)
+        out = np.dtype(common["dtype"] or dtype)
+        itemsize = out.itemsize
+        converted = common["masked"] is True or common["scale"] or common["share"] > 1
+        if out.kind != "f" and converted:  # NaN and scales make floats of integers
+            itemsize = 8 if itemsize >= 4 else 4
+        return pixels, layers * common["share"], series, itemsize
+    except Exception:  # noqa: BLE001 - reading it says what is wrong
+        return None
+
+
+def _store_size(path: str, band: Any, common: Dict[str, Any]) -> Optional[Tuple[int, int, bool, int]]:
+    """``_read_size`` of a Zarr store or NetCDF file."""
+    engine = "zarr" if _is_store(path) else None
+    with xr.open_dataset(path, engine=engine, decode_coords="all") as ds:
+        found = _gridded(ds, band)
+        if found is None:
+            return None
+        names, y, x = found
+        others = {str(d): n for v in names for d, n in ds[v].sizes.items() if d not in (y, x)}
+        times = [n for d, n in others.items() if _DIM_ALIASES.get(d.lower(), d.lower()) == "time"]
+        layers = sum(int(np.prod([n for d, n in ds[v].sizes.items() if d not in (y, x)])) for v in names)
+        series = max(times) > 1 if times else layers > 1
+        itemsize = max(ds[v].dtype.itemsize for v in names)
+        return ds.sizes[y] * ds.sizes[x], layers * common["share"], series, itemsize
+
+
+def _pixels_read(transform: Any, height: int, width: int, crs: Any, headers: List[Tuple[Any, ...]],
+                 common: Dict[str, Any]) -> int:
+    """The pixels of each layer held at once: the file's, those of ``window=`` or ``clip=``, or, on another
+    grid, the larger of what the grid sees of the file and the grid itself."""
+    from rasterio.warp import transform_bounds
+
+    def seen(bounds: Any, bounds_crs: Any) -> int:
+        if bounds_crs is not None and crs is not None and bounds_crs != crs:
+            bounds = transform_bounds(bounds_crs, crs, *bounds)
+        cols, rows = zip(*[~transform * (bx, by) for bx in bounds[0::2] for by in bounds[1::2]])
+        across = min(width, int(np.ceil(max(cols)))) - max(0, int(np.floor(min(cols))))
+        down = min(height, int(np.ceil(max(rows)))) - max(0, int(np.floor(min(rows))))
+        return max(0, across) * max(0, down)
+
+    like, target = common["like"], (common["crs"], common["res"], common["extent"], common["tap"], common["cutline"])
+    grid = None
+    if like is not None:
+        grid = grid_of(like)
+    elif any(t is not None and t is not False for t in target):
+        from ._warp import suggested_grid
+
+        grid = suggested_grid(headers, *target)
+    if grid is not None:
+        rows, cols = grid.shape
+        t = grid.transform
+        xs, ys = (t.c, t.c + t.a * cols), (t.f, t.f + t.e * rows)
+        return max(rows * cols, seen((min(xs), min(ys), max(xs), max(ys)), grid.crs))
+    if common["window"] is not None:
+        col0, row0, col1, row1 = common["window"]
+        return (col1 - col0) * (row1 - row0)
+    clip = common["clip"]
+    if clip is None:
+        return height * width
+    if isinstance(clip, (tuple, list)) and len(clip) == 4 and all(np.isscalar(v) for v in clip):
+        return seen(clip, None)
+    if hasattr(clip, "total_bounds"):  # GeoDataFrame / GeoSeries
+        return seen(tuple(clip.total_bounds), clip.crs)
+    from shapely.geometry import shape
+
+    geometries = [clip] if hasattr(clip, "__geo_interface__") or isinstance(clip, dict) else list(clip)
+    boxes = np.array([(g if hasattr(g, "bounds") else shape(g)).bounds for g in geometries])
+    return seen((*boxes[:, :2].min(axis=0), *boxes[:, 2:].max(axis=0)), None)
 
 
 # ---------------------------------------------------------------------------
@@ -631,21 +748,28 @@ def _open_rio(path: str, chunks: Any, *, quiet: bool) -> xr.DataArray:
         return rioxarray.open_rasterio(path, masked=False, chunks=chunks)
 
 
+def _gridded(ds: xr.Dataset, band: Any) -> Optional[Tuple[List[str], str, str]]:
+    """The variables of a store ``load_raster`` reads (``band``: their names) and its y and x dims, or None."""
+    names = [v for v in ds.data_vars if ds[v].ndim >= 2]
+    if isinstance(band, str):
+        names = [band]
+    elif isinstance(band, (list, tuple)) and all(isinstance(b, str) for b in band):
+        names = list(band)
+    found = {_DIM_ALIASES.get(str(d).lower(), str(d).lower()): str(d) for d in ds.dims}
+    if not {"y", "x"} <= set(found) or not names or any(n not in ds.data_vars for n in names):
+        return None
+    return names, found["y"], found["x"]
+
+
 def _xarray_chunks(path: str, engine: Optional[str], band: Any, share: int) -> Dict[str, int]:
     """``chunks="auto"`` of a Zarr store or NetCDF file: every date and band, in blocks made of
     the stored ones."""
     with xr.open_dataset(path, engine=engine, decode_coords="all") as ds:
-        names = [v for v in ds.data_vars if ds[v].ndim >= 2]
-        if isinstance(band, str):
-            names = [band]
-        elif isinstance(band, (list, tuple)) and all(isinstance(b, str) for b in band):
-            names = list(band)
-        spatial = {str(d): _DIM_ALIASES.get(str(d).lower(), str(d).lower()) for d in ds.dims}
-        spatial = {d: a for d, a in spatial.items() if a in ("y", "x")}
-        found = {a: d for d, a in spatial.items()}
-        if len(found) != 2 or not names or any(n not in ds.data_vars for n in names):
+        found = _gridded(ds, band)
+        if found is None:
             return {}  # the stored chunks; _normalize or _from_xarray says what is wrong
-        y, x = found["y"], found["x"]
+        names, y, x = found
+        spatial = (y, x)
         values = sum(int(np.prod([n for d, n in ds[v].sizes.items() if d not in spatial])) for v in names)
         preferred = ds[names[0]].encoding.get("preferred_chunks", {})
         stored = (preferred[y], preferred[x]) if y in preferred and x in preferred else None
@@ -675,7 +799,6 @@ def _open_one(path: str, *, band: Any, chunks: Any, date_format: Optional[str], 
             values = share * (src.count if band is None else np.size(band))
             rows, cols = _memory.block_shape(src.shape, values, src.block_shapes[0])
             chunks = {"band": -1, "y": rows, "x": cols}
-    tag = tags.get(TIME_TAG)
     # With scale= the scales are applied per band here; with one band picked the other bands' scales are
     # of no interest: rioxarray's "Scales differ across bands" does not apply to either.
     da = _open_rio(path, _file_chunks(chunks), quiet=bool(scale) or band is not None)
@@ -687,7 +810,38 @@ def _open_one(path: str, *, band: Any, chunks: Any, date_format: Optional[str], 
     if tags.get(ENCODING_TAG):   # a compact (int8) cube of embeddings: float32 again, without the scale bands
         da, descriptions = decode_cube(da, tags[ENCODING_TAG], descriptions)
         scale = False
-    count = da.sizes["band"]
+    times, names = _band_times(path, tags, descriptions, da.sizes["band"], date_format)
+    if times is not None:
+        labels = _time_labels(times, names)
+        da = da.drop_vars("band").assign_coords(labels if names is not None else {"band": labels})
+    elif all(descriptions) and len(set(descriptions)) == len(descriptions):
+        da = da.assign_coords(band=descriptions)
+
+    if band is not None:
+        idx = [band] if np.isscalar(band) else list(band)
+        if any(not isinstance(b, (int, np.integer)) for b in idx):
+            raise ValueError(f"band of a raster file: 1-based band numbers, got {band!r}")
+        da = da.isel(band=[int(b) - 1 for b in idx])
+        if scale:
+            scales, offsets = scales[[int(b) - 1 for b in idx]], offsets[[int(b) - 1 for b in idx]]
+        if np.isscalar(band):
+            da = da.squeeze("band", drop=False)
+    if scale:
+        da = _apply_scale(da, scales, offsets)
+    da.attrs["source"] = path
+    from ._embeddings import TAG, attrs_from_tag
+
+    da.attrs.update(attrs_from_tag(tags.get(TAG)))
+    if da.name is None:
+        da.name = os.path.splitext(os.path.basename(path.rstrip("/\\")))[0]
+    return da
+
+
+def _band_times(path: str, tags: Dict[str, str], descriptions: List[Optional[str]], count: int,
+                date_format: Optional[str]) -> Tuple[Optional[pd.DatetimeIndex], Optional[List[Any]]]:
+    """``(times, names)`` of the ``count`` bands of a file from its tag, band descriptions or ``_dates.csv``,
+    ``(None, None)`` when the bands are not dates."""
+    tag = tags.get(TIME_TAG)
     times: Optional[pd.DatetimeIndex] = None
     names: Optional[List[Any]] = None
     tagged = pd.DatetimeIndex(json.loads(tag)) if tag else None
@@ -713,30 +867,7 @@ def _open_one(path: str, *, band: Any, chunks: Any, date_format: Optional[str], 
         found = [find_date(d) for d in descriptions]
         if all(f is not None and f[1] == "" for f in found):
             times = tagged
-    if times is not None:
-        labels = _time_labels(times, names)
-        da = da.drop_vars("band").assign_coords(labels if names is not None else {"band": labels})
-    elif all(descriptions) and len(set(descriptions)) == len(descriptions):
-        da = da.assign_coords(band=descriptions)
-
-    if band is not None:
-        idx = [band] if np.isscalar(band) else list(band)
-        if any(not isinstance(b, (int, np.integer)) for b in idx):
-            raise ValueError(f"band of a raster file: 1-based band numbers, got {band!r}")
-        da = da.isel(band=[int(b) - 1 for b in idx])
-        if scale:
-            scales, offsets = scales[[int(b) - 1 for b in idx]], offsets[[int(b) - 1 for b in idx]]
-        if np.isscalar(band):
-            da = da.squeeze("band", drop=False)
-    if scale:
-        da = _apply_scale(da, scales, offsets)
-    da.attrs["source"] = path
-    from ._embeddings import TAG, attrs_from_tag
-
-    da.attrs.update(attrs_from_tag(tags.get(TAG)))
-    if da.name is None:
-        da.name = os.path.splitext(os.path.basename(path.rstrip("/\\")))[0]
-    return da
+    return times, names
 
 
 def _file_chunks(chunks: Any, single: bool = False) -> Any:
@@ -806,11 +937,9 @@ def _dates_of_bands(times: pd.DatetimeIndex, count: int, descriptions: Sequence[
     return times.repeat(per), names * len(times)
 
 
-def _open_many(files: List[str], *, band: Any, chunks: Any, pattern: Optional[str],
-               date_format: Optional[str], dates: Any, start_year: Optional[int], grid: Any = None,
-               resampling: str = "auto", target: Optional[Tuple[Any, ...]] = None, scale: bool = False,
-               window: Optional[Tuple[int, int, int, int]] = None,
-               warp_kw: Optional[Dict[str, Any]] = None, share: int = 1) -> xr.DataArray:
+def _records(files: List[str], pattern: Optional[str], date_format: Optional[str]
+             ) -> List[Tuple[str, Any, Optional[str]]]:
+    """``(path, date, band name)`` of each file of a series (those the pattern matches)."""
     import re
 
     regex = re.compile(pattern) if pattern else None
@@ -831,6 +960,15 @@ def _open_many(files: List[str], *, band: Any, chunks: Any, pattern: Optional[st
             found = find_date(os.path.splitext(name)[0], date_format)
             when = found[0] if found else None
         records.append((path, when, spectral))
+    return records
+
+
+def _open_many(files: List[str], *, band: Any, chunks: Any, pattern: Optional[str],
+               date_format: Optional[str], dates: Any, start_year: Optional[int], grid: Any = None,
+               resampling: str = "auto", target: Optional[Tuple[Any, ...]] = None, scale: bool = False,
+               window: Optional[Tuple[int, int, int, int]] = None,
+               warp_kw: Optional[Dict[str, Any]] = None, share: int = 1) -> xr.DataArray:
+    records = _records(files, pattern, date_format)
     if not records:
         raise ValueError(f"no file name matches the pattern {pattern!r}")
 

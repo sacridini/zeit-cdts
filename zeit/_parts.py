@@ -239,7 +239,7 @@ def parts(data: Any, *, trend: Optional[xr.Dataset] = None, response: str = "slo
     from . import _core
 
     refuse(data, "zeit.parts")
-    cube, pixel = _series_cube(data, dates=dates, band=band, chunks=None, need_dates=(time == "year"),
+    cube, pixel = _series_cube(data, dates=dates, band=band, chunks=False, need_dates=(time == "year"),
                                nodata=nodata)
     if pixel:
         raise ValueError("zeit.parts tests a region: give a (time, y, x) cube")

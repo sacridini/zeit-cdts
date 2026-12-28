@@ -25,6 +25,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from . import _memory
 from ._pixel import accepts_pixel
 from ._threads import resolve
 from ._time import fractional_years, to_datetime_index
@@ -179,8 +180,8 @@ def coded(
         return coded_batch(t, y, f, params, n_jobs=resolve(n_jobs)).reshape(shape + (size,))
 
     if ndfi.chunks is not None:
-        ndfi = ndfi.chunk({"time": -1})
-        feats = feats.chunk({"feature": -1, "time": -1})
+        feats = _memory.whole_series(feats, ("feature", "time"))
+        ndfi = ndfi.chunk({d: feats.chunksizes[d] for d in ("time", "y", "x")})
     out = xr.apply_ufunc(_block, ndfi, feats, input_core_dims=[["time"], ["feature", "time"]],
                          output_core_dims=[["row"]], dask="parallelized", output_dtypes=[np.float64],
                          dask_gufunc_kwargs={"output_sizes": {"row": size}}).transpose("row", "y", "x")

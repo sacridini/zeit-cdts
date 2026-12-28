@@ -256,7 +256,8 @@ def bandpass_adjust(
         Missing values besides NaN: ``"auto"`` (the raster's NoData; 0 for integers without
         one), a number or ``None``. They stay missing.
     chunks
-        Inputs read from disk: ``None`` in memory, ``"auto"`` or a dict lazily.
+        Inputs read from disk: ``None`` reads into memory what fits and the rest by blocks (see
+        ``zeit.load_raster``); ``False`` into memory; ``"auto"`` or a dict lazily.
 
     Returns
     -------

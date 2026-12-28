@@ -31,6 +31,7 @@ import rasterio
 from rasterio.enums import Resampling
 from rasterio.windows import Window
 
+from ._threads import dask_options
 from . import _core
 
 #: The band files of the product in the order of FORCE (``orig_band`` of ``meta-ll.c``).
@@ -143,7 +144,8 @@ def _warp_dem(dem: Any, grid: Any, resampling: str, nodata: int = DEM_NODATA) ->
     if src.rio.nodata is None:
         src = src.rio.write_nodata(nodata)
     da = to_grid(src, grid, resampling, tolerance=0, nodata=nodata, dtype="float32")
-    return np.ascontiguousarray(da.values.reshape(da.shape[-2], da.shape[-1]), dtype=np.float32)
+    values = da.compute(**dask_options()).values  # a large raster is read lazily: only the window
+    return np.ascontiguousarray(values.reshape(da.shape[-2], da.shape[-1]), dtype=np.float32)
 
 
 def _gswo_on_grid(gswo: Any, safe: Safe, desc: Dict[str, Any]) -> np.ndarray:
@@ -161,7 +163,8 @@ def _warp_gswo(gswo: Any, grid: Any) -> np.ndarray:
     if src.rio.nodata is None:
         src = src.rio.write_nodata(255)
     da = to_grid(src, grid, "nearest", tolerance=0, nodata=0, dtype="uint8")
-    return np.ascontiguousarray(da.values.reshape(da.shape[-2], da.shape[-1]), dtype=np.uint8)
+    values = da.compute(**dask_options()).values  # a large raster is read lazily: only the window
+    return np.ascontiguousarray(values.reshape(da.shape[-2], da.shape[-1]), dtype=np.uint8)
 
 
 def prepare(safe: Safe, desc: Dict[str, Any], dn: np.ndarray, n_jobs: int = 8) -> Tuple[np.ndarray, np.ndarray]:
@@ -381,7 +384,7 @@ def _toa_coregister(toa: np.ndarray, qai: np.ndarray, desc: Dict[str, Any], refe
     off = (qai & 1) != 0
     match = np.where(off, np.nan, toa[band]).astype(np.float32)
     cube = _scene_template(desc, match)
-    ref = load_raster(reference, like=cube)
+    ref = load_raster(reference, like=cube, chunks=False)
     aligned, shifts = coregister(cube, ref, ref_band=ref_band, n_jobs=1)
     row = shifts.iloc[0]
     info = dict(x_shift_px=float(row["x_shift_px"]), y_shift_px=float(row["y_shift_px"]), reliability=float(row["reliability"]),

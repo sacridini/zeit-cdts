@@ -236,7 +236,9 @@ On a node of 128 cores, a job of `--cpus-per-task=16` gets 16 threads, without `
 
 ## Memory
 
-Nothing to set. With `chunks="auto"`, a raster larger than memory is read and computed block by block. Each block holds every date and band of a square of pixels, and the blocks that run at once fit in the budget: half of the free memory. A container's limit (cgroup) and a Slurm job's `--mem` lower what counts as free.
+Nothing to do: `zeit.load_raster("huge.tif")` and `zeit.landtrendr("huge.tif")` work on a raster larger than memory. Zeit reads into memory what fits and block by block what does not, and the results are the same. A result read block by block is computed when it is used, so save it first and read it back when several maps or plots are made from it.
+
+What fits is decided from the file's headers, against a budget: half of the free memory. A container's limit (cgroup) and a Slurm job's `--mem` lower what counts as free. A series (more than one date) counts as 32 bytes for each value, which is what the algorithms need; one date or map counts as 4 times its size as loaded. Each block holds every date and band of a square of pixels, and the blocks that run at once fit in the budget.
 
 To choose the budget, the first that applies:
 
@@ -244,7 +246,7 @@ To choose the budget, the first that applies:
 2. [`zeit config memory 16GB`](../cli.md#24-this-users-settings-zeit-config), the user's own setting, outside a batch job.
 3. Half of the free memory.
 
-A dict as `chunks=` sets the block itself, and the budget is then not used. The budget covers zeit's blocks: GDAL's own block cache (`GDAL_CACHEMAX`, 5% of the machine's memory by default) is on top of it. [`save_raster`](data.md#save_raster) computes as many blocks at once as zeit's threads (`n_jobs=-1`), unless dask's `num_workers` or scheduler is configured, or a `distributed` client is active. `zeit doctor` shows the budget and where it comes from.
+`chunks=False` always reads into memory, `chunks="auto"` is always lazy, and a dict sets the block itself. A lazy cube of yours whose blocks are too large for the budget (for example one chunk for each date with the whole image) is cut into smaller ones by the pixel-by-pixel functions. The budget covers Zeit's blocks: GDAL's own block cache (`GDAL_CACHEMAX`, 5% of the machine's memory by default) is on top of it. Zeit computes as many blocks at once as its threads (`n_jobs=-1`), unless dask's `num_workers` or scheduler is configured, or a `distributed` client is active. `zeit doctor` shows the budget and where it comes from.
 
 ### `doctor` { .api }
 

@@ -14,6 +14,7 @@ import pandas as pd
 import xarray as xr
 
 from ._ccdc_api import _as_ccdc_cube, _band_indices, _drop_incomplete, _missing_values, _to_10000, _where
+from . import _memory
 from ._threads import resolve
 from ._time import ordinal_days
 
@@ -184,7 +185,7 @@ def sccd(
         import dask.array as da
 
         arr = cube.data if cube.chunks is not None else da.from_array(cube.values)
-        arr = arr.rechunk({0: -1, 1: -1})
+        arr = _memory.whole_series(arr, (0, 1))
         qa_arr = (qa_cube.data if qa_cube is not None else da.zeros(
             (cube.sizes["time"],) + arr.shape[2:], dtype=np.int16, chunks=(-1,) + arr.chunks[2:]))
         if not hasattr(qa_arr, "dask"):

@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple, Union
 import numpy as np
 import xarray as xr
 
+from . import _memory
 from . import _change as ch
 from ._radar import probe_median
 
@@ -280,7 +281,7 @@ def omnibus(
     else:
         import dask.array as da
 
-        arr = work.data.rechunk({0: -1, 1: -1})
+        arr = _memory.whole_series(work.data, (0, 1))
         stacked = da.map_blocks(_block, arr, drop_axis=[1], bands=pos, enl=float(enl), alpha=float(alpha),
                                 approximation=approximation, per_date=bool(per_date), missing=list(missing),
                                 dates=dates, threads=1, dtype=np.float32,
@@ -334,7 +335,7 @@ def estimate_enl(
     dict
         ``{"enl": {band: median over the dates}, "per_date": {band: [one per date]}, "n_pixels": count}``.
     """
-    cube = ch.to_cube(data, "zeit.estimate_enl")
+    cube = ch.to_cube(data, "zeit.estimate_enl", chunks=False)
     if "time" not in cube.dims:
         cube = cube.expand_dims(time=[0])
     cube = cube.transpose("time", "band", "y", "x")

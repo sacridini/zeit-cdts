@@ -212,7 +212,8 @@ def imad(
         Missing values besides NaN: ``"auto"`` (the raster's NoData; 0 for integers without one), a number or
         ``None``. A pixel with a band missing at either date is missing in every output.
     chunks
-        For inputs read from disk: ``None`` in memory, ``"auto"`` or a dict lazily.
+        Inputs read from disk: ``None`` reads into memory what fits and the rest by blocks (see
+        ``zeit.load_raster``); ``False`` into memory; ``"auto"`` or a dict lazily.
     n_jobs
         Threads of the compiled core (``-1``: the processors zeit may use). A dask cube is parallel by its chunks.
 

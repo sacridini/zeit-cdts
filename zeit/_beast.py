@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from . import _memory
 from ._load import sorted_by_time
 from ._series_api import _series_cube
 from ._threads import resolve
@@ -221,7 +222,7 @@ def beast(
         return np.asarray(out).reshape(shape + (width,))
 
     if series.chunks is not None:
-        series = series.chunk({"time": -1})
+        series = _memory.whole_series(series, "time")
     out = xr.apply_ufunc(_block, series, input_core_dims=[["time"]], output_core_dims=[["row"]],
                          dask="parallelized", output_dtypes=[np.float32],
                          dask_gufunc_kwargs={"output_sizes": {"row": width}})

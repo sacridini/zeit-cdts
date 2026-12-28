@@ -13,6 +13,9 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from . import _memory
+from ._threads import dask_options
+
 
 def features(data: Any, *, date: Any = None) -> xr.DataArray:
     """The features of every pixel as a ``(feature, y, x)`` DataArray, named in ``feature``.
@@ -252,7 +255,7 @@ def classify(data: Any, model: Any, *, date: Any = None, probability: bool = Fal
     if feats.chunks is not None:
         import dask.array as da
 
-        arr = feats.data.rechunk({0: -1})
+        arr = _memory.whole_series(feats.data)
         out = da.map_blocks(_block, arr, dtype=np.float32, chunks=((1 + (k if with_p else 0),),) + arr.chunks[1:])
     else:
         out = _block(np.asarray(feats.values))
@@ -295,7 +298,10 @@ def _values_at(feats: xr.DataArray, points) -> tuple:
     inside = (rows >= 0) & (rows < feats.sizes["y"]) & (cols >= 0) & (cols < feats.sizes["x"])
     idx = np.flatnonzero(inside)
     values = feats.isel(y=xr.DataArray(rows[idx], dims="sample"), x=xr.DataArray(cols[idx], dims="sample"))
-    values = np.asarray(values.transpose("sample", "feature").values, dtype=np.float64)
+    values = values.transpose("sample", "feature")
+    if values.chunks is not None:
+        values = values.compute(**dask_options())
+    values = np.asarray(values.values, dtype=np.float64)
     finite = np.isfinite(values).all(axis=1)
     kept = np.zeros(len(points), dtype=bool)
     kept[idx[finite]] = True

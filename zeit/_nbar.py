@@ -12,6 +12,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 import xarray as xr
 
+from . import _memory
+
 #: Roles that have BRDF parameters, in the order of the core. ``nir`` is Sentinel-2's broad NIR (B08), ``nir08``
 #: the narrow one (B8A, OLI's band 5, TM/ETM+'s band 4); both have MODIS's NIR parameters.
 ROLES = ("coastal", "blue", "green", "red", "rededge1", "rededge2", "rededge3", "nir", "nir08", "swir1", "swir2")
@@ -358,7 +360,8 @@ def nbar(
         Missing values besides NaN (``"auto"``: the raster's NoData, 0 for integers without one), a number or
         ``None``. They stay missing.
     chunks
-        Inputs read from disk: ``None`` in memory, ``"auto"`` or a dict lazily.
+        Inputs read from disk: ``None`` reads into memory what fits and the rest by blocks (see
+        ``zeit.load_raster``); ``False`` into memory; ``"auto"`` or a dict lazily.
     n_jobs
         Threads: the processors zeit may use by default (``-1``).
     return_cfactor
@@ -453,7 +456,7 @@ def nbar(
     if work.chunks is not None:
         import dask.array as da
 
-        arr = arr.rechunk({1: -1})
+        arr = _memory.whole_series(arr, (1,))
         n_ang = ang.shape[1]
         ang = (ang if ang_dask else da.from_array(ang, chunks=(arr.chunks[0], n_ang) + arr.chunks[2:])) \
             .rechunk((arr.chunks[0], (n_ang,)) + arr.chunks[2:])

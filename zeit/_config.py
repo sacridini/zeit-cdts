@@ -7,8 +7,8 @@ for the whole system needs an administrator).
 (``rust/zeit-core/src/parallel.rs``), after ``ZEIT_NUM_THREADS`` and before
 ``OMP_NUM_THREADS``. ``auto`` removes it.
 
-``memory``: the memory budget of ``chunks="auto"`` outside a batch job (``_memory.py``), after
-``ZEIT_MEMORY``. ``auto`` removes it.
+``memory``: the memory budget outside a batch job (``_memory.py``: what is read into memory and the
+size of the blocks of the rest), after ``ZEIT_MEMORY``. ``auto`` removes it.
 """
 
 import os
@@ -111,8 +111,8 @@ def run(key: Optional[str], value: Optional[str]) -> None:
         except ValueError as e:
             raise SystemExit(f"zeit config memory: {e}")
         path = set_setting(key, value.strip())
-        print(f'memory = {value.strip()}, in {path}: the memory budget of chunks="auto" outside a batch job, unless '
-              "ZEIT_MEMORY is set")
+        print(f"memory = {value.strip()}, in {path}: the memory budget outside a batch job (what is read into memory "
+              "and the size of the blocks of the rest), unless ZEIT_MEMORY is set")
         return
     try:
         n = int(value)

@@ -12,7 +12,7 @@ import xarray as xr
 from rasterio.transform import from_origin
 
 import zeit
-from zeit import _config, _core, _doctor, _memory, _save, _threads
+from zeit import _config, _core, _doctor, _memory, _threads
 
 GB = 1024 ** 3
 MB = 1024 ** 2
@@ -277,8 +277,8 @@ def test_auto_gives_the_bits_of_memory(monkeypatch, stack, name):
     monkeypatch.setenv("ZEIT_MEMORY", "1MB")
     function = getattr(zeit, name)
     with dask.config.set(num_workers=2):
-        for data in (stack, zeit.load_raster(stack)):          # a file, and a cube already in memory
-            lazy, plain = function(data, chunks="auto"), function(data)
+        for data in (stack, zeit.load_raster(stack, chunks=False)):  # a file, and a cube already in memory
+            lazy, plain = function(data, chunks="auto"), function(data, chunks=False)
             first = lazy[list(lazy.data_vars)[0]] if isinstance(lazy, xr.Dataset) else lazy
             assert max(first.chunks[-2]) == 64 and max(first.chunks[-1]) == 64
             _same(lazy, plain)
@@ -323,7 +323,7 @@ def test_save_raster_computes_zeits_threads_at_once(monkeypatch, stack, tmp_path
         with dask.config.set(setting):
             zeit.save_raster(maps["first"], tmp_path / "one.tif")
         assert seen and all(k == {} for k in seen)
-    assert _save._workers() == {"num_workers": 3}
+    assert _threads.dask_options() == {"num_workers": 3}
 
 
 # ---------------------------------------------------------------------------- the settings
@@ -344,3 +344,147 @@ def test_zeit_config_memory_and_doctor(monkeypatch, capsys):
     assert "memory: auto" in capsys.readouterr().out and _config.memory() is None
     monkeypatch.setenv("ZEIT_MEMORY", "x")
     assert "Memory: ! ZEIT_MEMORY" in _doctor.report(network=False)
+
+
+# ---------------------------------------------------------------------------- the default: lazy when it does not fit
+
+def test_fits_counts_a_series_and_a_map(monkeypatch):
+    monkeypatch.setenv("ZEIT_MEMORY", "1MB")
+    assert _memory.fits(MB // 32, 1, True, 2) and not _memory.fits(MB // 32 + 1, 1, True, 2)
+    assert _memory.fits(MB // 8, 1, False, 2) and not _memory.fits(MB // 8 + 1, 1, False, 2)
+
+
+def _lazy_over_the_budget(monkeypatch, source, small="1MB", **kw):
+    """The default reads ``source`` in memory under a large budget and lazily under a small one, with the same bits."""
+    monkeypatch.setenv("ZEIT_MEMORY", "1GB")
+    plain = zeit.load_raster(source, **kw)
+    assert plain.chunks is None
+    monkeypatch.setenv("ZEIT_MEMORY", small)
+    with dask.config.set(num_workers=2):
+        lazy = zeit.load_raster(source, **kw)
+        assert lazy.chunks
+        xr.testing.assert_identical(lazy.compute(), plain)
+        assert zeit.load_raster(source, chunks=False, **kw).chunks is None
+
+
+@pytest.mark.parametrize("kw", [{}, {"clip": (500000.0, 7995500.0, 505100.0, 8000000.0)}, {"window": (0, 0, 170, 140)},
+                                {"bands": {"red": 1, "nir": 2}}, {"qa": 1, "qa_rule": "nonzero"}, {"res": 45}])
+def test_default_of_a_stack(monkeypatch, stack, kw):
+    # bands= reads one date of each band: two maps, which take more to leave the memory
+    _lazy_over_the_budget(monkeypatch, stack, small="100KB" if "bands" in kw else "1MB", **kw)
+
+
+def test_default_with_like(monkeypatch, stack, tmp_path):
+    grid = _write(tmp_path / "grid.tif", _series((1, 150, 170)), **TILES)
+    _lazy_over_the_budget(monkeypatch, stack, like=grid)
+    _lazy_over_the_budget(monkeypatch, stack, like=zeit.load_raster(grid))
+
+
+def test_default_of_a_folder_and_a_zarr(monkeypatch, tmp_path):
+    data = _series((8, 150, 150))
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    for i, image in enumerate(data):
+        _write(folder / f"ndvi_{2000 + i}-01-01.tif", image[None], **TILES)
+    _lazy_over_the_budget(monkeypatch, folder)
+    cube = xr.DataArray(data, dims=("time", "y", "x"), name="ndvi",
+                        coords={"time": pd.date_range("2000-01-01", periods=8, freq="YS")})
+    cube.to_dataset().to_zarr(tmp_path / "cube.zarr")
+    _lazy_over_the_budget(monkeypatch, tmp_path / "cube.zarr")
+
+
+def test_a_single_map_stays_in_memory(monkeypatch, tmp_path):
+    path = _write(tmp_path / "classes.tif", None, sparse=(1, 1000, 1000), **TILES)
+    monkeypatch.setenv("ZEIT_MEMORY", "8MB")                    # 2 MB of int16, four times that
+    assert zeit.load_raster(path).chunks is None
+    monkeypatch.setenv("ZEIT_MEMORY", "7MB")
+    assert zeit.load_raster(path).chunks
+    monkeypatch.setenv("ZEIT_MEMORY", "1MB")                    # a window of it fits
+    assert zeit.load_raster(path, window=(0, 0, 100, 100)).chunks is None
+    assert zeit.load_raster(path, pixel=(3, 4)).chunks is None
+    # one date of several bands is a map too
+    bands = _write(tmp_path / "scene.tif", None, dates=["2020-01-01_red", "2020-01-01_nir"], sparse=(2, 500, 500))
+    monkeypatch.setenv("ZEIT_MEMORY", "4MB")
+    assert zeit.load_raster(bands).chunks is None
+
+
+def test_arrays_of_the_user_are_left_as_they_are(monkeypatch):
+    monkeypatch.setenv("ZEIT_MEMORY", "1KB")
+    cube = xr.DataArray(_series(), dims=("time", "y", "x"))
+    assert zeit.load_raster(cube).chunks is None
+    assert zeit.load_raster(cube.values).chunks is None
+
+
+def _computed(result):
+    return result.compute() if result.chunks else result
+
+
+@pytest.mark.parametrize("name", ["landtrendr", "mann_kendall", "ccdc", "phenology"])
+def test_a_path_without_chunks_gives_the_bits_of_memory(monkeypatch, tmp_path, name):
+    if name == "ccdc":
+        rng = np.random.default_rng(0)
+        data = (1000 + rng.normal(0, 30, (24 * 7, 100, 100))).astype("int16")
+        dates = pd.date_range("2000-01-01", periods=24, freq="30D")
+        names = [f"{d:%Y-%m-%d}_{b}" for d in dates for b in ("blue", "green", "red", "nir", "swir1", "swir2", "thermal")]
+    elif name == "phenology":
+        data = _series((48, 100, 100))
+        names = list(pd.date_range("2000-01-01", periods=48, freq="MS").strftime("%Y-%m-%d"))
+    else:
+        data, names = _series((20, 100, 100)), range(1985, 2005)
+    path = _write(tmp_path / "series.tif", data, dates=names, **TILES)
+    function = getattr(zeit, name)
+    monkeypatch.setenv("ZEIT_MEMORY", "2GB")
+    plain = function(path)
+    monkeypatch.setenv("ZEIT_MEMORY", "1MB")
+    with dask.config.set(num_workers=2):
+        lazy = function(path)
+        first = lazy[list(lazy.data_vars)[0]] if isinstance(lazy, xr.Dataset) else lazy
+        assert first.chunks and max(first.chunks[-1]) == 64
+        xr.testing.assert_identical(lazy.compute(), plain)
+        xr.testing.assert_identical(function(path, chunks=False), plain)
+
+
+# ---------------------------------------------------------------------------- a lazy cube with bad blocks
+
+def test_whole_series_splits_only_over_the_budget(monkeypatch):
+    import dask.array as da
+
+    arr = da.zeros((20, 300, 200), chunks=(1, 300, (150, 50)), dtype="float32")
+    with dask.config.set(num_workers=2):
+        monkeypatch.setenv("ZEIT_MEMORY", "1GB")
+        assert _memory.whole_series(arr).chunks == ((20,), (300,), (150, 50))
+        monkeypatch.setenv("ZEIT_MEMORY", "8MB")            # 8 MB / 2 blocks / 20 dates / 32 B: 80 x 80
+        assert _memory.whole_series(arr).chunks == ((20,), (80, 80, 80, 60), (80, 70, 50))
+        cube = xr.DataArray(arr, dims=("time", "y", "x"))
+        assert _memory.whole_series(cube, "time").chunks == ((20,), (80, 80, 80, 60), (80, 70, 50))
+
+
+@pytest.mark.parametrize("name", ["mann_kendall", "landtrendr", "smooth"])
+def test_a_cube_with_a_block_per_date(monkeypatch, name):
+    cube = xr.DataArray(_series((20, 200, 200)), dims=("time", "y", "x"),
+                        coords={"time": pd.date_range("1985-01-01", periods=20, freq="YS")})
+    function = getattr(zeit, name)
+    plain = function(cube)
+    monkeypatch.setenv("ZEIT_MEMORY", "4MB")
+    with dask.config.set(num_workers=2):
+        lazy = function(cube.chunk({"time": 1}))
+        first = lazy[list(lazy.data_vars)[0]] if isinstance(lazy, xr.Dataset) else lazy
+        assert max(first.chunksizes["y"]) <= 80 and max(first.chunksizes["x"]) <= 80
+        xr.testing.assert_allclose(lazy.compute(), plain, rtol=0, atol=0)
+
+
+# ---------------------------------------------------------------------------- what zeit computes itself
+
+def test_results_in_memory_are_computed_on_zeits_threads(monkeypatch, stack):
+    seen = []
+    compute = dask.array.Array.compute
+
+    def recording(self, **kwargs):
+        seen.append(kwargs)
+        return compute(self, **kwargs)
+
+    monkeypatch.setattr(dask.array.Array, "compute", recording)
+    monkeypatch.setenv("ZEIT_NUM_THREADS", "3")
+    zeit.mann_kendall(stack)
+    assert seen == [{"num_workers": 3}]
+

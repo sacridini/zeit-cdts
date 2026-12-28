@@ -189,7 +189,7 @@ def eof(
         raise ValueError(f"anomaly must be one of {sorted(ANOMALIES)}, got {anomaly!r}")
     if int(n_modes) < 1:
         raise ValueError(f"n_modes must be at least 1, got {n_modes!r}")
-    cube, pixel = _series_cube(data, dates=None, band=band, chunks=None, need_dates=True, nodata=nodata)
+    cube, pixel = _series_cube(data, dates=None, band=band, chunks=False, need_dates=True, nodata=nodata)
     if pixel:
         raise ValueError("eof needs a map at each date, not one pixel's series")
     cube = sorted_by_time(cube).transpose("time", "y", "x")

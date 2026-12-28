@@ -18,6 +18,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 import xarray as xr
 
+from . import _memory
+
 #: The noise estimators (``noise=``): the pair of pixels that is differenced.
 ESTIMATORS = {
     "diff_h": ((0, 1), "h"),
@@ -481,7 +483,8 @@ def mnf_fit(
     per_date
         With a time axis: one transform per date (a list) instead of statistics pooled over the dates.
     chunks
-        For a path: ``None`` in memory, ``"auto"`` or a dict lazily.
+        Inputs read from disk: ``None`` reads into memory what fits and the rest by blocks (see
+        ``zeit.load_raster``); ``False`` into memory; ``"auto"`` or a dict lazily.
     n_jobs
         Threads (``-1``: as zeit's default).
 
@@ -606,7 +609,7 @@ def _apply(tr: Union[MNFTransform, Sequence[MNFTransform]], data: Any, n_compone
     if work.chunks is not None:
         import dask.array as da
 
-        arr = arr.rechunk({1: -1})
+        arr = _memory.whole_series(arr, (1,))
         parts = []
         for t in range(nt):
             parts.append(da.map_blocks(
@@ -747,7 +750,7 @@ def inverse_mnf(
     if work.chunks is not None:
         import dask.array as da
 
-        arr = arr.rechunk({1: -1})
+        arr = _memory.whole_series(arr, (1,))
         out = da.map_blocks(_inverse_block, arr, transform, use, scale, dtype=np.float32,
                             chunks=(arr.chunks[0], (len(transform.bands),)) + arr.chunks[2:],
                             meta=np.empty((0, 0, 0, 0), np.float32))
@@ -776,7 +779,7 @@ def _denoise(tr: Union[MNFTransform, Sequence[MNFTransform]], data: Any, k: Opti
     if work.chunks is not None:
         import dask.array as da
 
-        arr = arr.rechunk({1: -1})
+        arr = _memory.whole_series(arr, (1,))
         parts = [da.map_blocks(_denoise_block, arr[t:t + 1], trs[t], kk[t], missing, mask_, dtype=np.float32,
                                chunks=arr[t:t + 1].chunks, meta=np.empty((0, 0, 0, 0), np.float32))
                  for t in range(nt)]

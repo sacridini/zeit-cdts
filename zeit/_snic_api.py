@@ -81,7 +81,7 @@ def snic(
     elif isinstance(data, xr.DataArray):
         cube = data.compute()  # SNIC segments the whole image at once; no dates needed
     else:
-        cube = load_raster(data)
+        cube = load_raster(data, chunks=False)
     if "y" not in cube.dims or "x" not in cube.dims:
         raise ValueError(f"snic needs y and x dims, got {cube.dims}")
     features = [d for d in cube.dims if d not in ("y", "x")]

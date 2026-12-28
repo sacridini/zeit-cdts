@@ -25,7 +25,7 @@ def _as_map(data: Any):
     if isinstance(data, (str, os.PathLike)):
         from ._load import load_raster
 
-        data = load_raster(data)
+        data = load_raster(data, chunks=False)
     if isinstance(data, xr.DataArray):
         template = data
 

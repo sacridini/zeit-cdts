@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from . import _memory
 from ._series_api import _series_cube
 from ._threads import resolve
 from ._time import years as _years_of
@@ -153,7 +154,7 @@ def recovery_metrics(data: Any, events: Any = None, *, target: float = 0.8, hori
         return np.moveaxis(out.reshape((len(NAMES),) + shape), 0, -1).astype(np.float32)
 
     if series.chunks is not None:
-        series = series.chunk({"time": -1})
+        series = _memory.whole_series(series, "time")
     out = xr.apply_ufunc(_block, series, start, trough, input_core_dims=[["time"], [], []],
                          output_core_dims=[["metric"]], dask="parallelized", output_dtypes=[np.float32],
                          dask_gufunc_kwargs={"output_sizes": {"metric": len(NAMES)}}, join="override")

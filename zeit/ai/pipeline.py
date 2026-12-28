@@ -22,6 +22,7 @@ import torch.nn.functional as F
 import xarray as xr
 from torch.utils.data import DataLoader, Dataset
 
+from .. import _memory
 from .._embeddings import check_same, embedding_meta
 
 IGNORE = -1  # label of an unlabelled pixel in a patch (CrossEntropyLoss's ignore_index)
@@ -736,7 +737,7 @@ def predict(
     nodata
         Value marking a missing observation, as in ``zeit.landtrendr``.
     chunks
-        A raster path: read lazily with these chunks.
+        A raster path: as in ``zeit.load_raster`` (``None``: in memory what fits, else by blocks).
 
     Returns
     -------
@@ -773,7 +774,7 @@ def predict(
         if lazy:
             import dask.array as da
 
-            arr = arr.rechunk({0: -1, 1: -1})
+            arr = _memory.whole_series(arr, (0, 1))
             out = da.map_blocks(run.pixels, arr, dtype=np.float32, drop_axis=[0],
                                 chunks=((k + 1,),) + arr.chunks[2:])
         else:

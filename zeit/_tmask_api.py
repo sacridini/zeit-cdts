@@ -47,8 +47,8 @@ def tmask(
         Observations that are NoData, NaN, or not above 0 in either band are not
         screened (and not clear).
     chunks
-        Inputs read from disk: ``None`` reads into memory; ``"auto"`` or a dict keeps the
-        result lazy, computed block by block.
+        Inputs read from disk: ``None`` reads into memory what fits and the rest by blocks (see
+        ``zeit.load_raster``); ``False`` into memory; ``"auto"`` or a dict lazily.
 
     Returns
     -------
@@ -98,7 +98,7 @@ def tmask(
     if pair.chunks is not None:
         import dask.array as da
 
-        arr = pair.data.rechunk({0: -1, 1: -1})
+        arr = _memory.whole_series(pair.data, (0, 1))
         out = da.map_blocks(_block, arr, dtype=bool, drop_axis=1, chunks=(arr.chunks[0],) + arr.chunks[2:])
     else:
         out = _block(np.asarray(pair.values))

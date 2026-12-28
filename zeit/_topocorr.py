@@ -77,7 +77,7 @@ def _dem_array(dem: Any, cube: xr.DataArray) -> np.ndarray:
     if not isinstance(dem, xr.DataArray):
         from ._load import load_raster
 
-        dem = load_raster(dem)
+        dem = load_raster(dem, chunks=False)
     if "band" in dem.dims and dem.sizes["band"] == 1:
         dem = dem.isel(band=0, drop=True)
     if "time" in dem.dims and dem.sizes["time"] == 1:
@@ -106,7 +106,7 @@ def slope_aspect(dem: Any, *, n_jobs: int = -1) -> xr.Dataset:
     if not isinstance(dem, xr.DataArray):
         from ._load import load_raster
 
-        dem = load_raster(dem)
+        dem = load_raster(dem, chunks=False)
     if "band" in dem.dims and dem.sizes["band"] == 1:
         dem = dem.isel(band=0, drop=True)
     dx, dy = _pixel_size(dem)
@@ -370,7 +370,7 @@ def topographic_correction(
         raise ValueError(f"min_slope must be a slope of 0 to 90 degrees, got {min_slope!r}")
     if int(min_sample) != min_sample or min_sample < 3:
         raise ValueError(f"min_sample must be an integer of at least 3, got {min_sample!r}")
-    cube = cube if isinstance(cube, xr.DataArray) else load_raster(cube)
+    cube = cube if isinstance(cube, xr.DataArray) else load_raster(cube, chunks=False)
     unknown = [d for d in cube.dims if d not in ("time", "band", "y", "x")]
     if unknown or not {"y", "x"} <= set(cube.dims):
         raise ValueError("the cube must have dimensions (time, band, y, x), (band, y, x), (time, y, x) or (y, x), "

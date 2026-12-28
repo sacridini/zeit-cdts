@@ -111,7 +111,7 @@ def emerging_hotspots(
         raise ValueError(f"trend must be one of {sorted(TRENDS)}, got {trend!r}")
     if int(radius) < 1 or int(lag) < 0:
         raise ValueError(f"radius must be at least 1 and lag at least 0, got {radius!r}, {lag!r}")
-    cube, pixel = _series_cube(data, dates=None, band=band, chunks=None, need_dates=False, nodata=nodata)
+    cube, pixel = _series_cube(data, dates=None, band=band, chunks=False, need_dates=False, nodata=nodata)
     if pixel:
         raise ValueError("emerging_hotspots needs a map at each date (its neighbourhoods), not one pixel's series")
     cube = sorted_by_time(cube).transpose("time", "y", "x")

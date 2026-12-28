@@ -63,7 +63,7 @@ class _Source:
             return self.cube.isel(y=slice(r0, r1), x=slice(c0, c1))
         from ._load import load_raster
 
-        return load_raster(str(self.src), window=(c0, r0, c1, r1))
+        return load_raster(str(self.src), window=(c0, r0, c1, r1), chunks=False)
 
     def sample(self, band: Any) -> xr.DataArray:
         """The pixels to take the statistics of the gradient from, as a cube of one row (the whole raster

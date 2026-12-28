@@ -32,7 +32,7 @@ Mann-Kendall trend test and Theil-Sen slope for every pixel, a Rust port of `pym
 | `dates` | list | `None` | Date of each time step. Not needed: the test only uses the order of the observations. |
 | `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN, as in [`bfast_monitor`](change-detection.md#bfast_monitor). |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; `"auto"` or a dict keeps them lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -89,7 +89,7 @@ Linear trend with AR(1) errors, fitted by REML, for every pixel: remotePARTS's `
 | `dates` | list | `None` | Date of each time step (needed for `time="year"`). |
 | `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; `"auto"` or a dict keeps them lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -388,7 +388,7 @@ Statistics of each pixel's series, over all of it or by period: FORCE's spectral
 | `dates` | list | `None` | Date of each time step, for inputs that carry none. |
 | `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN, as in [`mann_kendall`](#mann_kendall). |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -424,7 +424,7 @@ The linear trend of each pixel's series: FORCE's TRY, TRQ, TRM, TRW and TRD, dep
 | `dim` | `str` | `None` | The axis of the series: `"time"` (default when it exists) or another, such as `"year"`. A `metric` axis of length 1 is dropped; with more, choose one with `.sel(metric=...)`. |
 | `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -472,7 +472,7 @@ The change-aftereffect-trend of each pixel's series (CAT; Hird et al. 2016): FOR
 | `dim` | `str` | `None` | The axis of the series, as for `linear_trend`. |
 | `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -511,7 +511,7 @@ The clear-sky observations of each pixel in windows of months, and the gaps betw
 | `dates` | list | `None` | Date of each time step, for inputs that carry none. |
 | `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -552,7 +552,7 @@ The polar phenology metrics of each pixel and year: FORCE's POL (`polar-hl.c`, F
 | `dates` | list | `None` | Date of each time step, for inputs that carry none. |
 | `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN, as in [`mann_kendall`](#mann_kendall). |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -624,7 +624,7 @@ The polar coordinates of each pixel's series: FORCE's PCT, the products `PCX` an
 | `dates` | list | `None` | Date of each time step, for inputs that carry none. |
 | `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN, as in [`mann_kendall`](#mann_kendall). |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -727,7 +727,7 @@ The day numbering of the core (days since January 1st of the first year) and the
 | `season_retry` | `bool` | `True` | Retry pixels with no season once with a relaxed trough threshold. |
 | `band` | `str` or `int` | `None` | The index to use in a `(time, band, y, x)` cube or a `Dataset`. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation besides NaN, as in [`bfast_monitor`](change-detection.md#bfast_monitor). |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; `"auto"` or a dict keeps them lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>
@@ -787,7 +787,7 @@ Patterns are `{name: series}`: a `pandas.Series` indexed by dates, a `DataFrame`
 | `cycle` | `str` or `None` | `"year"` | `"year"`: the days between dates are counted between days of the year, around it (31 December and 1 January are a day apart), so a pattern of one year matches the same season of any year. `None`: between the dates themselves. |
 | `max_elapsed` | `float` | `None` | Pairs farther apart than this many days are never matched. `None`: no limit. |
 | `nodata` | `"auto"`, `float` or `None` | `"auto"` | Value marking a missing observation: the raster's NoData (`0` for integer data without one), a number, or `None`. |
-| `chunks` | `"auto"`, `dict` | `None` | Inputs read from disk: `None` reads into memory; otherwise the result is lazy. |
+| `chunks` | `"auto"`, `dict`, `False` | `None` | Inputs read from disk: `None` reads into memory what fits and the rest by blocks ([memory](parallel.md#memory)); `False` into memory; `"auto"` or a dict lazily. |
 | `n_jobs` | `int` | `-1` | Threads. `-1`: all the cores but one, or every core of a cluster job ([how they are counted](parallel.md#threads-n_jobs)). |
 
 </div>

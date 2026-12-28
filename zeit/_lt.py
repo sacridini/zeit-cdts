@@ -90,9 +90,8 @@ def landtrendr(
         by ``direction``. A vertex year the band has no observation for moves to its
         nearest observation before it.
     chunks
-        Inputs read from disk: ``None`` reads the raster into memory; ``"auto"`` or a
-        dict of chunk sizes keeps it lazy, so the result is computed block by block
-        (e.g. while ``save_raster`` writes it), for rasters larger than memory.
+        Inputs read from disk: ``None`` reads into memory what fits and the rest by blocks (see
+        ``zeit.load_raster``); ``False`` into memory; ``"auto"`` or a dict lazily.
     n_jobs
         CPU threads (``-1``: all but one).
 
@@ -157,7 +156,7 @@ def landtrendr(
     if cube.chunks is not None or any(c.chunks is not None for c in ftv_cubes.values()):
         import dask.array as da
 
-        arr = da.stack([da.asarray(c.data) for c in [cube, *ftv_cubes.values()]]).rechunk({0: -1, 1: -1})
+        arr = _memory.whole_series(da.stack([da.asarray(c.data) for c in [cube, *ftv_cubes.values()]]), (0, 1))
         out = da.map_blocks(_block, arr, dtype=np.float32, drop_axis=0,
                             chunks=((n_out,),) + arr.chunks[2:])
     else:
