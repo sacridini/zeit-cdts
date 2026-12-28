@@ -230,6 +230,18 @@ The real block of this tutorial is still found: 99.5% of its core with `sigmas=1
 
 Give the history and every update the same `spatial_normalize`: the monitor keeps its parameters and refuses images normalized in another way. A clearing larger than the window lowers its own reference; then use a larger `window`, or `region`.
 
+### Partial clearings
+
+A loss of a small part of the pixel needs a lower `sigmas`, and a higher `persistence` to pay for it. This is the mean of the two windows and of 2024, 2025 and 2026, with bare soil mixed into 10 to 40% of the pixel on 1 June:
+
+| Normalized NDVI | Intact forest confirmed at some time | 10% | 20% | 30% | 40% | Days to confirm (20%) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `sigmas=11, persistence=3` (default) | 2.1% | 24% | 68% | 88% | 95% | 38 |
+| `sigmas=8, persistence=3` | 6.2% | 44% | 83% | 95% | 99% | 29 |
+| `sigmas=8, persistence=10` | 1.6% | 42% | 81% | 93% | 97% | 73 |
+
+The simulated losses stay to the end of the year. Selective logging closes within months and leaves less bare soil, so expect less of it to be found.
+
 ## S-CCD: on every pixel, or only on the alerts
 
 The steps above use EWMACD on one index. [`monitor`](../api/change-detection.md#monitor) also runs **S-CCD**, on every pixel, with several bands together and no training period:

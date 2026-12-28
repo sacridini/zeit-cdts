@@ -6201,10 +6201,25 @@ leituras do modelo sem compressão ou com lz4 foi grande (15 a 120 ns).
 - **Para 2026** (o corte real do tutorial), o DIST-ALERT só está nos servidores da NASA, com o login gratuito do Earthdata.
 - `examples/`, o guia de escolha de algoritmo e o README.
 
-**Teste a fazer: degradação** (adiado pelo usuário em 2026-12-26). Cortes simulados de 10, 20 e 30% do pixel nas duas janelas do Chaco, com
-NDVI, NBR e NDFI (`zeit.unmix`), no `ewmacd` normalizado. A hipótese: o mesmo motor serve, com o NDFI, um limite mais baixo e mais
-persistência; o S-CCD, que reajusta o modelo, absorveria uma perda lenta. A regeneração é outro problema, anual (`landtrendr`,
-`recovery_metrics`), e não um alerta.
+**Teste da degradação** — **Feito** (2026-12-28). Cortes simulados de 10 a 40% do pixel (solo nu misturado na refletância em 1º de junho,
+sem se recuperar) nas duas janelas do Chaco, com NDVI, NBR e NDFI (`zeit.unmix`), no `ewmacd` normalizado pela janela de 3 km. Médias de
+2024, 2025 e 2026 nas duas janelas; "falsos" é a floresta sem corte com um alerta confirmado em algum momento do ano:
+
+| `sigmas` / `persistence` | índice | falsos | 10% | 20% | 30% | 40% | dias até confirmar (20%) |
+|---|---|---|---|---|---|---|---|
+| 11 / 3 (padrão) | NDVI | 2,1% | 24% | 68% | 88% | 95% | 38 |
+| 8 / 3 | NDVI | 6,2% | 44% | 83% | 95% | 99% | 29 |
+| 8 / 10 | NDVI | 1,6% | 42% | 81% | 93% | 97% | 73 |
+| 8 / 10 | NBR | 2,5% | 46% | 83% | 94% | 97% | 73 |
+| 8 / 10 | NDFI | 2,0% | 37% | 74% | 90% | 96% | 78 |
+
+- **Metade da hipótese se confirma:** o mesmo motor serve, com um limite mais baixo e mais persistência. O preço é o atraso, que dobra.
+- **O NDFI não ajudou aqui:** acha menos cortes de 10 e 20% que o NDVI e o NBR. O teste mistura só solo; o NDFI foi feito para galhos e
+  madeira seca (NPV) da exploração na Amazônia, que não foram simulados.
+- Escolhida numa janela e testada na outra, a de 8 / 10 no NDVI achou 76 e 86% dos cortes de 20%, com 1,9 e 1,3% de falsos.
+- O ano pesa: no úmido, em 2024 (seca), são 4,7% de falsos e 66% dos cortes de 20%.
+- **Não testado:** a perda lenta ou que se recupera em meses (como a exploração seletiva), o S-CCD e cortes reais. A regeneração é outro
+  problema, anual (`landtrendr`, `recovery_metrics`), e não um alerta.
 
 **34h: alerta bayesiano com Sentinel-1 — só se pedida**
 
