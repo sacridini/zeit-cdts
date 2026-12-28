@@ -9,7 +9,7 @@ import pandas as pd
 import xarray as xr
 from scipy.signal import savgol_filter
 
-from . import _memory
+from . import _keep, _memory
 from ._threads import resolve
 
 _METHODS = ("whittaker", "savgol")
@@ -155,6 +155,7 @@ def smooth(
     out = xr.apply_ufunc(_run, *args, input_core_dims=core, output_core_dims=[["time"]],
                          dask="parallelized" if lazy else "forbidden",
                          output_dtypes=[dtype if keep_int else work], keep_attrs=True)
+    out.data = _keep.keep(out.data, "smooth")
     out = out.transpose(*cube.dims).assign_coords(time=cube.time)
     out.name = cube.name
     out.attrs["smoothing"] = (f"Whittaker (lambda={lmbda:g})" if method == "whittaker"

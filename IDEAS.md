@@ -6525,7 +6525,7 @@ achados até o fim dele; falsos acumulados até o último ano:
 - Nos dados reais, igual ao protótipo nas dez áreas (falsos com até 0,02 ponto de diferença numa delas). Bloco de 512 x 512: treino 1,5 s, uma data
   0,03 s; 110 bytes por pixel com `order=2`.
 
-## Fase 38: dados maiores que a memória, sem o usuário perceber (pedido de 2026-12-28)
+## Fase 38: dados maiores que a memória, sem o usuário perceber (pedido de 2026-12-28) — **Feito**
 
 **Pedido:** quem usa o Zeit não deve se preocupar com as tecnicalidades de ter um dado maior que a memória do computador ou servidor. Quem
 tem conhecimento técnico deve poder configurar. Então: automático por padrão, com ajustes ao lado, como já é com as threads
@@ -6587,6 +6587,13 @@ zeit.save_raster(zeit.landtrendr(nbr), "lt")     # calcula e grava bloco a bloco
   - Um cubo lazy do usuário com uma imagem inteira por data não tem solução do lado do Zeit (o recorte precisa ser parte da leitura): documentado.
 - **38d, não calcular duas vezes.** Um resultado lazy usado em vários produtos (gravar, extrair eventos, plotar) é recalculado a cada uso: guardar em
   disco o que é caro, na pasta de cache, e limpar depois.
+  **Feita** (2026-12-29), `zeit/_keep.py`: cada bloco de um resultado caro é gravado (`.npy`) na primeira vez que é calculado e lido dali depois; a
+  pasta some quando ninguém usa mais o resultado, no fim do processo, ou, se ele foi morto, no próximo uso. `ZEIT_KEEP` > `zeit config keep` > a pasta
+  de cache; `off` desliga. Só guarda o que cabe em metade do disco livre.
+  - No cubo da 38a, com 1 GB: gravar uma vez custa de 0 a 3% a mais; `extract_events` de um LandTrendr já gravado, de 31 para 12 s; ler um mapa, de 19
+    para 0 s; um derivado do Mann-Kendall, de 18 para 2 s. Disco: 1,0 GB no LandTrendr, 0,56 GB no Mann-Kendall.
+  - Achado no caminho: `lagged_correlation` e `interpolate` fazem séries mais longas que as que leem (um valor por mês, por dia), e o bloco não
+    contava isso: 5,8 GB com orçamento de 1 GB no cubo de 2048; agora 0,68 GB, e de 56 para 34 s.
 
 **Aceite:** os mesmos bits que em memória; o pico dentro do orçamento num cubo várias vezes maior que ele; sem perda de velocidade no que já cabia.
 

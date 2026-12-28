@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from . import _memory
+from . import _keep, _memory
 from ._pixel import accepts_pixel
 
 _MIN_OBSERVATIONS = 5  # pixels with this many valid dates or fewer are left as they are
@@ -100,6 +100,7 @@ def tmask(
 
         arr = _memory.whole_series(pair.data, (0, 1))
         out = da.map_blocks(_block, arr, dtype=bool, drop_axis=1, chunks=(arr.chunks[0],) + arr.chunks[2:])
+        out = _keep.keep(out, "tmask")
     else:
         out = _block(np.asarray(pair.values))
     coords = {name: c for name, c in pair.coords.items() if "band" not in c.dims and name != "band"}

@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from . import _memory
+from . import _keep, _memory
 from ._load import sorted_by_time
 from ._series_api import _series_cube
 from ._threads import resolve
@@ -217,6 +217,7 @@ def ewmacd(
     out = xr.apply_ufunc(_block, series, input_core_dims=[["time"]], output_core_dims=[["row"]],
                          dask="parallelized", output_dtypes=[np.float64],
                          dask_gufunc_kwargs={"output_sizes": {"row": len(t) + width}})
+    out.data = _keep.keep(out.data, "ewmacd")
     nt = len(t)
     ds = xr.Dataset()
     ds["flags"] = out.isel(row=slice(0, nt)).rename(row="time").assign_coords(time=times) \

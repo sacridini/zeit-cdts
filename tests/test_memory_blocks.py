@@ -270,3 +270,18 @@ def test_need_says_what_to_do(monkeypatch):
     _memory.need("zeit.fields", 1024 ** 3)
     with pytest.raises(MemoryError, match=r"zeit.fields needs .* about 2\.0 GB, and 1\.0 GB is free: .*fields_tiled"):
         _memory.need("zeit.fields", 2 * 1024 ** 3, _fields._TILED)
+
+
+@pytest.mark.parametrize("run, values", [
+    (lambda c: zeit.interpolate(c, step=1), 365 * 29),                       # a value a day
+    (lambda c: zeit.lagged_correlation(c, c, 1).r, 2 * 12 * 29)])            # a value a month, of two series
+def test_blocks_count_the_longer_series_a_function_makes(monkeypatch, run, values):
+    monkeypatch.setenv("ZEIT_MEMORY", "512MB")
+    monkeypatch.setenv("ZEIT_KEEP", "off")
+    data = np.random.default_rng(0).random((30, 256, 256), dtype="float32")
+    cube = xr.DataArray(data, dims=("time", "y", "x"), coords=dict(
+        time=pd.date_range("1990-01-01", periods=30, freq="YS"), y=np.arange(256.0)[::-1], x=np.arange(256.0)))
+    with dask.config.set(num_workers=2):
+        out = run(cube.chunk({"time": -1, "y": 256, "x": 256}))
+        rows, cols = (max(c) for c in out.chunks[-2:])
+        assert rows * cols * values * 32 * 2 <= max(512 << 20, 64 * 64 * values * 32 * 2)

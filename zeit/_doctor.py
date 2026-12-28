@@ -4,6 +4,7 @@ and whether they can be written, the network, the versions."""
 
 import os
 import platform
+import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from typing import List, Tuple
@@ -21,7 +22,7 @@ SERVICES: Tuple[Tuple[str, str], ...] = (
 # The variables of the threads (zeit's, OpenMP's, a job's processors), then of the caches.
 THREAD_VARIABLES = ("ZEIT_NUM_THREADS", "OMP_NUM_THREADS", "SLURM_CPUS_PER_TASK", "SLURM_CPUS_ON_NODE",
                     "SLURM_JOB_CPUS_PER_NODE", "NCPUS", "PBS_NUM_PPN", "LSB_DJOB_NUMPROC")
-VARIABLES = THREAD_VARIABLES + ("ZEIT_CACHE_DIR", "ZEIT_WEIGHTS", "XDG_CACHE_HOME")
+VARIABLES = THREAD_VARIABLES + ("ZEIT_CACHE_DIR", "ZEIT_WEIGHTS", "XDG_CACHE_HOME", "ZEIT_KEEP")
 
 
 def _versions() -> List[str]:
@@ -79,7 +80,26 @@ def _memory() -> List[str]:
         return [f"Memory: ! {e}"]
     return [f"Memory: budget {found.describe()}",
             "  rasters that fit it are read into memory (a series counts as 32 bytes a value), larger ones block by "
-            "block, in blocks sized to it"]
+            "block, in blocks sized to it", _kept()]
+
+
+def _kept() -> str:
+    from . import _keep
+
+    value, source = _keep.setting()
+    origin = source or "default"
+    if value == "off":
+        return f"  results computed by blocks: not kept on disk ({origin})"
+    where = _keep.folder()
+    free = ""
+    probe = where
+    while probe is not None and not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    try:
+        free = f", {shutil.disk_usage(probe).free / 1024 ** 3:.1f} GB free"
+    except OSError:
+        pass
+    return f"  results computed by blocks: kept in {where} ({origin}{free}) while they are used"
 
 
 def _job() -> List[str]:

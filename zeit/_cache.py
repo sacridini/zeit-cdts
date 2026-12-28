@@ -12,7 +12,8 @@ elsewhere. In it, one folder per cache:
 - ``map-tiles``: the basemap tiles of ``zeit.plot``;
 - ``l1c``: the Sentinel-2 ``.SAFE`` directories of ``zeit.download_l1c``;
 - ``landsat-l1``: the Landsat Level 1 folders of ``zeit.download_landsat_l1``;
-- ``dem``: the Copernicus GLO-30 mosaics of ``zeit.download_dem``.
+- ``dem``: the Copernicus GLO-30 mosaics of ``zeit.download_dem``;
+- ``results``: the blocks of the lazy results in use (``_keep.py``; ``ZEIT_KEEP`` names another folder).
 """
 
 import os
@@ -20,7 +21,7 @@ import sys
 from pathlib import Path
 from typing import Dict, Optional
 
-CACHES = ("weights", "embeddings", "tiles", "map-tiles", "l1c", "landsat-l1", "dem")
+CACHES = ("weights", "embeddings", "tiles", "map-tiles", "l1c", "landsat-l1", "dem", "results")
 
 
 def cache_root() -> Path:

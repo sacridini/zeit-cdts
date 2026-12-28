@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from . import _memory
+from . import _keep, _memory
 from ._threads import resolve
 
 _ANY_TIME = 2**31 - 1  # max_elapsed=None: no limit
@@ -138,6 +138,7 @@ def twdtw(
         arr = _memory.whole_series(cube.data, (0, 1) if multiband else (0,))
         out = da.map_blocks(_block, arr, dtype=np.float64, drop_axis=[0, 1] if multiband else [0],
                             new_axis=0, chunks=((k + 2,),) + arr.chunks[-2:])
+        out = _keep.keep(out, "twdtw")
     else:
         out = _block(np.asarray(cube.values))
     return _to_dataset(out, cube, pats, pixel, steepness, midpoint, cycle, max_elapsed)

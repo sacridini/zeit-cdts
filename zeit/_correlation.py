@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from . import _memory
+from . import _keep, _memory
 from ._eof import _crs_of, days_of
 from ._load import sorted_by_time
 from ._series_api import _series_cube
@@ -133,16 +133,19 @@ def _monthly(values: np.ndarray, days: np.ndarray, first: int, count: int) -> np
 _PER_LAG, _PER_PIXEL = ("r", "p", "n", "n_eff"), ("best_r", "best_lag", "best_p")
 
 
-def _lazy_lags(x: Any, y: Any, series: bool, driver: Any, correlate: Any, nl: int, alpha_fdr: float, n_jobs: int):
+def _lazy_lags(x: Any, y: Any, series: bool, driver: Any, correlate: Any, nl: int, alpha_fdr: float, n_jobs: int,
+               steps: int):
     """The maps of ``correlate`` of a lazy cube, block by block, and the false discovery rate: ``q`` and
     ``significant`` test all the pixels together, so a first pass computes ``best_p`` of them all (8 bytes a
-    pixel); the lazy maps are computed again when they are read."""
+    pixel), and keeps the maps on disk (``_keep``), from where they are read. Without keeping them they are
+    computed again when they are read."""
     import dask
     import dask.array as da
 
-    x = _memory.whole_series(x)
     nt, ny, nx = x.shape
     layers = len(_PER_LAG) * nl + len(_PER_PIXEL)
+    # a block holds both series on their steps (every month of them, however few the dates) and the maps
+    x = _memory.whole_series(x, per_pixel=max(nt, steps) * (1 if series else 2) + layers // 4)
     types = {k: v.dtype for k, v in correlate(np.full((nt, 1), np.nan), driver(np.full(
         (y.shape[0],) + (() if series else (1, 1)), np.nan), 1), 1).items() if k in _PER_LAG + _PER_PIXEL}
 
@@ -160,6 +163,7 @@ def _lazy_lags(x: Any, y: Any, series: bool, driver: Any, correlate: Any, nl: in
         args += [y.rechunk({0: -1, 1: x.chunks[1], 2: x.chunks[2]}), "sij"]
     out = da.blockwise(block, "kij", *args, new_axes={"k": layers}, dtype=np.float64,
                        meta=np.empty((0, 0, 0), np.float64), concatenate=True)
+    out = _keep.keep(out, "lagged_correlation")    # the pass for best_p is then the only one
     best_p = np.asarray(out[-1].compute(**dask_options()))
     q, star, sig = fdr(best_p, alpha_fdr)
     r = {}
@@ -328,7 +332,8 @@ def lagged_correlation(
         r = correlate(xv, driver(yv, jobs), jobs)
         q, star, sig = fdr(r["best_p"], alpha_fdr)
     else:
-        r, q, star, sig = _lazy_lags(cube.data, yv, series, driver, correlate, len(lag_list), alpha_fdr, n_jobs)
+        r, q, star, sig = _lazy_lags(cube.data, yv, series, driver, correlate, len(lag_list), alpha_fdr, n_jobs,
+                                    used)
     nl = len(lag_list)
     coords = {c: cube.coords[c] for c in ("y", "x") if c in cube.coords}
     coords["lag"] = np.asarray(lag_list)

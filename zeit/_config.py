@@ -9,6 +9,9 @@ for the whole system needs an administrator).
 
 ``memory``: the memory budget outside a batch job (``_memory.py``: what is read into memory and the
 size of the blocks of the rest), after ``ZEIT_MEMORY``. ``auto`` removes it.
+
+``keep``: where the lazy results are kept on disk (``_keep.py``), ``off`` or a folder, after ``ZEIT_KEEP``.
+``auto`` removes it.
 """
 
 import os
@@ -18,7 +21,8 @@ from typing import Dict, Optional
 
 # The settings and what each takes.
 SETTINGS = {"threads": "a number of threads, or auto (zeit decides; the default)",
-            "memory": "an amount such as 16GB or 40%, or auto (half of the free memory; the default)"}
+            "memory": "an amount such as 16GB or 40%, or auto (half of the free memory; the default)",
+            "keep": "off, or a folder for the results computed by blocks, or auto (zeit's cache; the default)"}
 
 
 def config_dir() -> Path:
@@ -60,6 +64,12 @@ def threads() -> Optional[int]:
 def memory() -> Optional[str]:
     """``zeit config memory`` as written, or None (auto)."""
     value = read().get("memory", "")
+    return value if value and value.lower() != "auto" else None
+
+
+def keep() -> Optional[str]:
+    """``zeit config keep`` as written, or None (auto)."""
+    value = read().get("keep", "")
     return value if value and value.lower() != "auto" else None
 
 
@@ -113,6 +123,16 @@ def run(key: Optional[str], value: Optional[str]) -> None:
         path = set_setting(key, value.strip())
         print(f"memory = {value.strip()}, in {path}: the memory budget outside a batch job (what is read into memory "
               "and the size of the blocks of the rest), unless ZEIT_MEMORY is set")
+        return
+    if key == "keep":
+        value = value.strip()
+        if value.lower() != "off":
+            if "#" in value or '"' in value:
+                raise SystemExit("zeit config keep: a folder whose name has no # or \", off, or auto")
+            value = os.path.abspath(os.path.expanduser(value))
+        path = set_setting(key, "off" if value.lower() == "off" else value)
+        print(f"keep = {value}, in {path}: " + ("results computed by blocks are not kept on disk" if value.lower() == "off"
+              else "where results computed by blocks are kept while they are used") + ", unless ZEIT_KEEP is set")
         return
     try:
         n = int(value)

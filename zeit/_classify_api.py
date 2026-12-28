@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from . import _memory
+from . import _keep, _memory
 from ._threads import dask_options
 
 
@@ -257,6 +257,7 @@ def classify(data: Any, model: Any, *, date: Any = None, probability: bool = Fal
 
         arr = _memory.whole_series(feats.data)
         out = da.map_blocks(_block, arr, dtype=np.float32, chunks=((1 + (k if with_p else 0),),) + arr.chunks[1:])
+        out = _keep.keep(out, "classify")
     else:
         out = _block(np.asarray(feats.values))
     label_dtype = np.uint8 if k < 255 else np.uint16

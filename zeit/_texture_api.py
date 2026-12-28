@@ -5,6 +5,7 @@ from typing import Any, Optional, Sequence, Union
 import numpy as np
 import xarray as xr
 
+from . import _keep
 from ._memory import margin_blocks
 from ._stream import quantiles
 from ._threads import resolve
@@ -140,6 +141,7 @@ def texture(
         # half a window, and one more for the gradient of the pixels at its edge
         out = margin_blocks(lambda b: run(b, low, high), img, int(window) // 2 + 1, dtype=np.float64,
                             lead=(len(feats),), per_pixel=3 * len(feats))
+        out = _keep.keep(out, "texture")
     else:
         out = run(da.values, low, high)
     ydim, xdim = da.dims

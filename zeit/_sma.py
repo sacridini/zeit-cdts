@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from . import _memory
+from . import _keep, _memory
 from ._threads import resolve
 
 #: Endmembers of Souza et al. (2005) for Landsat surface reflectance (blue, green, red, NIR,
@@ -201,6 +201,7 @@ def unmix(
     fractions = xr.apply_ufunc(_unmix, cube, input_core_dims=[["band"]], output_core_dims=[["fraction"]],
                                dask="parallelized", output_dtypes=[np.float32],
                                dask_gufunc_kwargs={"output_sizes": {"fraction": k + 1}})
+    fractions.data = _keep.keep(fractions.data, "unmix")
     fractions = fractions.assign_coords(fraction=names + ["rmse"])
     dims = [d for d in cube.dims if d != "band"]
     ds = xr.Dataset({name: fractions.sel(fraction=name, drop=True).transpose(*dims) for name in names + ["rmse"]})

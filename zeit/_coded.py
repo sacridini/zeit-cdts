@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from . import _memory
+from . import _keep, _memory
 from ._pixel import accepts_pixel
 from ._threads import resolve
 from ._time import fractional_years, to_datetime_index
@@ -185,6 +185,7 @@ def coded(
     out = xr.apply_ufunc(_block, ndfi, feats, input_core_dims=[["time"], ["feature", "time"]],
                          output_core_dims=[["row"]], dask="parallelized", output_dtypes=[np.float64],
                          dask_gufunc_kwargs={"output_sizes": {"row": size}}).transpose("row", "y", "x")
+    out.data = _keep.keep(out.data, "coded")
 
     ds = _to_dataset(out, fractions, nf, int(max_events))
     ds = _classify(ds, training, label, forest_label, forest_ndfi, seed)

@@ -367,7 +367,7 @@ def interpolate(data: Any, method: str = "rbf", *, step: int = 16, start: Any = 
     >>> nrt = zeit.interpolate(ndvi, "harmonic", fit=("2018-01-01", "2020-12-31"), end="2022-12-31")
     """
     from ._embeddings import refuse
-    from ._series_api import _as_dask, _series_cube
+    from ._series_api import _series_cube
 
     refuse(data, "zeit.interpolate")
     method = str(method).lower()
@@ -457,7 +457,7 @@ def interpolate(data: Any, method: str = "rbf", *, step: int = 16, start: Any = 
     if cube.chunks is not None:
         import dask.array as da
 
-        arr, _ = _as_dask(cube)
+        arr = _memory.whole_series(cube.data, per_pixel=len(new))    # the new series may be much the longer
         chunks_out = ((len(new),),) + arr.chunks[1:]
         out = da.map_blocks(_interp_block, arr, t_in, t_out, params, threads, dtype, dtype=dtype, chunks=chunks_out,
                             meta=np.empty((0, 0, 0), dtype))

@@ -12,7 +12,7 @@ from typing import Any, Optional
 import numpy as np
 import xarray as xr
 
-from . import _memory
+from . import _keep, _memory
 from ._threads import resolve
 
 _NEIGHBORHOODS = ("gaussian", "mexican_hat", "bubble", "triangle")
@@ -234,6 +234,7 @@ def som(
 
         arr = _memory.whole_series(feats.data)
         out = dsa.map_blocks(_block, arr, dtype=np.float32, chunks=((2,),) + arr.chunks[1:])
+        out = _keep.keep(out, "som")
         counts = dsa.bincount(out[0].ravel().astype(np.int64), minlength=n + 1)[1:]
     else:
         out = _block(np.asarray(feats.values))

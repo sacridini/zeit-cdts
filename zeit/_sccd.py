@@ -14,7 +14,7 @@ import pandas as pd
 import xarray as xr
 
 from ._ccdc_api import _as_ccdc_cube, _band_indices, _drop_incomplete, _missing_values, _to_10000, _where
-from . import _memory
+from . import _keep, _memory
 from ._threads import resolve
 from ._time import ordinal_days
 
@@ -193,6 +193,7 @@ def sccd(
         qa_arr = qa_arr.rechunk((-1,) + arr.chunks[2:])
         out = da.map_blocks(lambda v, q: _block(v, q), arr, qa_arr[:, None], dtype=np.float64, drop_axis=[1],
                             new_axis=None, chunks=((width,),) + arr.chunks[2:])
+        out = _keep.keep(out, "sccd")
     else:
         qa_values = np.zeros((cube.sizes["time"], cube.sizes["y"], cube.sizes["x"])) if qa_cube is None \
             else np.asarray(qa_cube.values)

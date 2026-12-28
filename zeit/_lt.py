@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from . import _memory
+from . import _keep, _memory
 from ._landtrendr import run_landtrendr_batch
 from ._threads import resolve
 from ._time import years as _years_of
@@ -159,6 +159,7 @@ def landtrendr(
         arr = _memory.whole_series(da.stack([da.asarray(c.data) for c in [cube, *ftv_cubes.values()]]), (0, 1))
         out = da.map_blocks(_block, arr, dtype=np.float32, drop_axis=0,
                             chunks=((n_out,),) + arr.chunks[2:])
+        out = _keep.keep(out, "landtrendr")
     else:
         out = _block(np.stack([np.asarray(c.values) for c in [cube, *ftv_cubes.values()]]))
 

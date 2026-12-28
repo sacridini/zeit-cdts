@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from . import _memory
+from . import _keep, _memory
 from ._series_api import _series_cube
 from ._threads import resolve
 from ._time import years as _years_of
@@ -158,6 +158,7 @@ def recovery_metrics(data: Any, events: Any = None, *, target: float = 0.8, hori
     out = xr.apply_ufunc(_block, series, start, trough, input_core_dims=[["time"], [], []],
                          output_core_dims=[["metric"]], dask="parallelized", output_dtypes=[np.float32],
                          dask_gufunc_kwargs={"output_sizes": {"metric": len(NAMES)}}, join="override")
+    out.data = _keep.keep(out.data, "recovery_metrics")
     ds = out.assign_coords(metric=list(NAMES)).to_dataset("metric")
     ds["yod"] = start.astype(np.int32)
     ds["trough"] = xr.where(start > 0, trough, 0).astype(np.int32)

@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from . import _memory
+from . import _keep, _memory
 from ._threads import dask_options, resolve
 from ._time import fractional_years, to_datetime_index
 
@@ -250,6 +250,8 @@ def bfast_monitor(data: Any, monitor_start: Any, *, dates: Optional[Sequence[Any
     out = run_bfast_monitor_dask(arr, start_time=start_time, monitor_start_time=_as_time(monitor_start),
                                  frequency=frequency, order=order, h=h, period=period, alpha=alpha,
                                  min_valid=min_valid, n_jobs=resolve(n_jobs))
+    if lazy:
+        out = _keep.keep(out, "bfast_monitor")
     ds = _metrics_dataset(out, BFM_METRIC_NAMES, cube, pixel, lazy, dict(
         algorithm="bfastmonitor", start_time=start_time, frequency=frequency,
         monitor_start=_as_time(monitor_start), order=order, h=h, period=period, alpha=alpha, min_valid=min_valid))
@@ -293,6 +295,8 @@ def bfast_lite(data: Any, *, dates: Optional[Sequence[Any]] = None, start_time: 
     arr, lazy = _as_dask(cube)
     out = run_bfast_lite_dask(arr, start_time=start_time, frequency=frequency, order=order, h=h,
                               max_breaks_output=max_breaks, min_valid=min_valid, n_jobs=resolve(n_jobs))
+    if lazy:
+        out = _keep.keep(out, "bfast_lite")
     ds = _metrics_dataset(out, bfl_metric_names(max_breaks), cube, pixel, lazy, dict(
         algorithm="bfastlite", start_time=start_time, frequency=frequency, order=order, h=h,
         max_breaks=max_breaks, min_valid=min_valid))
@@ -340,6 +344,8 @@ def bfast(data: Any, *, dates: Optional[Sequence[Any]] = None, start_time: Optio
     out = run_bfast_dask(arr, start_time=start_time, frequency=frequency, order=order, h=h,
                          max_breaks_trend=max_breaks_trend, max_breaks_season=max_breaks_season,
                          max_iter=max_iter, level=level, min_valid=min_valid, n_jobs=resolve(n_jobs))
+    if lazy:
+        out = _keep.keep(out, "bfast")
     names = bf_metric_names(max_breaks_trend, max_breaks_season)
     names = ["break_time" if n == "time" else n for n in names]  # "time" would clash with the time coordinate
     ds = _metrics_dataset(out, names, cube, pixel, lazy, dict(
@@ -395,6 +401,8 @@ def mann_kendall(data: Any, *, method: str = "hamed_rao", alpha: float = 0.05, l
     arr, lazy = _as_dask(cube)
     out = run_mann_kendall_dask(arr, method=method, alpha=alpha, lag=lag, period=period, min_valid=min_valid,
                                 n_jobs=resolve(n_jobs))
+    if lazy:
+        out = _keep.keep(out, "mann_kendall")
     return _metrics_dataset(out, MK_METRIC_NAMES, cube, pixel, lazy, dict(
         algorithm="Mann-Kendall", method=method, alpha=alpha, lag=lag, period=period, min_valid=min_valid))
 
@@ -494,6 +502,8 @@ def phenology(data: Any, *, curve: Union[str, int] = "beck", method: Union[str, 
                              min_amplitude=min_amplitude, min_pixel_amplitude=min_pixel_amplitude,
                              return_annual=annual, base_year=base_year, n_jobs=resolve(n_jobs),
                              weights=weights_arr, season_retry=season_retry)
+    if lazy:
+        out = _keep.keep(out, "phenology")
     dim = "year" if annual else "season"
     coord = np.arange(base_year, base_year + seasons) if annual else np.arange(1, seasons + 1)
     return _metrics_dataset(out, PHENOLOGY_METRICS, cube, pixel, lazy, dict(

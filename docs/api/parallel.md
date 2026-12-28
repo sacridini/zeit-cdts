@@ -236,7 +236,7 @@ On a node of 128 cores, a job of `--cpus-per-task=16` gets 16 threads, without `
 
 ## Memory
 
-Nothing to do: `zeit.load_raster("huge.tif")` and `zeit.landtrendr("huge.tif")` work on a raster larger than memory. Zeit reads into memory what fits and block by block what does not, and the results are the same. A result read block by block is computed when it is used, so save it first and read it back when several maps or plots are made from it.
+Nothing to do: `zeit.load_raster("huge.tif")` and `zeit.landtrendr("huge.tif")` work on a raster larger than memory. Zeit reads into memory what fits and block by block what does not, and the results are the same. A result read block by block is computed when it is first used and [kept on disk](#results-kept-on-disk) while you have it, so saving it, extracting events and drawing maps from it compute it once.
 
 What fits is decided from the file's headers, against a budget: half of the free memory. A container's limit (cgroup) and a Slurm job's `--mem` lower what counts as free. A series (more than one date) counts as 32 bytes for each value, which is what the algorithms need; one date or map counts as 4 times its size as loaded. Each block holds every date and band of a square of pixels, and the blocks that run at once fit in the budget.
 
@@ -246,7 +246,27 @@ To choose the budget, the first that applies:
 2. [`zeit config memory 16GB`](../cli.md#24-this-users-settings-zeit-config), the user's own setting, outside a batch job.
 3. Half of the free memory.
 
-`chunks=False` always reads into memory, `chunks="auto"` is always lazy, and a dict sets the block itself. A lazy cube of yours whose blocks are too large for the budget (for example one chunk for each date with the whole image) is cut into smaller ones by the pixel-by-pixel functions. The budget covers Zeit's blocks: GDAL's own block cache (`GDAL_CACHEMAX`, 5% of the machine's memory by default) is on top of it. Zeit computes as many blocks at once as its threads (`n_jobs=-1`), unless dask's `num_workers` or scheduler is configured, or a `distributed` client is active. `zeit doctor` shows the budget and where it comes from.
+`chunks=False` always reads into memory, `chunks="auto"` is always lazy, and a dict sets the block itself. A lazy cube of yours whose blocks are too large for the budget (for example one chunk for each date with the whole image) is cut into smaller ones by the pixel-by-pixel functions. The budget covers Zeit's blocks: GDAL's own block cache (`GDAL_CACHEMAX`, 5% of the machine's memory by default) is on top of it. Zeit computes as many blocks at once as its threads (`n_jobs=-1`), unless dask's `num_workers` or scheduler is configured, or a `distributed` client is active. `zeit doctor` shows the budget and where it comes from, and where the results are kept.
+
+### Results kept on disk
+
+The results of `landtrendr`, `ccdc`, `sccd`, `bfast`, `bfast_monitor`, `bfast_lite`, `beast`, `ewmacd`, `phenology`, `twdtw`, `coded`, `tmask`, `mann_kendall`, `recovery_metrics`, the `predict` of the classifiers and of the SOM, `unmix`, `texture`, `lagged_correlation` and `smooth` that are computed by blocks are written to disk block by block the first time each block is computed, and read from there afterwards, with the same values:
+
+```python
+lt = zeit.landtrendr("huge.tif")            # nothing is computed yet
+zeit.save_raster(lt, "lt")                  # computes, and keeps the blocks
+loss = zeit.extract_events(lt)              # reads them
+lt.rmse.plot()                              # reads them
+del lt, loss                                # removes them
+```
+
+The files are uncompressed, in zeit's [cache folder](../getting-started/installation.md#caches) (`results`), and take as much as the result would in memory: 1 GB for LandTrendr on 40 years of 4096 x 4096 pixels, 0.6 GB for Mann-Kendall. They are removed when nothing uses the result any more and when Python ends; what a killed process leaves is removed the next time a result is kept. A block is kept only while the whole result fits in half of the free disk of that folder, and a write that fails (a full disk, a folder without permission) does not stop the computation: it goes on without keeping. Nothing is kept of a result in memory, with a `distributed` client, or with a dask scheduler other than the threads or the synchronous one.
+
+To choose, the first that applies:
+
+1. `ZEIT_KEEP`, for one run: `off`, `auto`, or a folder (a larger or faster disk).
+2. [`zeit config keep`](../cli.md#24-this-users-settings-zeit-config), the user's own setting.
+3. `auto`: the cache folder.
 
 ### What works by blocks
 
