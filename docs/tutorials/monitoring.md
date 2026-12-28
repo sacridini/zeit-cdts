@@ -264,6 +264,65 @@ In the dry Chaco of 2026 some 8% of the other pixels are the real clearing of th
 - **S-CCD on every pixel** needs no normalization and says how each band changed.
 - **The check** removes nearly every false alert, and real clearings with them. Use it to rank the alerts, not to delete those it does not confirm.
 
+## Sentinel-1: radar, through the clouds
+
+Radar sees through clouds, so in the wet season it may be the only regular source of images. The same monitor takes it, but not with the settings of the NDVI. This example is the clearing in Pará of the [Sentinel-1 tutorial](sentinel1.md):
+
+```python
+S1 = dict(source="planetary_computer", collection="sentinel-1-rtc", bands=["vv", "vh"],
+          bbox=[-55.20, -8.40, -55.15, -8.35], epsg=32721, resolution=10,
+          relative_orbit=141, orbit_state="descending")          # one orbit, always the same
+
+def cells(s1):
+    s1 = zeit.speckle_filter(s1, "lee")                          # each date by itself
+    return s1.coarsen(y=5, x=5, boundary="trim").mean()          # 50 m
+
+history = zeit.build_time_series(start_date="2019-07-01", end_date="2020-12-31", **S1).compute()
+forest = zeit.to_db(cells(history).sel(band="vh").mean("time")).values > -14.5
+
+def prepare(s1):
+    db = zeit.to_db(cells(s1)).mean("band")                      # VV and VH together
+    return zeit.spatial_normalize(db, region=max(forest.shape), percentile=50, mask=forest)
+
+zeit.monitor(prepare(history), train_end=2021, mask=forest, order=1, sigmas=6, path="state/s1")
+```
+
+Then, for every new image:
+
+```python
+new = zeit.build_time_series(start_date="2021-01-01", end_date="2021-01-31", **S1).compute()
+alerts = zeit.open_monitor("state/s1").update(prepare(new))
+lost = alerts.new                                                # keep it: lost |= alerts.new at the next update
+```
+
+What differs from the NDVI:
+
+- **The filter sees one date at a time.** The default of `speckle_filter`, `"quegan"`, uses the other dates of the series, which a new image does not have.
+- **Decibels, and both bands.** Their mean found more of the clearings than VH alone.
+- **The median of the forest is removed on each date**, here with the whole image as one `region`. Rain and drought change the backscatter of all the forest at once.
+- **`sigmas=6` and `order=1`.** With `sigmas=3` about a third of the intact forest got an alert.
+- **The threshold of -14.5 dB** separates forest from pasture in this place only. A forest map is better.
+
+!!! warning "Add up the alerts of every update"
+    In radar a clearing fades. Here the signal of the cleared cells was 1.3 dB lower in the third quarter of 2021 and only 0.4 dB lower in the second quarter of 2022, probably because the vegetation grew back. After 18 months only 22% of the cleared cells were still `confirmed`, and 62% were `recovered`. Adding up `alerts.new` at each update gives 95%.
+
+We tested it with one image at a time from January 2021 to June 2022. The settings were chosen on the two clearings of the Sentinel-1 tutorial, and the table is the mean of six other squares of 5.5 km, drawn at random in the Amazon:
+
+| | Lost in 2021 (Hansen), confirmed in 2021 | Intact forest confirmed at some time |
+| :--- | ---: | ---: |
+| VH alone, `order=2, sigmas=3` | 80% | 31% |
+| VH alone, `order=1, sigmas=6` | 54% | 0.2% |
+| **the recipe above** | **67%** | **0.2%** |
+| RADD alerts | 41% | see below |
+
+Intact is what neither Hansen's map nor RADD has as lost, so RADD has no false alert by definition. The reference is a map made from Landsat, which gives the year of the loss only, not a sample checked by eye.
+
+- **It depends on the place.** The six squares go from 27% to 89%. Where [felled trees stay on the ground](sentinel1.md#when-the-radar-misses-a-clearing) the backscatter hardly changes: no alert does not mean that the forest is standing.
+- **The delay** was about 12 days after the date of the RADD alert, one or two images. A confirmation takes at least three.
+- **Only humid forest was tested.** A dry forest, which loses its leaves, needs its own test.
+
+The numbers come from [`s1_monitor.py`](https://github.com/sacridini/zeit-cdts/blob/main/benchmarks/vs_references/s1_monitor.py).
+
 ## Sharp clearings
 
 With EWMACD, a clear-cut of a very stable forest can be so far from the model that the screen for unmasked clouds (`xbar_monitor`) would take it for one. [`monitor`](../api/change-detection.md#monitor) has `xbar_sustained=True` on by default: such a value enters the chart once it lasts `persistence` observations, while an isolated one is still left out.
@@ -286,4 +345,6 @@ With EWMACD, a clear-cut of a very stable forest can be so far from the model th
 ## References
 
 - Brooks, E. B., Wynne, R. H., Thomas, V. A., Blinn, C. E., & Coulston, J. W. (2014). On-the-fly massively multitemporal change detection using statistical quality control charts and Landsat data. *IEEE Transactions on Geoscience and Remote Sensing*, 52(6), 3316–3332. [doi:10.1109/TGRS.2013.2272545](https://doi.org/10.1109/TGRS.2013.2272545)
+- Hansen, M. C., et al. (2013). High-resolution global maps of 21st-century forest cover change. *Science*, 342(6160), 850–853. [doi:10.1126/science.1244693](https://doi.org/10.1126/science.1244693)
+- Reiche, J., et al. (2021). Forest disturbance alerts for the Congo Basin using Sentinel-1. *Environmental Research Letters*, 16(2), 024005. [doi:10.1088/1748-9326/abd0a8](https://doi.org/10.1088/1748-9326/abd0a8)
 - Harmonized Landsat and Sentinel-2 (HLS) v2.0, NASA LP DAAC. ESA WorldCover 10 m 2021 v200.

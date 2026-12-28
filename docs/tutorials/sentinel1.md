@@ -160,6 +160,8 @@ alert.breakpoint.where(alert.magnitude < -0.5).plot()
 
 In this example it is the weaker of the two: it finds 34% of the cleared cells and flags 0.4% of the intact forest. Eighteen months of history are little for a seasonal model, and a monthly mean smooths a short dip.
 
+To follow new images as they come, from a saved state and without monthly means, use [`zeit.monitor`](monitoring.md#sentinel-1-radar-through-the-clouds): on this clearing it confirmed 95% of the cells of 50 m lost in 2021, with 0.2% of the intact forest.
+
 ### When the radar misses a clearing
 
 The same recipe on a clearing in Rondônia, also of 2021, finds only 24% of it at 30 m, against 63% in Pará:

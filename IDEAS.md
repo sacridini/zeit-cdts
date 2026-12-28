@@ -6214,6 +6214,31 @@ persistência; o S-CCD, que reajusta o modelo, absorveria uma perda lenta. A reg
   é preciso o Lee, ou uma versão que só olhe para trás.
 - Antes de começar: ler os artigos, ver a licença das implementações e definir a máscara de floresta e o treino das duas
   distribuições. Ótico e radar juntos no mesmo alerta seria um passo depois deste.
+- **Medido antes de começar** (2026-12-28, pedido pelo usuário): o `zeit.monitor` de hoje serve para o Sentinel-1? Serve, com outras entradas
+  e outro limite. Órbita única, treino de jul/2019 a 2020, imagens de 2021 a jun/2022 uma a uma, células de 50 m, Lee em cada data.
+  Limites escolhidos nas duas áreas do tutorial; seis áreas novas de 5,5 km sorteadas na Amazônia. "Achado" é a perda de 2021 do Hansen
+  confirmada em 2021; "falso", a floresta sem perda no Hansen nem alerta no RADD com um alerta confirmado em 18 meses:
+
+  | média das 6 áreas novas | achado | falso |
+  |---|---|---|
+  | EWMACD, VH, `order=2, sigmas=3` | 80% | 31% |
+  | EWMACD, VH, `order=1, sigmas=6` | 54% | 0,2% |
+  | EWMACD, média de VH e VV em dB, menos a mediana da floresta na data, `order=1, sigmas=6` | 67% | 0,2% |
+  | protótipo bayesiano, mesmas entradas, VH e VV somados | 69% | 0,3% |
+  | RADD | 41% | 0 por definição (0,03% só contra o Hansen) |
+
+  - A receita sai com funções que já existem e dá os mesmos números: `speckle_filter("lee")`, `coarsen`, `to_db`, média das bandas,
+    `spatial_normalize(region=<imagem inteira>, percentile=50, mask=floresta)` e `monitor(order=1, sigmas=6, persistence=3)`.
+  - **Quase todo o ganho vem das entradas, não do método.** O bayesiano confirma uns 12 dias antes (média das medianas por área).
+  - **Varia muito com o lugar:** de 27 a 89% nas novas. Nas piores o VH do segundo semestre cai só 0,2 e 0,4 dB (mediana) de 2020 para 2021.
+  - **Ressalvas:** o Hansen é de Landsat e só dá o ano, sem amostra interpretada; as configurações da tabela estão entre as primeiras nas
+    áreas do tutorial, não são sempre a primeira; o protótipo segue a ideia do RADD, não é um porte; tudo em floresta úmida.
+  - **O sinal some:** no Pará a queda é de 1,3 dB no trimestre do corte e de 0,4 dB um ano depois. No fim de 18 meses só 22% das células
+    perdidas seguem confirmadas e 62% estão "recuperadas"; somar o `new` de cada atualização dá 95%.
+  - **Decidido** (2026-12-28, usuário): fica a receita, sem método novo. Está em `docs/tutorials/monitoring.md`, com
+    `tests/test_monitor_sentinel1.py` e `benchmarks/vs_references/s1_monitor.py`, onde está também o protótipo bayesiano. O método
+    bayesiano segue só se pedido.
+  - O pacote `bayts`, do autor do RADD, é CC BY 4.0. Os detalhes do artigo ainda não foram conferidos no texto original.
 
 **34i: normalização espacial** (`zeit.spatial_normalize`, pedida em 2026-12-26)
 
