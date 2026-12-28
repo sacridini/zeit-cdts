@@ -6492,6 +6492,26 @@ passam de 1 desvio padrão e alerta quando a soma passa de 8. Limites dos dois m
 - **Decisão proposta:** não entra agora como mais um método do `zeit.monitor`. É candidato a motor da Fase 36, porque soma evidência de sensores
   diferentes sem mudar de forma. O risco dele é o viés do modelo, que também se soma; só foi testado em um ano de monitoramento.
 
+## Fase 37: CUSUM como método do `zeit.monitor`, para o corte parcial (proposta de 2026-12-28)
+
+**37a, vários anos de monitoramento** — **Medida** (2026-12-28). A dúvida era se o viés do modelo se acumula na soma. Ajustes fixos: a receita da 34h
+e o CUSUM do teste anterior (`slack=1`, `limit=8`), com cada observação limitada a 6 desvios. Cortes simulados em 1º de março de um dos anos,
+achados até o fim dele; falsos acumulados até o último ano:
+
+| Sentinel-1 | cortes de 20% | cortes de 30% | falsos no 1º ano → no último | atraso (20%) |
+|---|---|---|---|---|
+| Amazônia (4 áreas, 2021 a 2024), EWMACD | 44% | 90% | 0,14 → 1,16% | 102 dias |
+| Amazônia, CUSUM | 59% | 97% | 0,12 → 0,64% | 110 dias |
+| Chaco seco (4 áreas, 2021 e 2025), EWMACD | 50% | 85% | 2,8 → 4,9% | 120 dias |
+| Chaco seco, CUSUM | 54% | 87% | 2,3 → 4,0% | 132 dias |
+
+- O viés não apareceu: os falsos do CUSUM não crescem mais que os do EWMACD, nem depois de três anos sem imagens e com outro satélite (Chaco, 2025).
+- No corte raso real de 2021 os dois empatam (90 e 89% na Amazônia, 92 e 92% no Chaco).
+- Ganho claro só na Amazônia. No Chaco, o EWMACD com `sigmas=8, lmbda=0.1` empata com o CUSUM de `limit=10` (46 / 3,1% e 45 / 3,1%).
+- HLS (NDVI normalizado, treino 2021 a 2023, monitoramento 2024 a 2026, uma área seca e uma úmida): com o ajuste escolhido na seca, 76 / 2,1% contra
+  76 / 2,5% (`sigmas=11, persistence=3`) nela, e 79 / 4,8% contra 80 / 8,9% na úmida. Escolhido na úmida, só troca falsos por achados na seca.
+- Limites: cortes simulados e permanentes (o corte real no radar se apaga em meses), e poucas áreas. Scripts em `build/s1_monitor/cusum_years`.
+
 ## Para depois
 
 - Fase 19: `zeit.ai.predict` com fp16 na GPU (2,4× no Siamese, medido) vale para todos os
