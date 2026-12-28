@@ -526,10 +526,11 @@ PEAK = """
 
 def test_the_peak_of_memory_does_not_grow_with_the_area(tmp_path):
     peaks = []
-    for side in (512, 1024):
+    for side in (512, 2048):
         done = _run(PEAK, side, tmp_path / str(side))
         assert done.returncode == 0, done.stderr
         peaks.append(int(done.stdout) / 1e6)
-    print(f"\npeak of 512 x 512: {peaks[0]:.0f} MB, of 1024 x 1024: {peaks[1]:.0f} MB")
-    # the state of the 786,432 pixels more would be 66 MB, their values 380 MB
-    assert peaks[1] - peaks[0] < 30
+    print(f"\npeak of 512 x 512: {peaks[0]:.0f} MB, of 2048 x 2048: {peaks[1]:.0f} MB")
+    # the state of the 3,932,160 pixels more would be 330 MB, their values 1.9 GB; the peak itself varies by some 30 MB
+    # from one process to another on macOS
+    assert peaks[1] - peaks[0] < 100
