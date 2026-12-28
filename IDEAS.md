@@ -6423,6 +6423,20 @@ Objetivo: o mapa de alertas vira uma lista de polígonos que continua de uma atu
 - **Aceite:** o mesmo resultado para qualquer divisão das datas em atualizações; nos 12 cubos de `s1_monitor.py`, quanto caem os falsos e o que se
   perde de corte real, por área mínima.
 
+**Medido antes do código** (2026-12-28), protótipo sobre a receita do Sentinel-1, células de 50 m, médias por área; `days` é a maior diferença
+entre as datas de dois vizinhos do mesmo evento:
+
+| `days=120`, área mínima | Amazônia (8 áreas): achado / falso | Chaco seco (4): achado / falso | Chaco: falso fora de um evento com corte real |
+|---|---|---|---|
+| sem mínimo | 73,3 / 0,21% | 92,3 / 2,91% | 1,20% |
+| 0,5 ha | 72,2 / 0,05% | 91,9 / 2,55% | 0,84% |
+| 1 ha | 70,8 / 0,00% | 91,5 / 2,38% | 0,67% |
+| 5 ha | 67,3 / 0,00% | 89,8 / 1,96% | 0,34% |
+
+- Com 1 ha, quase nenhum falso sobra na Amazônia, e custa 2,5 pontos do que se acha. No Chaco, a maior parte do que sobra é borda de corte real.
+- `days=24` parte os cortes em pedaços (o achado cai a 62,7% com 1 ha, na Amazônia). De 120 dias a nenhum limite, quase nada muda.
+- **Ponto de partida:** `days=120` e 1 ha para o radar. No óptico, a medir.
+
 ## Fase 36: óptico e radar no mesmo alerta (pedido de 2026-12-28)
 
 Objetivo: um alerta só, com a evidência do HLS e do Sentinel-1 somada. O radar cobre os meses de nuvem; o óptico, os lugares em que o radar mal
