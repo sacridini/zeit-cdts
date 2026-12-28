@@ -6408,6 +6408,48 @@ sem se recuperar) nas duas janelas do Chaco, com NDVI, NBR e NDFI (`zeit.unmix`)
 S-CCD com a 34e. A 34c já dá uma função completa para um índice só, e a 34f a leva a muitos tiles antes do S-CCD, que é o
 mais caro. A 34d vale por si, mesmo que a 34e não venha.
 
+## Fase 35: os alertas como eventos (pedido de 2026-12-28)
+
+Objetivo: o mapa de alertas vira uma lista de polígonos que continua de uma atualização para a outra. Um evento tem número, área, primeira e
+última data e crescimento. É o que se leva a campo, e tira do caminho os pixels soltos e as bordas dos cortes.
+
+- **O que já existe:** `polygonize`, `mmu_sieve` e `extract_events` (um evento por pixel, sem vizinhança).
+- **35a: juntar.** Pixels vizinhos (8 direções) com datas de alerta a até `days` dias viram um evento; área mínima (`min_area`, em ha).
+- **35b: acompanhar.** A cada atualização, um evento novo que toca um aberto é o mesmo evento e o faz crescer; dois que se encontram viram um, e
+  fica o número do mais antigo. O número nunca muda nem é reusado. Repetir uma atualização não muda nada.
+- **35c: gravar.** Um GeoPackage por monitor, com a situação de cada evento. Usa o `new` de cada atualização, e não só o último mapa: no radar o
+  alerta some depois de meses (34h).
+- **35d: muitos tiles.** Um corte na divisa de dois tiles é um evento só. A decidir: juntar no fim, sobre os arquivos dos tiles.
+- **Aceite:** o mesmo resultado para qualquer divisão das datas em atualizações; nos 12 cubos de `s1_monitor.py`, quanto caem os falsos e o que se
+  perde de corte real, por área mínima.
+
+## Fase 36: óptico e radar no mesmo alerta (pedido de 2026-12-28)
+
+Objetivo: um alerta só, com a evidência do HLS e do Sentinel-1 somada. O radar cobre os meses de nuvem; o óptico, os lugares em que o radar mal
+vê o corte (27 e 41% na 34h).
+
+- **36a: medir antes.** Baixar o HLS das áreas da 34h e comparar só radar, só óptico e os dois, com os mesmos falsos. Se a soma não ganhar do
+  melhor dos dois em cada lugar, parar.
+- **Como somar:** dois candidatos, com os resíduos de cada sensor em desvios do próprio pixel. O bayesiano, na linha de Reiche et al. (2015, 2018) e
+  do Fusion Near Real-Time (Tang et al.), ou um CUSUM comum aos dois. O teste abaixo favorece começar pelo CUSUM.
+- **A decidir:** a grade (30 m do HLS ou 50 m do radar), o peso de cada sensor e o que fazer quando um diz corte e o outro não.
+- Depende da 35 só para a saída.
+
+**Teste do CUSUM** (Page 1954) — **Feito** (2026-12-28), protótipo em `benchmarks/vs_references/s1_monitor.py`. Soma os desvios de perda que
+passam de 1 desvio padrão e alerta quando a soma passa de 8. Limites dos dois métodos escolhidos nas duas áreas do tutorial, com falsos de até
+0,3%; médias das áreas sorteadas. "20%" são cortes simulados de 20% da célula (a célula cortada inteira cai 6 dB):
+
+| | Amazônia: achado / falso | Chaco seco: achado / falso | 20%, Amazônia / Chaco |
+|---|---|---|---|
+| EWMACD, a receita da 34h | 67 / 0,2% | 92 / 2,9% | 72 / 50% |
+| EWMACD, com `lmbda`, `persistence` e `rounding` também ajustados | 69 / 0,1% | 93 / 2,6% | 70 / 47% |
+| CUSUM | 73 / 0,2% | 94 / 2,7% | 91 / 63% |
+
+- Ganha nas seis áreas da Amazônia e em duas das quatro do Chaco (nas outras duas, igual ou 1 ponto abaixo). Contra a receita, confirma uns 12
+  dias antes; contra o EWMACD com `persistence=1`, no mesmo dia.
+- **Decisão proposta:** não entra agora como mais um método do `zeit.monitor`. É candidato a motor da Fase 36, porque soma evidência de sensores
+  diferentes sem mudar de forma. O risco dele é o viés do modelo, que também se soma; só foi testado em um ano de monitoramento.
+
 ## Para depois
 
 - Fase 19: `zeit.ai.predict` com fp16 na GPU (2,4× no Siamese, medido) vale para todos os

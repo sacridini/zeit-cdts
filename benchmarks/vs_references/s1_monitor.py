@@ -18,7 +18,7 @@ cover of 25% or more in 2000 as the forest). RADD does not cover them, and their
 - lag: the median of the days from the date of RADD's alert to the confirmation, where both have one in 2021.
 
 Hansen's map comes from Landsat and gives the year only: this is a comparison, not an accuracy. ``bayes`` is a prototype on the
-idea of RADD and of the R package bayts (Reiche et al. 2015, 2018), not a port of either.
+idea of RADD and of the R package bayts (Reiche et al. 2015, 2018), not a port of either; ``cusum`` is a prototype too.
 """
 import pyexpat  # noqa: F401  (on Windows, load the environment's libexpat before rasterio can find another one)
 import argparse
@@ -192,11 +192,31 @@ def bayes(cube, forest, jobs, drop=2.0, confirm=0.975, days=90):
     return out
 
 
+def cusum(cube, forest, jobs, slack=1.0, limit=8.0):
+    """The one-sided CUSUM of Page (1954) on the same recipe: the residuals from a harmonic model of the training, in its
+    standard deviations, add up while they are losses of more than ``slack``; an alert when the sum passes ``limit``."""
+    x = recipe(cube, forest, jobs).values[:, forest].astype(np.float64)
+    t = cube.time.values.astype("datetime64[D]")
+    train = t < START
+    angle = 2 * np.pi * (t - t.astype("datetime64[Y]")).astype(int) / 365.25
+    a = np.stack([np.ones(len(t)), np.sin(angle), np.cos(angle)], 1)
+    r = x - a @ np.linalg.lstsq(a[train], x[train], rcond=None)[0]
+    loss = -r / np.sqrt((r[train] ** 2).sum(0) / (train.sum() - 3))
+    total, first = np.zeros(x.shape[1]), np.full(x.shape[1], np.nan)
+    for q, day in zip(loss[~train], (t[~train] - START).astype(int)):
+        total = np.maximum(0, total + q - slack)
+        first[(total > limit) & np.isnan(first)] = day
+    out = np.full(forest.shape, np.nan)
+    out[forest] = first
+    return out
+
+
 DETECTORS = {
     "EWMACD, VH, order=2, sigmas=3": lambda c, f, j: monitored(c, f, vh_alone, j, order=2, sigmas=3),
     "EWMACD, VH, order=1, sigmas=6": lambda c, f, j: monitored(c, f, vh_alone, j, order=1, sigmas=6),
     "EWMACD, the recipe, order=1, sigmas=6": lambda c, f, j: monitored(c, f, recipe, j, order=1, sigmas=6),
     "Bayesian prototype": bayes,
+    "CUSUM prototype": cusum,
 }
 
 
