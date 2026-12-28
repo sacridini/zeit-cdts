@@ -331,7 +331,7 @@ Intact is what neither Hansen's map nor RADD has as lost, so RADD has no false a
 
 - **It depends on the place.** The six squares go from 27% to 89%. Where [felled trees stay on the ground](sentinel1.md#when-the-radar-misses-a-clearing) the backscatter hardly changes: no alert does not mean that the forest is standing.
 - **The delay** was about 12 days after the date of the RADD alert, one or two images. A confirmation takes at least three.
-- **Only humid forest was tested.** A dry forest, which loses its leaves, needs its own test.
+- **In the dry Chaco the same settings work better.** In four squares drawn in the same way, with 2021 monitored, they confirmed 92% (84% to 100%) of the loss. The backscatter falls more there, by 2 to 5 dB. They also confirmed 2.9% of the intact forest (0.1% to 8.5%), much of it in cells next to a clearing, where the filter and the 50 m cells mix the two. `sigmas=8` gives 87% and 1.8%. The forest of this test is Hansen's tree cover, not a threshold of VH.
 
 The numbers come from [`s1_monitor.py`](https://github.com/sacridini/zeit-cdts/blob/main/benchmarks/vs_references/s1_monitor.py).
 

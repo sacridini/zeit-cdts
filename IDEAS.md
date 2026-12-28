@@ -6247,7 +6247,10 @@ sem se recuperar) nas duas janelas do Chaco, com NDVI, NBR e NDFI (`zeit.unmix`)
   - **Quase todo o ganho vem das entradas, não do método.** O bayesiano confirma uns 12 dias antes (média das medianas por área).
   - **Varia muito com o lugar:** de 27 a 89% nas novas. Nas piores o VH do segundo semestre cai só 0,2 e 0,4 dB (mediana) de 2020 para 2021.
   - **Ressalvas:** o Hansen é de Landsat e só dá o ano, sem amostra interpretada; as configurações da tabela estão entre as primeiras nas
-    áreas do tutorial, não são sempre a primeira; o protótipo segue a ideia do RADD, não é um porte; tudo em floresta úmida.
+    áreas do tutorial, não são sempre a primeira; o protótipo segue a ideia do RADD, não é um porte; as seis áreas são de floresta úmida.
+  - **No Chaco seco funciona melhor** (2026-12-28): quatro áreas sorteadas, a mesma receita sem ajuste, 2021 monitorado (a órbita acaba com o
+    Sentinel-1B): 92% da perda do Hansen (84 a 100%) e 2,9% de falsos (0,1 a 8,5%). Com `sigmas=8`, 87% e 1,8%. O VH cai de 2 a 5 dB. Na área
+    pior, 58% dos falsos encostam num corte de 2021 (o filtro e a célula borram a borda); sem essas células são 4,2%.
   - **O sinal some:** no Pará a queda é de 1,3 dB no trimestre do corte e de 0,4 dB um ano depois. No fim de 18 meses só 22% das células
     perdidas seguem confirmadas e 62% estão "recuperadas"; somar o `new` de cada atualização dá 95%.
   - **Decidido** (2026-12-28, usuário): fica a receita, sem método novo. Está em `docs/tutorials/monitoring.md`, com

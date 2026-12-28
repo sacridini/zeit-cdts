@@ -9,6 +9,9 @@ Two areas of docs/tutorials/sentinel1.md, on which the settings were chosen, and
 Planetary Computer's ``sentinel-1-rtc`` (gamma0, linear power), one relative orbit and pass, July 2019 to June 2022: trained up
 to 2020, then each image of 2021 and 2022 alone, on cells of 50 m, with Lee's filter, which sees one date at a time.
 
+Four more squares (``dry1`` to ``dry4``) are in the dry Chaco (RESOLVE's ecoregion), drawn in the same way (seed 20261229, tree
+cover of 25% or more in 2000 as the forest). RADD does not cover them, and their orbit stops with Sentinel-1B in December 2021.
+
 - found: cells that Hansen's map has as lost in 2021, confirmed by the end of 2021;
 - false: cells lost in neither map, confirmed at any time in the 18 months. RADD has none by definition;
 - false_hansen: the same, for the cells never lost in Hansen's map alone;
@@ -37,7 +40,8 @@ START = np.datetime64("2021-01-01")
 # lon and lat of the centre of each square of 0.05 degrees
 SITES = {"tutorial_para": (-55.175, -8.375), "tutorial_rondonia": (-62.875, -8.775),
          "new1": (-53.5592, -9.6559), "new2": (-62.9496, -8.3751), "new3": (-60.0561, -11.7239),
-         "new4": (-53.2252, -6.0112), "new5": (-53.8224, -3.3112), "new6": (-60.2323, -5.4635)}
+         "new4": (-53.2252, -6.0112), "new5": (-53.8224, -3.3112), "new6": (-60.2323, -5.4635),
+         "dry1": (-59.3469, -19.5314), "dry2": (-60.0452, -18.7317), "dry3": (-59.1371, -19.7522), "dry4": (-59.6096, -21.0599)}
 
 
 # -- data ------------------------------------------------------------------------------------------------------------------
@@ -90,7 +94,8 @@ def download(ee, name, workers=8):
         hansen, radd = _maps(ee)
         radd = radd.filterMetadata("layer", "equals", "alerts").sort("system:time_end", False).first()
         image = ee.Image.cat(hansen.select("lossyear").unmask(0).toInt32().rename("loss"),
-                             radd.select("Date").unmask(0).toInt32().rename("radd"))
+                             radd.select("Date").unmask(0).toInt32().rename("radd"),
+                             hansen.select("treecover2000").unmask(0).toInt32().rename("tree"))
         url = image.getDownloadURL({"format": "NPY", "crs": f"EPSG:{epsg}", "dimensions": [len(x), len(y)],
                                     "crs_transform": [10, 0, float(x[0]) - 5, 0, -10, float(y[0]) + 5]})
         answer = requests.get(url, timeout=120)
@@ -108,12 +113,12 @@ def whole(mask, k=CELL):
     return mask[:ny, :nx].reshape(ny // k, k, nx // k, k).all((1, 3))
 
 
-def references(cube, loss, radd):
+def references(cube, loss, radd, tree=None):
     """The forest at the end of 2020, the cells lost in 2021, those intact (both maps; Hansen alone) and the day of RADD's
-    alert, from 1 January 2021."""
+    alert, from 1 January 2021. The forest is told by its mean VH, or by ``tree``, the tree cover in 2000 (%)."""
     import zeit
     vh = cube.sel(time=slice(None, "2020-12-31"), band="vh").coarsen(y=CELL, x=CELL, boundary="trim").mean()
-    forest = zeit.to_db(vh.mean("time")).values > FOREST_DB
+    forest = zeit.to_db(vh.mean("time")).values > FOREST_DB if tree is None else whole(tree >= 25)
     forest &= whole(~((loss > 0) & (loss < 21)))
     year = (2000 + radd // 1000 - 1970).astype("datetime64[Y]").astype("datetime64[D]")
     day = np.where(radd > 0, (year - START).astype(int) + radd % 1000 - 1, np.nan)
@@ -203,9 +208,10 @@ def run(names, jobs):
     for name in names:
         cube = zeit.load_raster(DATA / f"{name}.zarr").load()
         with np.load(DATA / f"{name}_reference.npz") as r:
-            forest, *truth, day = references(cube, r["loss"], r["radd"])
+            forest, *truth, day = references(cube, r["loss"], r["radd"], r["tree"] if name.startswith("dry") else None)
         radd = np.where((day >= 0) & (day <= 545), day, np.nan)          # up to 30 June 2022
-        rows.append(dict(site=name, detector="RADD", **score(radd, *truth, day)))
+        if not name.startswith("dry"):
+            rows.append(dict(site=name, detector="RADD", **score(radd, *truth, day)))
         for label, detect in DETECTORS.items():
             rows.append(dict(site=name, detector=label, **score(detect(cube, forest, jobs), *truth, day)))
         print(f"{name}: {int(truth[0].sum())} cells lost, {int(truth[1].sum())} intact", flush=True)
@@ -213,9 +219,11 @@ def run(names, jobs):
     pd.set_option("display.width", 200)
     print("\n", table.pivot(index="site", columns="detector", values="found").round(1).T.to_string())
     print("\n", table.pivot(index="site", columns="detector", values="false").round(2).T.to_string())
-    new = table[table.site.str.startswith("new")]
-    if len(new):
-        print("\nmean of the new areas\n", new.groupby("detector")[["found", "false", "false_hansen", "lag"]].mean().round(2).to_string())
+    for kind, label in (("new", "Amazon"), ("dry", "dry Chaco")):
+        new = table[table.site.str.startswith(kind)]
+        if new.empty:
+            continue
+        print(f"\nmean of the areas drawn in the {label}\n", new.groupby("detector")[["found", "false", "false_hansen", "lag"]].mean().round(2).to_string())
 
 
 if __name__ == "__main__":
