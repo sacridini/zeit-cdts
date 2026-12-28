@@ -145,6 +145,8 @@ events.to_file("events.gpkg")
 
 Update with one or a few images at a time. There, one by one and five by five gave the same events, but 73 images in a single update changed the outline by up to 11%: of several losses of a pixel in one update, only the latest is recorded.
 
+If you go back with `zeit.open_monitor(at=)` to take a late image, call `log.rewind(mon.last_date)` before adding the new alerts, or the losses of the abandoned updates stay in the log. From the command line, `zeit monitor update ... --log state/chaco.parquet` records each update (and rewinds with `--at`), and `zeit monitor events state/chaco.parquet events.gpkg` writes the polygons.
+
 ## From the command line
 
 The same three steps are [`zeit monitor start`, `update` and `status`](../cli.md#27-continuous-monitoring-zeit-monitor), for a scheduler. The inputs are rasters with one band per image and the dates in the band names, as `save_raster` writes them:

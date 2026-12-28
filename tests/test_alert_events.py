@@ -7,8 +7,13 @@ import pandas as pd
 import pytest
 import shapely
 import xarray as xr
+from affine import Affine
+from rasterio.features import shapes
+from shapely.geometry import shape
+from shapely.geometry.polygon import orient
 
 import zeit
+import zeit._alert_events as events_module
 
 COLUMNS = ["id", "first_date", "last_date", "confirmed", "updated", "pixels", "area_ha", "geometry"]
 DAY = pd.Timedelta(1, "D")
@@ -297,3 +302,95 @@ def test_another_grid_is_refused(kw, message, tmp_path):
     with pytest.raises(ValueError, match=message):
         zeit.alert_events([log, _log(_alerts({(2, 2): 0}, **kw))])
     assert log.add(_alerts({(2, 2): 0}, x0=500000.0 + 3000, y0=8000000.0 - 600)) == 1  # another tile
+
+
+# ---------------------------------------------------------------------------
+# Going back and the geometries
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("method", ["ewmacd", "sccd"])
+def test_rewind_with_an_earlier_generation(method, tmp_path):
+    cube, _ = _series()
+    if method == "ewmacd":
+        cube = cube.sel(band="nir", drop=True)
+    kw = dict(train_end=2004, sigmas=8) if method == "ewmacd" else {}
+    cuts = [100, 140, 150, 165, cube.sizes["time"]]
+
+    def run(path, data, upto, log):
+        mon = zeit.monitor(data.isel(time=slice(0, 100)), method=method, path=path, keep=5, **kw)
+        log.add(mon.alerts)
+        for a, b in zip(cuts[:upto], cuts[1:]):
+            log.add(mon.update(data.isel(time=slice(a, b))))
+
+    right = zeit.AlertLog()
+    run(tmp_path / "right", cube, 4, right)
+    # the line that errs: the same first update, then images that were wrong, with a loss everywhere
+    loss = xr.DataArray([150.0, 200.0, 700.0, -900.0, 1000.0, 900.0], dims="band",
+                        coords={"band": ["blue", "green", "red", "nir", "swir1", "swir2"]})
+    wrong = cube + (loss.sel(band="nir", drop=True) if method == "ewmacd" else loss) * (cube.time >= cube.time[145])
+    wrong = wrong.transpose(*cube.dims).rio.write_crs("EPSG:32720")
+    log = zeit.AlertLog(tmp_path / "log.parquet")
+    run(tmp_path / "wrong", wrong, 4, log)
+    assert len(log) > len(right)
+
+    mon = zeit.open_monitor(tmp_path / "wrong", at=cube.time.values[139])
+    assert mon.last_date == pd.Timestamp(cube.time.values[139])
+    before = len(log)
+    removed = log.rewind(mon.last_date)
+    assert removed > 0 and len(log) == before - removed == len(zeit.AlertLog(log.path))
+    written = log.path.stat().st_mtime_ns
+    assert log.rewind(mon.last_date) == 0 and log.path.stat().st_mtime_ns == written
+    log.add(mon.update(cube.isel(time=slice(140, None))))
+    _equal(log.events(min_area_ha=0), right.events(min_area_ha=0))
+    assert len(log) == len(right)
+
+
+def test_rewind_by_day_and_bad_dates(tmp_path):
+    log = _log(_alerts({(1, 1): 0, (3, 3): 10}), path=tmp_path / "log.parquet")
+    for bad in (None, pd.NaT, np.datetime64("NaT", "ns"), "soon", 2020, np.nan):
+        with pytest.raises(ValueError, match="not a date"):
+            log.rewind(bad)
+    day = T0 + 30 * DAY  # the confirmation of the first
+    assert log.rewind(str(day.date())) == 1 and log.rewind(day + pd.Timedelta(5, "h")) == 0
+    assert log.rewind("2000-01-01") == 1 and len(log) == 0
+    empty = zeit.AlertLog(log.path)
+    assert len(empty) == 0 and len(empty.events()) == 0 and empty.add(_alerts({(1, 1): 0})) == 1
+
+
+def _one_by_one(cells, pixels, labels):
+    """The geometry of each event from its own window: what the batched one must give."""
+    out = []
+    for label in labels:
+        of = pixels[pixels.label == label]
+        row, col = of.row.to_numpy(), of.col.to_numpy()
+        top, left = row.max(), col.min()
+        window = np.zeros((top - row.min() + 1, col.max() - left + 1), np.uint8)
+        window[top - row, col - left] = 1
+        t = Affine(cells.dx, 0.0, cells.x0 + left * cells.dx, 0.0, -cells.dy, cells.y0 + (top + 1) * cells.dy)
+        parts = [orient(shape(g)) for g, _ in shapes(window, mask=window.astype(bool), connectivity=4, transform=t)]
+        out.append(parts[0] if len(parts) == 1 else shapely.MultiPolygon(parts))
+    return out
+
+
+@pytest.mark.parametrize("sheet", [2048, 16])  # 16: many rasters, and events larger than one
+def test_geometries_in_batches(sheet, monkeypatch):
+    monkeypatch.setattr(events_module, "_SHEET", sheet)
+    rng = np.random.default_rng(4)
+    parts = []
+    for label, (h, w, share) in enumerate([(1, 1, 1.0), (2, 2, 0.5), (3, 40, 0.7), (25, 25, 0.8), (30, 2, 0.6)] * 6):
+        row, col = np.nonzero(rng.random((h, w)) < share)  # holes and contacts at corners
+        row, col = (row, col) if len(row) else (np.array([0]), np.array([0]))
+        parts.append(pd.DataFrame({"label": label, "row": row + rng.integers(-50, 50), "col": col + rng.integers(99)}))
+    pixels = pd.concat(parts, ignore_index=True)
+    order = rng.permutation(len(parts))[:-3]
+    cells = events_module._Cells(None, 0.00025, 0.00025, -60.0001, -20.3)
+    got = np.array(events_module._geometries(cells, pixels, order), object)
+    want = np.array(_one_by_one(cells, pixels, order), object)
+    assert shapely.equals_exact(shapely.normalize(got), shapely.normalize(want), 0).all()
+    np.testing.assert_array_equal(shapely.area(got), shapely.area(want))
+    assert shapely.is_valid(got).all() and (shapely.get_type_id(got) == shapely.get_type_id(want)).all()
+    for geometry in got:
+        for polygon in getattr(geometry, "geoms", [geometry]):
+            assert polygon.exterior.is_ccw and not any(hole.is_ccw for hole in polygon.interiors)
+    assert any(p.interiors for g in got for p in getattr(g, "geoms", [g]))
+    assert events_module._geometries(cells, pixels, order[:0]) == []

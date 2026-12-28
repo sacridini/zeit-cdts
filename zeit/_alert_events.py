@@ -22,6 +22,7 @@ __all__ = ["AlertLog", "alert_events"]
 _COLUMNS = ("id", "first_date", "last_date", "confirmed", "updated", "pixels", "area_ha")
 _KEY = ["col", "row", "alert_date", "confirm_date"]
 _META = b"zeit_alert_log"
+_SHEET = 2048  # the side of the raster of labels that takes many events: 16 MB of int32
 
 
 class _Cells(NamedTuple):
@@ -134,9 +135,9 @@ class AlertLog:
     Parameters
     ----------
     path
-        A Parquet file that keeps the log: opened when it exists, written by each :meth:`add` that
-        brings something (to a temporary file that then replaces it, so that a crash keeps the old
-        one). None (default): in memory. Only one process writes a file at a time.
+        A Parquet file that keeps the log: opened when it exists, written by each :meth:`add` or
+        :meth:`rewind` that changes something (to a temporary file that then replaces it, so that a
+        crash keeps the old one). None (default): in memory. Only one process writes a file at a time.
 
     Examples
     --------
@@ -194,6 +195,46 @@ class AlertLog:
                 self._write(cells, hits)
             self._cells, self._hits = cells, hits  # only once the file has it
         return added
+
+    def rewind(self, date: Any) -> int:
+        """Takes out the losses confirmed after ``date``, for a monitor that goes back to an earlier
+        generation (``zeit.open_monitor(at=)``). **Experimental.**
+
+        What the kept generation confirmed is not after its ``last_date``, and all that the abandoned
+        ones confirmed is after it, so give it that date::
+
+            mon = zeit.open_monitor("state/20LKP", at="2026-10-01")
+            log.rewind(mon.last_date)
+            log.add(mon.update(images))
+
+        It takes the losses of all pixels, so the log must be that of one monitor alone.
+
+        Parameters
+        ----------
+        date
+            The last day kept (the time of day does not count).
+
+        Returns
+        -------
+        int
+            The number of rows taken out.
+        """
+        day = None
+        if not isinstance(date, (int, float, np.number)):  # pandas would take a number as nanoseconds since 1970
+            try:
+                day = pd.Timestamp(date)
+            except (ValueError, TypeError):
+                pass
+        if day is None or pd.isna(day):
+            raise ValueError(f"rewind: {date!r} is not a date")
+        later = self._hits.confirm_date.to_numpy().astype("datetime64[D]") > np.datetime64(day.date(), "D")
+        removed = int(later.sum())
+        if removed:
+            hits = self._hits[~later].reset_index(drop=True)
+            if self.path is not None:
+                self._write(self._cells, hits)
+            self._hits = hits
+        return removed
 
     def events(self, *, days: float = 120, min_area_ha: float = 1.0):
         """The events of the log, see :func:`zeit.alert_events`. **Experimental.**"""
@@ -383,29 +424,105 @@ def _ids(cells: _Cells, seeds: pd.DataFrame) -> np.ndarray:
     return (parts[0] + "_" + parts[1] + "_" + parts[2] + turns).to_numpy()
 
 
+def _sheets(widths: np.ndarray, heights: np.ndarray):
+    """Packs windows, each with a margin of one cell, into rasters of at most _SHEET x _SHEET, on
+    shelves: (events, their left and top cells, height, width) of each. A larger window is alone."""
+    big = (widths > _SHEET - 2) | (heights > _SHEET - 2)
+    for e in np.flatnonzero(big):
+        yield np.array([e]), np.array([0]), np.array([0]), int(heights[e]), int(widths[e])
+    order = np.flatnonzero(~big)
+    order = order[np.argsort(-heights[order], kind="stable")]
+    events, xs, ys, x, y, shelf = [], [], [], 0, 0, 0
+    for e, w, h in zip(order.tolist(), (widths[order] + 1).tolist(), (heights[order] + 1).tolist()):
+        if x + w > _SHEET:
+            x, y, shelf = 0, y + shelf, 0
+        if y + h > _SHEET:
+            yield np.array(events), np.array(xs), np.array(ys), y, _SHEET
+            events, xs, ys, x, y, shelf = [], [], [], 0, 0, 0
+        events.append(e), xs.append(x), ys.append(y)
+        x, shelf = x + w, max(shelf, h)
+    if events:
+        yield np.array(events), np.array(xs), np.array(ys), y + shelf, _SHEET
+
+
 def _geometries(cells: _Cells, pixels: pd.DataFrame, labels: np.ndarray) -> list:
     """The union of the pixel squares of each event of ``labels``, in that order; ``pixels`` holds
-    one row per pixel, sorted by label."""
+    one row per pixel, sorted by label.
+
+    One call of ``shapes`` per event is slow (1 ms each), so the windows of many events are put side
+    by side in one raster of labels, and the polygons are built in one go from cell indices."""
+    from itertools import chain
+
     import rasterio
-    from affine import Affine
+    import shapely
     from rasterio.features import shapes
-    from shapely.geometry import MultiPolygon, shape
-    from shapely.geometry.polygon import orient
 
     label, row, col = (pixels[n].to_numpy() for n in ("label", "row", "col"))
+    n = len(labels)
+    if not n:
+        return []
     starts = np.searchsorted(label, labels, side="left")
-    stops = np.searchsorted(label, labels, side="right")
-    out = []
-    with rasterio.Env():  # one for all: setting it up in each call of shapes doubles the time
-        for a, b in zip(starts, stops):
-            r, c = row[a:b], col[a:b]
-            top, left = r.max(), c.min()
-            window = np.zeros((top - r.min() + 1, c.max() - left + 1), np.uint8)
-            window[top - r, c - left] = 1
-            t = Affine(cells.dx, 0.0, cells.x0 + left * cells.dx, 0.0, -cells.dy, cells.y0 + (top + 1) * cells.dy)
-            parts = [orient(shape(g)) for g, _ in shapes(window, mask=window.astype(bool), connectivity=4, transform=t)]
-            out.append(parts[0] if len(parts) == 1 else MultiPolygon(parts))
-    return out
+    count = np.searchsorted(label, labels, side="right") - starts
+    ends = np.cumsum(count)
+    begins = ends - count
+    taken = np.arange(ends[-1]) + np.repeat(starts - begins, count)  # the pixels of each event, in turn
+    row, col = row[taken], col[taken]
+    top, bottom = np.maximum.reduceat(row, begins), np.minimum.reduceat(row, begins)
+    left, right = np.minimum.reduceat(col, begins), np.maximum.reduceat(col, begins)
+
+    rings, ring_of, owner, at_x, at_y = [], [], [], [], []
+    with rasterio.Env():
+        for events, xs, ys, height, width in _sheets(right - left + 1, top - bottom + 1):
+            sizes = count[events]
+            mine = np.arange(sizes.sum()) + np.repeat(begins[events] - (np.cumsum(sizes) - sizes), sizes)
+            e = np.repeat(events, sizes)
+            sheet = np.zeros((height, width), np.int32)
+            sheet[np.repeat(ys, sizes) + top[e] - row[mine], np.repeat(xs, sizes) + col[mine] - left[e]] = e + 1
+            place = dict(zip((events + 1).tolist(), zip(xs.tolist(), ys.tolist())))
+            for geometry, value in shapes(sheet, mask=sheet > 0, connectivity=4):
+                value = int(value)
+                x, y = place[value]
+                for ring in geometry["coordinates"]:
+                    rings.append(ring)
+                    ring_of.append(len(owner))
+                    at_x.append(x)
+                    at_y.append(y)
+                owner.append(value - 1)
+
+    ring_of, owner = np.array(ring_of), np.array(owner)
+    length = np.fromiter(map(len, rings), np.int64, len(rings))
+    xy = np.fromiter(chain.from_iterable(chain.from_iterable(rings)), np.float64, 2 * int(length.sum())).reshape(-1, 2)
+    ring = np.repeat(np.arange(len(rings)), length)
+    j = xy[:, 0] - np.repeat(at_x, length)  # the corner of the cells within the window of its event
+    i = xy[:, 1] - np.repeat(at_y, length)
+
+    # as shapely.geometry.polygon.orient: shells counterclockwise, holes clockwise. The rows go south
+    # while y goes north, so the sign of the area here is the opposite of that of the polygon
+    first = np.cumsum(length) - length
+    cross = np.zeros(len(i))
+    cross[:-1] = j[:-1] * i[1:] - j[1:] * i[:-1]
+    cross[first + length - 1] = 0
+    area = np.add.reduceat(cross, first)
+    shell = np.r_[True, ring_of[1:] != ring_of[:-1]]
+    turn = (area > 0) == shell
+    index = np.arange(len(i))
+    index = np.where(np.repeat(turn, length), np.repeat(2 * first + length - 1, length) - index, index)
+
+    event = np.repeat(owner[ring_of], length)
+    # from whole cell indices, as the transform of one window gives them
+    x = (cells.x0 + left * cells.dx)[event] + j[index] * cells.dx
+    y = (cells.y0 + (top + 1) * cells.dy)[event] + i[index] * -cells.dy
+    polygons = shapely.polygons(shapely.linearrings(x, y, indices=ring), indices=ring_of)
+    order = np.argsort(owner, kind="stable")
+    polygons, owner = polygons[order], owner[order]
+    parts = np.bincount(owner, minlength=n)
+    out = np.empty(n, object)
+    one = parts[owner] == 1
+    out[owner[one]] = polygons[one]
+    several = np.flatnonzero(parts > 1)
+    if len(several):
+        out[several] = shapely.multipolygons(polygons[~one], indices=np.searchsorted(several, owner[~one]))
+    return list(out)
 
 
 def _frame(cells: Optional[_Cells], columns: dict, geometry: list):

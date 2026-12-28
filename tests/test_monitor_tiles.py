@@ -6,13 +6,14 @@ import json
 import sys
 
 import numpy as np
+import pandas as pd
 import pytest
 import rasterio
 import xarray as xr
 
 import zeit
 from zeit import cli
-from zeit._monitor_tiles import monitors_status
+from zeit._monitor_tiles import _open, monitors_status
 
 from test_monitor import _cube, _same
 from test_monitor_sccd import _cube as _sccd_cube
@@ -288,6 +289,62 @@ def test_the_commands(data, tmp_path, monkeypatch, capsys):
     assert "b: FAILED" in out and "c: no images" in out
     out = run("status", root, code=3)
     assert "Behind the newest date: 2" in out and "Failed: 1" in out and "    b: " in out
+
+
+def test_the_alert_logs(data, tmp_path, monkeypatch, capsys):
+    root, logs, new = tmp_path / "states", tmp_path / "logs", data / "new"
+    zeit.start_monitors(data / "history", root, verbose=False, **KW)
+    want = {}
+    for name in TILES:
+        mon = zeit.monitor(zeit.load_raster(data / "history" / f"{name}.tif"), **KW)
+        want[name] = zeit.AlertLog()
+        want[name].add(mon.alerts)
+        want[name].add(mon.update(xr.concat([zeit.load_raster(new / name / f"{part}.tif") for part in ("one", "two")],
+                                            dim="time")))
+    assert all(len(log) for log in want.values())
+
+    # the log of b is not written after its update, and c has one of another grid
+    logs.mkdir()
+    other = zeit.AlertLog(logs / "c.parquet")
+    other.add(zeit.open_monitor(root / "c").alerts.compute().rio.write_crs("EPSG:32721"))
+    original, calls = zeit.AlertLog.add, []
+
+    def crash(self, alerts):
+        calls.append(self.path.stem)
+        if self.path.stem == "b" and calls.count("b") == 2:  # the one after the update
+            raise OSError("crash")
+        return original(self, alerts)
+
+    generation = _generations(root)["c"]
+    with monkeypatch.context() as m:
+        m.setattr(zeit.AlertLog, "add", crash)
+        res = zeit.update_monitors(root, new, log=logs, verbose=False)
+    assert list(res.failed) == ["b", "c"] and res.done == ["a"] and "crash" in res.failed["b"]
+    assert "another CRS" in res.failed["c"] and _generations(root)["c"] == generation
+    missed = len(want["b"]) - len(zeit.AlertLog(logs / "b.parquet"))
+    assert len(zeit.open_monitor(root / "b").dates) == 90 and missed > 0
+
+    # b has no new image now, and gets what it missed all the same
+    other.path.unlink()
+    res = zeit.update_monitors(root, {"a": new / "a" / "one.tif", "c": _open(new / "c", 512)}, log=logs, verbose=False)
+    assert res.ok and res.no_images == ["b"] and res.done == ["c"] and res.unchanged == ["a"]
+    for name in TILES:
+        got = zeit.AlertLog(logs / f"{name}.parquet")
+        assert len(got) == len(want[name])
+        pd.testing.assert_frame_equal(pd.DataFrame(got.events(min_area_ha=0)),
+                                      pd.DataFrame(want[name].events(min_area_ha=0)))
+
+    # the commands
+    def run(*argv):
+        monkeypatch.setattr(sys, "argv", ["zeit", "monitor", *map(str, argv)])
+        cli.main()
+        return capsys.readouterr().out
+
+    run("update", root, new, "--tiles", "--log", tmp_path / "again", "--jobs", 2)
+    assert sorted(p.name for p in (tmp_path / "again").iterdir()) == [f"{name}.parquet" for name in TILES]
+    out = run("events", logs, tmp_path / "events.gpkg", "--min-area", 0, "--days", 60)
+    whole = zeit.alert_events([want[name] for name in TILES], days=60, min_area_ha=0)
+    assert out.startswith(f"{len(whole)} events, ")
 
 
 # ---------------------------------------------------------------------------

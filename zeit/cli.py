@@ -1,5 +1,8 @@
 import argparse
+import os
 import sys
+import tempfile
+from pathlib import Path
 from typing import Optional, List
 
 from .spatial import apply_mmu_filter
@@ -477,6 +480,7 @@ def _monitor_start_cli(args: argparse.Namespace) -> None:
 def _monitor_update_cli(args: argparse.Namespace) -> None:
     import warnings
 
+    from ._alert_events import AlertLog
     from ._monitor import open_monitor
 
     if args.tiles or args.shard is not None:
@@ -484,14 +488,27 @@ def _monitor_update_cli(args: argparse.Namespace) -> None:
             raise ValueError("--at opens one monitor; it is not taken with --tiles")
         from ._monitor_tiles import _update
 
-        result = _update(args.folder, args.input, alerts=args.alerts, late=args.late, band=_monitor_band(args.band),
-                         shard=args.shard, n_jobs=args.jobs, verbose=True, chunk=args.chunk_size,
+        result = _update(args.folder, args.input, alerts=args.alerts, log=args.log, late=args.late,
+                         band=_monitor_band(args.band), shard=args.shard, n_jobs=args.jobs, verbose=True,
+                         chunk=args.chunk_size,
                          **_monitor_sccd_input(args))
         if not result.ok:
             sys.exit(1)
         return
+    log = None
+    if args.log is not None:
+        if os.path.isdir(args.log):
+            raise ValueError(f"--log {args.log} is a folder: give a .parquet file (a folder is for --tiles)")
+        log = AlertLog(args.log)
     mon = open_monitor(args.folder, at=args.at, n_jobs=args.jobs)
     before = len(mon.dates)
+    since = mon.last_date
+    if log is not None:
+        logged, removed = len(log), 0
+        # The previous update again (idempotent): a run may have stopped between the state and the log.
+        # Before the update, so that a log of another grid fails before the state advances. With --at
+        # it is that of the generation gone back to, which the current line has too.
+        log.add(mon.alerts)
     cube = _monitor_cube(args.input, args.chunk_size)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", UserWarning)
@@ -501,7 +518,96 @@ def _monitor_update_cli(args: argparse.Namespace) -> None:
             print(f"Warning: {warning.message}")
     print(f"Updated the monitor in {mon.path}: {len(mon.dates) - before} new dates used, of "
           f"{cube.sizes.get('time', 1)} given")
+    if log is not None:
+        # Only once the update has made a new generation: if it fails, or takes no date, the current
+        # one is still of the abandoned line, and its losses stay.
+        if args.at is not None and len(mon.dates) > before:
+            removed = log.rewind(since)
+        log.add(mon.alerts)
+        back = f", {removed} taken out by --at" if args.at is not None else ""
+        print(f"Alert log {args.log}: {len(log) - logged + removed} new losses, {len(log)} in all{back}")
     _monitor_report(mon, args)
+
+
+#: The drivers of ``zeit monitor events`` by the extension of its output; None: to_parquet.
+_EVENT_DRIVERS = {".gpkg": "GPKG", ".geojson": "GeoJSON", ".shp": "ESRI Shapefile", ".parquet": None}
+
+
+def _event_logs(paths: list, output: Path) -> list:
+    """The log files of ``zeit monitor events``: the files given, and the .parquet of the folders."""
+    files = []
+    for path in map(Path, paths):
+        if not path.is_dir():
+            files.append(path)
+            continue
+        found = sorted(path.glob("*.parquet"))
+        if not found:
+            raise ValueError(f"no .parquet log in the folder {path}")
+        if output.suffix.lower() == ".parquet" and output.resolve().parent == path.resolve():
+            raise ValueError(f"the output {output} would be read as a log of {path}: write it elsewhere")
+        files += found
+    return files
+
+
+def _refuse_log_as_output(output: Path) -> None:
+    """With the output forgotten, the last log would be taken for it and lost."""
+    if output.suffix.lower() != ".parquet" or not output.is_file():
+        return
+    import pyarrow.parquet as pq
+
+    from ._alert_events import _META
+
+    try:
+        meta = pq.read_schema(output).metadata or {}
+    except (OSError, ValueError):  # not a Parquet file: replaced
+        return
+    if _META in meta:
+        raise ValueError(f"the output {output} is a log of alerts: give the output after the logs")
+
+
+def _write_events(events, output: Path) -> None:
+    """Writes ``events`` beside ``output`` first: a failure keeps the old one, and a GeoPackage that
+    is there does not get a second layer."""
+    driver = _EVENT_DRIVERS[output.suffix.lower()]
+    if driver == "GeoJSON" and events.crs is not None:
+        events = events.to_crs("EPSG:4326")  # RFC 7946
+    if driver == "ESRI Shapefile":  # it has no date with time, and would warn: the days as text
+        events = events.assign(**{name: events[name].dt.strftime("%Y-%m-%d")
+                                  for name in ("first_date", "last_date", "confirmed", "updated")})
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".events-") as folder:
+        part = Path(folder) / output.name
+        if driver is None:
+            events.to_parquet(part)
+        else:
+            events.to_file(part, driver=driver)
+        written = sorted(Path(folder).iterdir())
+        if driver == "ESRI Shapefile":  # the old indexes would not be of the new shapes
+            for suffix in (".shp", ".shx", ".dbf", ".prj", ".cpg", ".qix", ".sbn", ".sbx"):
+                if not (Path(folder) / (output.stem + suffix)).exists():
+                    output.with_suffix(suffix).unlink(missing_ok=True)
+        for file in written:
+            os.replace(file, output.parent / file.name)
+
+
+def _monitor_events_cli(args: argparse.Namespace) -> None:
+    from ._alert_events import alert_events
+
+    output = Path(args.output)
+    if output.suffix.lower() not in _EVENT_DRIVERS:
+        raise ValueError(f"the output {output} must end in {', '.join(_EVENT_DRIVERS)}")
+    _refuse_log_as_output(output)
+    events = alert_events(_event_logs(args.logs, output), days=args.days, min_area_ha=args.min_area)
+    if not len(events):
+        print("0 events")
+        if output.suffix.lower() == ".geojson":  # an empty one has no columns
+            print(f"Warning: GeoJSON cannot hold the columns of no event: {output} was not written")
+            return
+    else:
+        print(f"{len(events)} events, {events.area_ha.sum():,.2f} ha, confirmed from "
+              f"{events.confirmed.min().date()} to {events.updated.max().date()}")
+    _write_events(events, output)
+    print(f"Saved the events to {output}")
 
 
 def _monitor_status_cli(args: argparse.Namespace) -> None:
@@ -573,7 +679,7 @@ def run_monitor_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -
     from ._threads import resolve
 
     command = {"start": _monitor_start_cli, "update": _monitor_update_cli,
-               "status": _monitor_status_cli}.get(args.monitor_command)
+               "status": _monitor_status_cli, "events": _monitor_events_cli}.get(args.monitor_command)
     if command is None:
         parser.zeit_commands["monitor"].print_help()
         return
@@ -658,7 +764,16 @@ def _add_monitor_args(subparsers) -> None:
     update.add_argument("--at", default=None, help="Go on from the latest generation kept that ends on this date "
                         "or before, to take a late image (give it with every date since)")
     update.add_argument("--band", default=None, help="ewmacd: the index in an input with several bands per date")
+    update.add_argument("--log", default=None, metavar="FILE", help="Record the new losses in this .parquet "
+                        "(zeit.AlertLog), for `zeit monitor events`; with --tiles, a folder of <tile>.parquet")
     _add_monitor_sccd_input(update.add_argument_group("options of a monitor of method sccd"))
+    events = mo_sub.add_parser("events", help="The alerts of the logs of `update --log` as polygons")
+    events.add_argument("logs", nargs="+", metavar="LOG", help="A log (.parquet), or a folder of them")
+    events.add_argument("output", metavar="OUTPUT", help="The events: .gpkg, .geojson, .shp or .parquet")
+    events.add_argument("--days", type=float, default=120, help="Most days between the alerts of neighbours of one "
+                        "event (default: 120)")
+    events.add_argument("--min-area", type=float, default=1.0, metavar="HA", help="Smallest event, in hectares "
+                        "(default: 1)")
     status = mo_sub.add_parser("status", help="What a monitor folder holds: parameters, grid, dates, generations; "
                                               "or a table of a folder of monitors")
     status.add_argument("folder", help="The folder of the state, or of many (see --tiles)")

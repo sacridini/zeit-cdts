@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from ._alert_events import AlertLog
 from ._monitor import _MAPS, _check_grid, _check_options, _grid_of, _to_dates, monitor, open_monitor
 from ._monitor_store import Folder
 from ._time import find_date
@@ -111,9 +112,9 @@ def start_monitors(images: Any, root: Any, *, mask: Any = None, alerts: Any = No
                   chunk=CHUNK, options=monitor_options)
 
 
-def update_monitors(root: Any, images: Any, *, alerts: Any = None, late: str = "error", band: Any = None,
-                    shard: Optional[str] = None, n_jobs: int = -1, verbose: bool = True, qa: Optional[str] = None,
-                    bands: Any = None, scale: Any = None) -> TilesResult:
+def update_monitors(root: Any, images: Any, *, alerts: Any = None, log: Any = None, late: str = "error",
+                    band: Any = None, shard: Optional[str] = None, n_jobs: int = -1, verbose: bool = True,
+                    qa: Optional[str] = None, bands: Any = None, scale: Any = None) -> TilesResult:
     """Gives the new images of each tile to its monitor in ``root/<tile>/``. **Experimental.**
 
     Dates already used are ignored, so ``images`` may keep every image since the training: a run
@@ -130,6 +131,12 @@ def update_monitors(root: Any, images: Any, *, alerts: Any = None, late: str = "
         in ``no_images``; images without a monitor in ``without_monitor``, with a warning.
     alerts
         As for :func:`zeit.start_monitors`, written for the tiles with new dates.
+    log
+        A folder of alert logs, one :class:`zeit.AlertLog` per tile, ``<tile>.parquet``: the new
+        losses of each update are added to it, for :func:`zeit.alert_events`. Before an update the
+        losses of the previous one are added again (nothing changes if they are there), also for
+        a tile without images, so what a run that stopped between the state and the log left out
+        is recovered. A log that cannot be written is a failure of its tile.
     late, band
         As for :meth:`zeit.Monitor.update`.
     qa, bands, scale
@@ -154,8 +161,8 @@ def update_monitors(root: Any, images: Any, *, alerts: Any = None, late: str = "
     >>> res = zeit.update_monitors("states", "new", alerts="alerts")
     >>> res.done, res.failed
     """
-    return _update(root, images, alerts=alerts, late=late, band=band, shard=shard, n_jobs=n_jobs, verbose=verbose,
-                   chunk=CHUNK, qa=qa, bands=bands, scale=scale)
+    return _update(root, images, alerts=alerts, log=log, late=late, band=band, shard=shard, n_jobs=n_jobs,
+                   verbose=verbose, chunk=CHUNK, qa=qa, bands=bands, scale=scale)
 
 
 def _start(images: Any, root: Any, *, mask: Any, alerts: Any, shard: Optional[str], n_jobs: int, verbose: bool,
@@ -200,7 +207,8 @@ def _start(images: Any, root: Any, *, mask: Any, alerts: Any, shard: Optional[st
 
 
 def _update(root: Any, images: Any, *, alerts: Any, late: str, band: Any, shard: Optional[str], n_jobs: int,
-            verbose: bool, chunk: int, qa: Optional[str] = None, bands: Any = None, scale: Any = None) -> TilesResult:
+            verbose: bool, chunk: int, qa: Optional[str] = None, bands: Any = None, scale: Any = None,
+            log: Any = None) -> TilesResult:
     if late not in ("error", "skip"):
         raise ValueError(f"late must be 'error' or 'skip', got {late!r}")
     _check_qa(qa)
@@ -210,17 +218,29 @@ def _update(root: Any, images: Any, *, alerts: Any, late: str, band: Any, shard:
         raise ValueError(f"no monitor in the folders of {root}: create them with zeit.start_monitors")
     sources = _sources(images)
     alerts = None if alerts is None else _folder(alerts)
+    if log is not None:
+        log = _folder(log)
+        log.mkdir(parents=True, exist_ok=True)
     result = TilesResult(without_monitor=sorted(set(sources) - set(monitors)))
     if result.without_monitor and verbose:
         print(f"Warning: images without a monitor (see start_monitors): {', '.join(result.without_monitor)}",
               flush=True)
 
     def one(name: str) -> Optional[dict]:
-        if name not in sources:
+        if name not in sources and log is None:
             result.no_images.append(name)
             return None
         failed = _record(root, name).get("ok") is False
         mon = open_monitor(root / name, n_jobs=n_jobs)
+        record = None
+        if log is not None:
+            record = AlertLog(log / f"{name}.parquet")
+            # the previous update again (idempotent): a run may have stopped between the state and the
+            # log. Before the update, so that a log of another grid fails before the state advances
+            record.add(mon.alerts)
+        if name not in sources:
+            result.no_images.append(name)
+            return None
         result.last_dates[name] = mon.last_date
         before = len(mon.dates)
         with warnings.catch_warnings(record=True) as caught:
@@ -235,6 +255,8 @@ def _update(root: Any, images: Any, *, alerts: Any, late: str, band: Any, shard:
         if used or (alerts is not None and (failed or not (alerts / name / "alert.tif").exists())):
             maps = mon.alerts.compute()
             new = int(maps.new.sum()) if used else 0
+            if record is not None and used:
+                record.add(maps)
             if alerts is not None:
                 _save_alerts(maps, alerts, name, n_jobs)
         (result.done if used else result.unchanged).append(name)

@@ -289,6 +289,114 @@ def test_monitor_commands(monkeypatch, tmp_path, capsys):
     assert "another grid" in capsys.readouterr().out
 
 
+def _fails(monkeypatch, capsys, message, *argv):
+    with pytest.raises(SystemExit) as stop:
+        run(monkeypatch, *argv)
+    out = capsys.readouterr().out
+    assert stop.value.code == 1 and message in out, out
+
+
+def test_monitor_alert_log_and_events(monkeypatch, tmp_path, capsys):
+    import geopandas as gpd
+
+    da = monitored_series()
+    cut = int((da.time < np.datetime64("2023-01-01")).sum())
+    clean = da.copy()  # the same without the clearing
+    clean.values[:, :, :6] += 0.4 * (da.time.values >= np.datetime64("2023-03-01"))[:, None, None]
+    parts = dict(history=da.isel(time=slice(0, cut)), first=da.isel(time=slice(cut, cut + 2)),
+                 second=da.isel(time=slice(cut + 2, cut + 8)), clean=clean.isel(time=slice(cut + 2, cut + 8)),
+                 third=da.isel(time=slice(cut + 8, cut + 9)), small=da.isel(time=slice(cut + 9, cut + 10), x=slice(0, 9)))
+    for name, part in parts.items():
+        zeit.save_raster(part, tmp_path / f"{name}.tif")
+    state, log = tmp_path / "state", tmp_path / "log.parquet"
+    run(monkeypatch, "monitor", "start", tmp_path / "history.tif", state, "--train-end", 2023, "--jobs", 2,
+        "--keep", 9)
+
+    def update(name, *more):
+        run(monkeypatch, "monitor", "update", state, tmp_path / f"{name}.tif", "--jobs", 2, "--log", log, *more)
+        return capsys.readouterr().out
+
+    assert "0 new losses, 0 in all" in update("first")
+
+    # the run stops between the state and the log: the next one records what it missed
+    original, calls = zeit.AlertLog.add, []
+
+    def crash(self, alerts):
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError("crash")
+        return original(self, alerts)
+
+    with monkeypatch.context() as m:
+        m.setattr(zeit.AlertLog, "add", crash)
+        with pytest.raises(SystemExit):
+            update("second")
+    capsys.readouterr()
+    assert len(zeit.AlertLog(log)) == 0 and len(zeit.open_monitor(state).dates) == cut + 8
+    n = int(zeit.open_monitor(state).alerts.new.sum())
+    assert n >= H * 6  # the clearing, and a false alert or two
+    assert f"{n} new losses, {n} in all" in update("second")  # the dates were used: nothing but the log
+    out, more = update("third"), int(zeit.open_monitor(state).alerts.new.sum())
+    total = n + more
+    assert f"{more} new losses, {total} in all" in out
+
+    # --at: an update that fails, or takes nothing, leaves the log; one that does not, rewinds it
+    at = ("--at", str(da.time.values[cut + 1])[:10])
+    before = log.read_bytes()
+    _fails(monkeypatch, capsys, "another grid", "monitor", "update", state, tmp_path / "small.tif", "--log", log, *at)
+    assert f"0 new losses, {total} in all, 0 taken out" in update("first", *at) and log.read_bytes() == before
+    out, left = update("clean", *at), int(zeit.open_monitor(state).alerts.new.sum())
+    assert left < n and f"{left} new losses, {left} in all, {total} taken out" in out
+    assert len(zeit.AlertLog(log)) == left
+
+    # a log of another grid fails before the state advances
+    other = zeit.AlertLog(tmp_path / "other.parquet")
+    alerts = zeit.open_monitor(state).alerts.compute()
+    other.add(alerts.rio.write_crs("EPSG:32721"))
+    manifest = (state / "current.json").read_bytes()
+    _fails(monkeypatch, capsys, "another CRS", "monitor", "update", state, tmp_path / "third.tif", "--log", other.path)
+    assert (state / "current.json").read_bytes() == manifest
+    _fails(monkeypatch, capsys, "is a folder", "monitor", "update", state, tmp_path / "third.tif", "--log", tmp_path)
+
+    # events
+    good = tmp_path / "logs" / "good.parquet"
+    good.parent.mkdir()
+    reference = zeit.AlertLog(good)
+    mon = zeit.monitor(parts["history"], train_end=2023)
+    reference.add(mon.update(da.isel(time=slice(cut, cut + 8))))
+    want = reference.events(min_area_ha=0)
+    assert len(want) and want.pixels.sum() == n
+    for suffix in ("gpkg", "geojson", "shp", "parquet"):
+        out = tmp_path / f"events.{suffix}"
+        for _ in range(2):  # the second replaces the first
+            run(monkeypatch, "monitor", "events", good, out, "--min-area", 0)
+            said = capsys.readouterr().out
+        day = want.confirmed[0].date()
+        assert (f"{len(want)} events, {want.area_ha.sum():,.2f} ha, confirmed from {day} to "
+                f"{want.updated.max().date()}") in said
+        got = gpd.read_parquet(out) if suffix == "parquet" else gpd.read_file(out)
+        assert got.id.tolist() == want.id.tolist() and got.pixels.tolist() == want.pixels.tolist()
+        assert str(got.confirmed[0])[:10] == str(day)
+        assert got.crs.to_epsg() == (4326 if suffix == "geojson" else 32722)
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".events")]
+    run(monkeypatch, "monitor", "events", good.parent, log, tmp_path / "both.gpkg")  # a folder and a file
+    assert "1 events, " in capsys.readouterr().out  # the default --min-area: the clearing alone
+
+    # no event: the columns where the format holds them
+    empty = tmp_path / "empty.gpkg"
+    run(monkeypatch, "monitor", "events", good, empty, "--min-area", 1000)
+    assert "0 events" in capsys.readouterr().out
+    assert len(gpd.read_file(empty)) == 0 and list(gpd.read_file(empty).columns) == list(want.columns)
+    run(monkeypatch, "monitor", "events", good, tmp_path / "empty.geojson", "--min-area", 1000)
+    assert "was not written" in capsys.readouterr().out and not (tmp_path / "empty.geojson").exists()
+
+    for argv, message in (((good, tmp_path / "events.csv"), "must end in"),
+                          ((good, log), "is a log of alerts"),
+                          ((good.parent, good.parent / "e.parquet"), "read as a log"),
+                          ((tmp_path / "none.parquet", empty), "no log of alerts")):
+        _fails(monkeypatch, capsys, message, "monitor", "events", *argv)
+
+
 def test_monitor_keeps_dask_within_jobs(monkeypatch, tmp_path, capsys):
     import dask
 

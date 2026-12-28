@@ -721,6 +721,13 @@ zeit monitor update state/20LKP ndvi_since.tif --at 2026-09-20
 zeit monitor status state/20LKP      # parameters, grid, last date, generations kept
 ```
 
+The alerts as events, polygons with dates and an area (see [`alert_events`](api/change-detection.md#alert_events)):
+
+```bash
+zeit monitor update state/20LKP ndvi_new.tif --log state/20LKP.parquet   # every run: record the new losses
+zeit monitor events state/20LKP.parquet events.gpkg --days 120 --min-area 1
+```
+
 With S-CCD, the input has the spectral bands and, with `--qa`, a band of Fmask codes:
 
 ```bash
@@ -772,8 +779,21 @@ The inputs are rasters with one band per date, or per date and spectral band (`2
 | `--at` | date | | Go on from the latest generation kept that ends on this date or before. |
 | `--band` | `str` | | `ewmacd`: the index in an input with several bands per date. |
 | `--qa`, `--bands`, `--scale` | | | `sccd`, as in `start`. `--qa` is required if `start` had it. |
+| `--log` | path | | A `.parquet` [`AlertLog`](api/change-detection.md#alertlog) that records the new losses; with `--tiles`, a folder of `<tile>.parquet`. |
 
 `start` and `update` also take `--alerts PATH`, `--chunk-size` (default 512) and `--jobs` (default `-1`, as in the other commands). `status` takes the folder alone. Errors (a folder already taken, a late image, another grid) are printed and the exit code is 1.
+
+With `--log`, `update` prints the new losses recorded and the total. It records the previous update again before the new one (nothing changes if it is there), so what a run that stopped between the state and the log left out is recovered, and a log of another grid stops the run before the state advances. With `--at`, once the update has made a new generation, the losses confirmed after the generation gone back to are taken out ([`rewind`](api/change-detection.md#alertlog)); the log must be of this monitor alone. Give `--log` to every update: a run without it leaves its losses out.
+
+`events` takes one or more logs, each a `.parquet` file or a folder of them, and the output, last:
+
+| Option | Type | Default | Description |
+| :--- | :---: | :---: | :--- |
+| `OUTPUT` | path | required | `.gpkg`, `.geojson` (in longitude and latitude, as GeoJSON asks), `.shp` (the dates as text) or `.parquet` (GeoParquet). Replaced if there. |
+| `--days` | `float` | `120` | The most days between the alerts of neighbours of one event. |
+| `--min-area` | `float` | `1.0` | The smallest event, in hectares. |
+
+With no event, the file has the columns and no row; a `.geojson` cannot hold them, and is not written.
 
 #### Many tiles
 
@@ -795,6 +815,8 @@ zeit monitor status states           # the tiles behind the newest date, the fai
 The folder of new images may keep growing: dates already used are ignored, so a run again changes nothing, and a tile that failed (a broken file, a missing mask) takes all it missed once it is fixed. The tiles are processed one after another, each on all the `--jobs` threads. One failing tile does not stop the others; the exit code is 1 if any failed. `start` keeps the monitors already there (unless `--overwrite`), so it can be run again for new tiles. With `--alerts`, each tile has `alerts/<tile>/<variable>.tif` and there is one mosaic per variable, `alerts/<variable>.vrt` (one per CRS, `<variable>_EPSG<code>.vrt`, when the tiles have several). `status` exits with 3 when a tile failed.
 
 An image that arrives after a later one was used stops its tile, in this run and the next ones, until you choose: `--late skip` leaves it out for good, or update that tile alone with `--at` and every image since. With sources that deliver out of order, such as HLS from two satellites, give the images some days to arrive or use `--late skip`.
+
+With `--log FOLDER`, each tile has its log, `FOLDER/<tile>.parquet` (also a tile without new images gets what a stopped run left out), and a log that cannot be written is a failure of its tile. `zeit monitor events FOLDER events.gpkg` joins them: a clearing on the border of two tiles is one event.
 
 `--shard i/n` (implies `--tiles`) takes only part `i` (from 0) of `n` of the tiles; a Slurm job array does it by itself:
 

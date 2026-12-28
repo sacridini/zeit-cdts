@@ -869,8 +869,8 @@ One [`monitor`](#monitor) per tile, in `root/<tile>/`. **Experimental.** A tile 
 <!-- sig: zeit.update_monitors -->
 ```python
 zeit.update_monitors(
-    root, images, *, alerts=None, late="error", band=None, shard=None,
-    n_jobs=-1, verbose=True, qa=None, bands=None, scale=None,
+    root, images, *, alerts=None, log=None, late="error", band=None,
+    shard=None, n_jobs=-1, verbose=True, qa=None, bands=None, scale=None,
 )
 ```
 
@@ -883,6 +883,7 @@ Gives the new images of each tile to its monitor. **Experimental.** The state of
 | `root` | path | required | The folder of the monitors. |
 | `images` | path or `dict` | required | As for `start_monitors`. A monitor without images is listed in `no_images`; images without a monitor in `without_monitor`, with a warning. |
 | `alerts` | path | `None` | As for `start_monitors`, written for the tiles with new dates. |
+| `log` | path | `None` | A folder of [`AlertLog`](#alertlog), `<tile>.parquet`: the new losses of each update are added, and the previous update's again (also for a tile without images), which recovers a run that stopped before the log. A log that cannot be written is a failure of its tile. |
 | `late` | `str` | `"error"` | As in [`Monitor.update`](#monitor-update). |
 | `band` | `str` or `int` | `None` | As in `Monitor.update`. |
 | `shard` | `str` | `None` | `"i/n"`: part of the monitors in `root`, or the task's in a Slurm job array. Adding tiles changes the split, which is harmless. |
@@ -912,6 +913,7 @@ The confirmed losses of a monitor, one row per pixel and loss, from which its ev
 | Method | What it does |
 | :--- | :--- |
 | `add(alerts)` | Records the pixels of `alerts.new` and returns how many rows were added. Adding an update twice changes nothing. Alerts of another CRS, pixel size or alignment are an error; other tiles of the same grid are not. |
+| `rewind(date)` | Takes out the losses confirmed after the day of `date` and returns how many, for a monitor that goes back with `zeit.open_monitor(at=)`: `log.rewind(mon.last_date)`. It takes them of all pixels, so the log must be of one monitor alone. |
 | `events(days=120, min_area_ha=1.0)` | The polygons: [`alert_events`](#alert_events) of this log. |
 
 Give it the alerts of **every** update, because `new` is True in that update alone. Of two losses of a pixel confirmed in one update only the latest is recorded, so update with a few images at a time.
