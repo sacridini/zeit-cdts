@@ -3,12 +3,14 @@ and the time series that explain most of its variability, for cubes that do not 
 ``_core.eof``, in Rust.
 """
 
+import os
 import warnings
 from typing import Any, Optional, Tuple, Union
 
 import numpy as np
 import xarray as xr
 
+from . import _memory
 from ._load import sorted_by_time
 from ._series_api import _series_cube
 from ._threads import resolve
@@ -189,7 +191,8 @@ def eof(
         raise ValueError(f"anomaly must be one of {sorted(ANOMALIES)}, got {anomaly!r}")
     if int(n_modes) < 1:
         raise ValueError(f"n_modes must be at least 1, got {n_modes!r}")
-    cube, pixel = _series_cube(data, dates=None, band=band, chunks=False, need_dates=True, nodata=nodata)
+    cube, pixel = _series_cube(data, dates=None, band=band, chunks=None, need_dates=True, nodata=nodata)
+    cube = _memory.hold(cube, "zeit.eof", 10, loaded=isinstance(data, (str, os.PathLike, list, tuple)))
     if pixel:
         raise ValueError("eof needs a map at each date, not one pixel's series")
     cube = sorted_by_time(cube).transpose("time", "y", "x")

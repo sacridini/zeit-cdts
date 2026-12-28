@@ -306,14 +306,14 @@ def rasterize(vector: Any, like: Any, burn: Union[int, float, str] = 1, *, layer
 # Polygonize
 # ---------------------------------------------------------------------------
 
-def _as_map(source: Any, band: Any = None, like: Any = None) -> xr.DataArray:
+def _as_map(source: Any, band: Any = None, like: Any = None, chunks: Any = False) -> xr.DataArray:
     """A single map as a 2-D ``DataArray``, no data as NaN: a path read with ``load_raster`` (``band`` the 1-based
     band), or a ``DataArray`` with its length-1 dimensions dropped."""
     from ._load import load_raster
 
     if isinstance(source, (str, os.PathLike)) or like is not None:
         kw = {"like": like} if like is not None else {}
-        kw["chunks"] = False
+        kw["chunks"] = chunks
         if band is not None:
             kw["band"] = band
         da = load_raster(source, masked=True, **kw)
@@ -387,11 +387,13 @@ def polygonize(raster: Any, *, band: Optional[int] = None, connectivity: int = 4
     from shapely.geometry import shape
 
     from ._load import load_raster
+    from ._memory import hold
     from .spatial import mmu_sieve
 
     if connectivity not in (4, 8):
         raise ValueError("polygonize: connectivity is 4 or 8")
-    raster = _as_map(raster, band)
+    read = isinstance(raster, (str, os.PathLike))
+    raster = hold(_as_map(raster, band, chunks=None), "zeit.polygonize", 5, loaded=read)
     crs = _pyproj_crs(raster.rio.crs)
     from ._warp import transform_of
 

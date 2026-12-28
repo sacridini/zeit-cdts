@@ -248,6 +248,18 @@ To choose the budget, the first that applies:
 
 `chunks=False` always reads into memory, `chunks="auto"` is always lazy, and a dict sets the block itself. A lazy cube of yours whose blocks are too large for the budget (for example one chunk for each date with the whole image) is cut into smaller ones by the pixel-by-pixel functions. The budget covers Zeit's blocks: GDAL's own block cache (`GDAL_CACHEMAX`, 5% of the machine's memory by default) is on top of it. Zeit computes as many blocks at once as its threads (`n_jobs=-1`), unless dask's `num_workers` or scheduler is configured, or a `distributed` client is active. `zeit doctor` shows the budget and where it comes from.
 
+### What works by blocks
+
+The pixel-by-pixel functions, those of a moving window (`apply_majority_filter`, `smooth_probs`, `buffer_mask`, `edge_gradient`, `texture`, `speckle_filter`), `aoa`, `lagged_correlation` and `stratified_sample` work by blocks, with the values they give in memory. The ones below need the whole image in memory. On a lazy cube or a file they first check that it fits in the free memory, and raise a `MemoryError` that says how much is needed; arrays already in memory are not checked.
+
+| Needs the whole image | What to do with one that does not fit |
+| :--- | :--- |
+| `fields`, `watershed`, `stochastic_watershed` | [`fields_tiled`](time-series.md#fields_tiled) |
+| `apply_mmu_filter`, `mmu_sieve`, `apply_bayesian_filter`, `desawtooth_classes`, `smooth_segments`, `segment_variance`, `label_segments`, `sample_uncertainty`, `sample_confidence`, `polygonize`, `snic` | A smaller area (`zeit.load_raster(..., clip=)`), a coarser grid (`res=`), or tile by tile |
+| `eof`, `parts`, `emerging_hotspots`, `autocorrelation_range`, `estimate_enl`, `fdr` | The same; for `estimate_enl`, a `clip=` of the homogeneous area |
+
+A lazy cube of yours with one chunk for each date of the whole image gives the same results, but dask keeps each of those chunks until every block has been cut from it. Give Zeit the path, or open the cube with small chunks in `y` and `x` (`xr.open_zarr(path, chunks={"time": -1, "y": 256, "x": 256})`), so that each block reads only its part.
+
 ### `doctor` { .api }
 
 <!-- sig: zeit.doctor -->

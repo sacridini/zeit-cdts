@@ -5,27 +5,38 @@ excursions from class series.
 Each takes a ``DataArray`` (or a numpy array, or a raster path) and gives back the same
 kind, georeferencing and attributes kept.
 """
-from typing import Any
+from typing import Any, Optional
 
 import numpy as np
 from scipy import ndimage
 from scipy.ndimage import uniform_filter
 
+from ._memory import hold, margin_blocks
 from ._nodata import nodata_of
-from ._threads import resolve
+from ._threads import dask_options, resolve
 
 
-def _as_map(data: Any):
-    """(values, rebuild): the 2-D values of a map, and a function giving back a result like
-    the input (a DataArray with its coordinates, or a numpy array)."""
+def _as_map(data: Any, what: Optional[str] = None, per_value: int = 0, *, lazy: bool = False):
+    """(values, rebuild, da): the values of a map, and a function giving back a result like
+    the input (a DataArray with its coordinates, or a numpy array).
+
+    A lazy input, or a raster larger than the memory budget, keeps its dask ``values`` with ``lazy=True``;
+    otherwise it is loaded, after ``_memory.need`` says that ``what`` (which takes ``per_value`` bytes a value)
+    fits."""
     import os
 
     import xarray as xr
 
-    if isinstance(data, (str, os.PathLike)):
+    read = isinstance(data, (str, os.PathLike))
+    if read:
         from ._load import load_raster
 
-        data = load_raster(data, chunks=False)
+        data = load_raster(data)
+    if not (lazy and getattr(data, "chunks", None)):
+        if what is not None:
+            data = hold(data, what, per_value, loaded=read)
+        elif getattr(data, "chunks", None):
+            data = data.compute(**dask_options())
     if isinstance(data, xr.DataArray):
         template = data
 
@@ -34,17 +45,20 @@ def _as_map(data: Any):
             coords = {c: v for c, v in template.coords.items() if set(v.dims) <= set(dims)}
             out = xr.DataArray(values, dims=dims, coords=coords, name=template.name,
                                attrs=dict(template.attrs) if keep_attrs else {})
+            out.name = template.name    # xarray would take a dask array's own
             if "y" in dims and template.rio.crs is not None:
                 out = out.rio.write_crs(template.rio.crs)
             return out
 
-        return np.asarray(data.values), rebuild, data
-    return np.asarray(data), (lambda values, dims=None, keep_attrs=True: values), None
+        values = data.data if lazy and data.chunks else np.asarray(data.values)
+        return values, rebuild, data
+    values = data if lazy and getattr(data, "chunks", None) else np.asarray(data)
+    return values, (lambda values, dims=None, keep_attrs=True: values), None
 
 
 def _segments_array(segments: Any) -> np.ndarray:
     """Validate and convert a 2-D segment ID map to contiguous int32."""
-    seg_values, _, _ = _as_map(segments)
+    seg_values, _, _ = _as_map(segments, "a map of segments", 8)
     if seg_values.ndim != 2:
         raise ValueError(f"segments must be a 2-D array (y, x), got shape {seg_values.shape}")
     if np.issubdtype(seg_values.dtype, np.integer):
@@ -70,7 +84,7 @@ def _segments_array(segments: Any) -> np.ndarray:
 
 def _prepare_probs_segments(probs: Any, segments: Any, caller: str):
     """Validate 3-D class probabilities (class, y, x) and matching 2-D segments (y, x)."""
-    values, rebuild, da = _as_map(probs)
+    values, rebuild, da = _as_map(probs, f"zeit.{caller}", 12)
     if values.ndim != 3:
         raise ValueError(f"{caller} takes probabilities (class, y, x), got shape {values.shape}")
     if values.shape[0] == 0:
@@ -113,7 +127,7 @@ def apply_mmu_filter(data: Any, mmu_pixels: int = 11, *, nodata: Any = "auto") -
 
     Returns the filtered map, of the input's kind (a path gives a DataArray).
     """
-    values, rebuild, da = _as_map(data)
+    values, rebuild, da = _as_map(data, "zeit.apply_mmu_filter", 6)
     if values.ndim != 2:
         raise ValueError(f"apply_mmu_filter takes a single map (y, x), got shape {values.shape}")
     if nodata == "auto":
@@ -122,8 +136,15 @@ def apply_mmu_filter(data: Any, mmu_pixels: int = 11, *, nodata: Any = "auto") -
                                                     and np.isnan(values).any() else 0)
     empty = np.isnan(values) if (isinstance(nodata, float) and np.isnan(nodata)) else (values == nodata)
     labeled, num_features = ndimage.label(~empty)
-    sizes = ndimage.sum(~empty, labeled, range(num_features + 1))
-    remove = (sizes < mmu_pixels)[labeled] & ~empty
+    # a slab at a time: bincount and indexing copy the int32 labels to int64
+    flat, step = labeled.reshape(-1), max(1 << 20, num_features + 1)
+    sizes = np.zeros(num_features + 1, dtype=np.int64)
+    for i in range(0, flat.size, step):
+        sizes += np.bincount(flat[i:i + step], minlength=num_features + 1)
+    small, remove = sizes < mmu_pixels, np.empty(flat.size, dtype=bool)
+    for i in range(0, flat.size, step):
+        remove[i:i + step] = small[flat[i:i + step]]
+    remove = remove.reshape(labeled.shape) & ~empty
     filtered = np.copy(values)
     filtered[remove] = nodata
     return rebuild(filtered)
@@ -140,15 +161,16 @@ def _classes_in(values: np.ndarray, da, nodata: Any):
 
 
 def _classes_out(values: np.ndarray, dtype, nodata: Any) -> np.ndarray:
-    """The filtered classes back in the input's dtype, NoData where missing."""
+    """The filtered classes back in the input's dtype, NoData where missing. ``values`` (float64, the
+    core's result) is written over."""
     missing = np.isnan(values)
     if np.issubdtype(dtype, np.floating):
         out = values.astype(dtype)
         if nodata is not None:
             out[missing] = nodata
         return out
-    out = np.where(missing, 0 if nodata is None else nodata, values)
-    return out.astype(dtype)
+    values[missing] = 0 if nodata is None else nodata
+    return values.astype(dtype)
 
 
 def apply_majority_filter(image: Any, size: int = 3, *, iterations: int = 1, nodata: Any = "auto",
@@ -158,18 +180,27 @@ def apply_majority_filter(image: Any, size: int = 3, *, iterations: int = 1, nod
     them), ``iterations`` times or until nothing changes. NoData pixels stay and do not vote.
 
     image: a class map (``DataArray``, numpy array or raster path). Returns the same kind.
-    size: the window, odd (3 = 3 x 3).
+    size: the window, odd (3 = 3 x 3). A lazy map (or a raster larger than the memory budget) is
+        filtered block by block, with the same values, and stays lazy.
     iterations: how many times to apply it.
     nodata: ``"auto"`` (the map's NoData, NaN for floats), a number, or ``None``.
     """
     from ._core import postproc
 
-    values, rebuild, da = _as_map(image)
+    values, rebuild, da = _as_map(image, lazy=True)
     if values.ndim != 2:
         raise ValueError(f"apply_majority_filter takes a single map (y, x), got shape {values.shape}")
-    classes, nodata = _classes_in(values, da, nodata)
-    out = postproc.majority(classes, int(size), int(iterations), resolve(n_jobs))
-    return rebuild(_classes_out(out, values.dtype, nodata))
+
+    def run(block: np.ndarray) -> np.ndarray:
+        classes, missing = _classes_in(block, da, nodata)
+        out = postproc.majority(classes, int(size), int(iterations), resolve(n_jobs))
+        return _classes_out(out, block.dtype, missing)
+
+    if not hasattr(values, "dask"):
+        return rebuild(run(values))
+    postproc.majority(np.zeros((1, 1)), int(size), int(iterations), 1)    # a bad size is refused now
+    margin = int(size) // 2 * int(iterations)
+    return rebuild(margin_blocks(run, values, margin, dtype=values.dtype, per_pixel=4))
 
 
 def mmu_sieve(data: Any, min_size: int = 11, *, connectivity: int = 8, nodata: Any = "auto") -> Any:
@@ -191,7 +222,7 @@ def mmu_sieve(data: Any, min_size: int = 11, *, connectivity: int = 8, nodata: A
 
     if connectivity not in (4, 8):
         raise ValueError(f"connectivity must be 4 or 8, got {connectivity}")
-    values, rebuild, da = _as_map(data)
+    values, rebuild, da = _as_map(data, "zeit.mmu_sieve", 16)
     if values.ndim != 2:
         raise ValueError(f"mmu_sieve takes a single map (y, x), got shape {values.shape}")
     classes, nodata = _classes_in(values, da, nodata)
@@ -222,10 +253,18 @@ def smooth_probs(probs: Any, window_size: int = 9, neigh_fraction: float = 0.5,
     """
     from ._core import postproc
 
-    values, rebuild, _ = _as_map(probs)
+    values, rebuild, _ = _as_map(probs, lazy=True)
+    lazy = hasattr(values, "dask")
     if values.ndim != 3:
         raise ValueError(f"smooth_probs takes probabilities (class, y, x), got shape {values.shape}")
-    if np.nanmax(values) > 1 or np.nanmin(values) < 0:
+    if lazy:
+        import dask
+        import dask.array as da
+
+        low, high = dask.compute(da.nanmin(values), da.nanmax(values), **dask_options())
+    else:
+        low, high = np.nanmin(values), np.nanmax(values)
+    if high > 1 or low < 0:
         raise ValueError("probabilities must be in [0, 1] (divide integer ones by their scale, "
                          "e.g. 10000 for sits')")
     smooth = np.atleast_1d(np.asarray(smoothness, dtype=np.float64))
@@ -235,11 +274,19 @@ def smooth_probs(probs: Any, window_size: int = 9, neigh_fraction: float = 0.5,
         raise ValueError(f"one smoothness per class: {smooth.size} for {values.shape[0]} classes")
     if (smooth <= 0).any():
         raise ValueError("smoothness must be positive")
-    out = postproc.smooth_probs(values.astype(np.float64), int(window_size), np.ascontiguousarray(smooth),
-                                float(neigh_fraction), resolve(n_jobs))
-    if np.issubdtype(values.dtype, np.floating):
-        out = out.astype(values.dtype)
-    return rebuild(out)
+    smooth = np.ascontiguousarray(smooth)
+
+    def run(block: np.ndarray) -> np.ndarray:
+        out = postproc.smooth_probs(block.astype(np.float64), int(window_size), smooth, float(neigh_fraction),
+                                    resolve(n_jobs))
+        return out.astype(block.dtype) if np.issubdtype(block.dtype, np.floating) else out
+
+    if not lazy:
+        return rebuild(run(values))
+    run(np.zeros((values.shape[0], 1, 1), values.dtype))    # a bad window is refused now
+    dtype = values.dtype if np.issubdtype(values.dtype, np.floating) else np.float64
+    return rebuild(margin_blocks(run, values, int(window_size) // 2, dtype=dtype,
+                                 per_pixel=3 * values.shape[0]))
 
 
 def _validate_neigh_fraction(neigh_fraction: float) -> float:
@@ -387,7 +434,7 @@ def desawtooth_classes(data: Any, max_length: int = 1, *, nodata: Any = "auto", 
         order = data.dims
         out = desawtooth_classes(data.transpose("time", ...), max_length, nodata=nodata, n_jobs=n_jobs)
         return out.transpose(*order)
-    values, rebuild, da = _as_map(data)
+    values, rebuild, da = _as_map(data, "zeit.desawtooth_classes", 16)
     if values.ndim == 0:
         raise ValueError("desawtooth_classes takes a series or a cube (time, y, x)")
     classes, nodata = _classes_in(values, da, nodata)
@@ -408,7 +455,7 @@ def apply_bayesian_filter(probs: Any, window_size: int = 3) -> Any:
     Returns the winning class per pixel ``(y, x)``: its index (numpy), or, for a DataArray
     whose first dim has coordinates, the class itself. :func:`smooth_probs` is sits' smoothing.
     """
-    values, rebuild, da = _as_map(probs)
+    values, rebuild, da = _as_map(probs, "zeit.apply_bayesian_filter", 12)
     C, Y, X = values.shape
     smoothed_probs = np.zeros_like(values)
 
@@ -529,7 +576,7 @@ def sample_uncertainty(
     n_int, window_int, min_val, max_val, mode_str = _validate_sample_args(
         n, window, min_value, max_value, mode
     )
-    values, _, da = _as_map(score)
+    values, _, da = _as_map(score, "zeit.sample_uncertainty", 8)
     if values.ndim != 2:
         raise ValueError(f"sample_uncertainty takes a 2-D map (y, x), got shape {values.shape}")
     score_f64 = _to_float64_map(values, da)
@@ -578,7 +625,7 @@ def sample_confidence(
     n_int, window_int, min_val, max_val, _ = _validate_sample_args(
         n, window, min_value, max_value, "confidence"
     )
-    values, _, da = _as_map(probs)
+    values, _, da = _as_map(probs, "zeit.sample_confidence", 8)
     if values.ndim != 3:
         raise ValueError(f"sample_confidence takes probabilities (class, y, x), got shape {values.shape}")
     if values.shape[0] == 0:

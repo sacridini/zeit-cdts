@@ -9,6 +9,7 @@ the pixels (what counting significant pixels does not), by GLS on random partiti
 pixels (PARTS).
 """
 
+import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Union
 
@@ -16,6 +17,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from . import _memory
 from ._series_api import _as_dask, _metrics_dataset, _series_cube
 from ._threads import resolve
 from ._time import fractional_years
@@ -239,11 +241,11 @@ def parts(data: Any, *, trend: Optional[xr.Dataset] = None, response: str = "slo
     from . import _core
 
     refuse(data, "zeit.parts")
-    cube, pixel = _series_cube(data, dates=dates, band=band, chunks=False, need_dates=(time == "year"),
+    cube, pixel = _series_cube(data, dates=dates, band=band, chunks=None, need_dates=(time == "year"),
                                nodata=nodata)
+    cube = _memory.hold(cube, "zeit.parts", 16, loaded=isinstance(data, (str, os.PathLike, list, tuple)))
     if pixel:
         raise ValueError("zeit.parts tests a region: give a (time, y, x) cube")
-    cube = cube.compute() if cube.chunks is not None else cube
     jobs = resolve(n_jobs)
     design_t, names = _design(cube, time, harmonics, period)
     if trend is None:

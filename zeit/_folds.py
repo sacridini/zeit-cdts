@@ -12,6 +12,7 @@ choose a model and calibrate its area of applicability
 (``zeit.autocorrelation_range``: a semivariogram fitted to a sample of pixels, in the core).
 """
 
+import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -534,8 +535,10 @@ def autocorrelation_range(data: Any, *, sample: int = 5000, cutoff: Optional[flo
     """
     from ._classify_api import features
     from ._core import variogram as core
+    from ._memory import hold
 
-    feats = features(data)
+    feats = hold(features(data), "zeit.autocorrelation_range", 12,
+                 loaded=isinstance(data, (str, os.PathLike, list, tuple)))
     ny, nx = feats.sizes["y"], feats.sizes["x"]
     xs = np.asarray(feats.x.values, dtype=np.float64)
     ys = np.asarray(feats.y.values, dtype=np.float64)

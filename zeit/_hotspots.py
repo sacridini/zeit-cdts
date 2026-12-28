@@ -3,6 +3,7 @@
 pixel's Gi*, each pixel classified into ESRI's seventeen patterns. The engine is ``_core.hotspots``, in Rust.
 """
 
+import os
 from typing import Any, Union
 
 import numpy as np
@@ -10,6 +11,7 @@ import pandas as pd
 import xarray as xr
 
 from ._load import sorted_by_time
+from ._memory import hold
 from ._series_api import _series_cube
 from ._threads import resolve
 
@@ -111,7 +113,8 @@ def emerging_hotspots(
         raise ValueError(f"trend must be one of {sorted(TRENDS)}, got {trend!r}")
     if int(radius) < 1 or int(lag) < 0:
         raise ValueError(f"radius must be at least 1 and lag at least 0, got {radius!r}, {lag!r}")
-    cube, pixel = _series_cube(data, dates=None, band=band, chunks=False, need_dates=False, nodata=nodata)
+    cube, pixel = _series_cube(data, dates=None, band=band, chunks=None, need_dates=False, nodata=nodata)
+    cube = hold(cube, "zeit.emerging_hotspots", 20, loaded=isinstance(data, (str, os.PathLike, list, tuple)))
     if pixel:
         raise ValueError("emerging_hotspots needs a map at each date (its neighbourhoods), not one pixel's series")
     cube = sorted_by_time(cube).transpose("time", "y", "x")

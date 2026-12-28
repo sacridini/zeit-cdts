@@ -10,10 +10,11 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from . import _memory
 from ._eof import _crs_of, days_of
 from ._load import sorted_by_time
 from ._series_api import _series_cube
-from ._threads import resolve
+from ._threads import dask_options, resolve
 
 _ANOMALY = {"none": None, "mean": "mean", "month": "month", "harmonic": "harmonic"}
 _MATCH = {"exact": "exact", "nearest": "nearest", "month": "month", "same_month": "month", "year": "year",
@@ -50,6 +51,7 @@ def fdr(p: Any, alpha: float = 0.10) -> Tuple[np.ndarray, float, np.ndarray]:
     """
     from . import _core
 
+    p = _memory.hold(p, "zeit.fdr", 9)
     arr = np.asarray(p, dtype=np.float64)
     q, star = _core.correlation.fdr(np.ascontiguousarray(arr.reshape(-1)), float(alpha))
     sig = np.isfinite(q) & (q <= alpha)
@@ -91,7 +93,8 @@ def _anomalies(values: np.ndarray, days: np.ndarray, anomaly: Optional[str], job
 
 
 def _driver(y: Any, x_cube: xr.DataArray, nodata: Any):
-    """y as (time, y, x) on x's grid, or a series: (values (T,) or (T, N), time index, is_series)."""
+    """y as (time, y, x) on x's grid, or a series: (values (T,) or (T, N), time index, is_series). With a lazy
+    ``x_cube`` a map series is its lazy ``(time, y, x)``."""
     nt, ny, nx = x_cube.shape
     if isinstance(y, pd.Series):
         if not isinstance(y.index, pd.DatetimeIndex):
@@ -101,13 +104,18 @@ def _driver(y: Any, x_cube: xr.DataArray, nodata: Any):
         if "time" not in y.coords:
             raise ValueError("a 1-D y needs a time coordinate")
         return np.asarray(y.values, dtype=np.float64), y.time.values, True
-    cube, pixel = _series_cube(y, dates=None, band=None, chunks=False, need_dates=True, nodata=nodata)
+    lazy = x_cube.chunks is not None
+    cube, pixel = _series_cube(y, dates=None, band=None, chunks=None if lazy else False, need_dates=True,
+                               nodata=nodata)
     if pixel:
         return cube.values.reshape(-1).astype(np.float64), cube.time.values, True
     cube = sorted_by_time(cube).transpose("time", "y", "x")
     if cube.shape[1:] != (ny, nx):
         raise ValueError(f"y is on a grid of {cube.shape[1:]} pixels, x on {(ny, nx)}: put y on x's grid first "
                          "(zeit.load_raster(..., like=x) or reproject)")
+    if lazy:
+        data = cube.data if cube.chunks is not None else cube.chunk({"y": ny, "x": nx}).data
+        return data.astype(np.float64), cube.time.values, False
     return np.asarray(cube.values, dtype=np.float64).reshape(cube.shape[0], ny * nx), cube.time.values, False
 
 
@@ -120,6 +128,47 @@ def _monthly(values: np.ndarray, days: np.ndarray, first: int, count: int) -> np
     out = np.full((count, v2.shape[1]), np.nan)
     out[months - 1970 * 12 - first] = means      # the core counts months as year * 12 + month - 1
     return out
+
+
+_PER_LAG, _PER_PIXEL = ("r", "p", "n", "n_eff"), ("best_r", "best_lag", "best_p")
+
+
+def _lazy_lags(x: Any, y: Any, series: bool, driver: Any, correlate: Any, nl: int, alpha_fdr: float, n_jobs: int):
+    """The maps of ``correlate`` of a lazy cube, block by block, and the false discovery rate: ``q`` and
+    ``significant`` test all the pixels together, so a first pass computes ``best_p`` of them all (8 bytes a
+    pixel); the lazy maps are computed again when they are read."""
+    import dask
+    import dask.array as da
+
+    x = _memory.whole_series(x)
+    nt, ny, nx = x.shape
+    layers = len(_PER_LAG) * nl + len(_PER_PIXEL)
+    types = {k: v.dtype for k, v in correlate(np.full((nt, 1), np.nan), driver(np.full(
+        (y.shape[0],) + (() if series else (1, 1)), np.nan), 1), 1).items() if k in _PER_LAG + _PER_PIXEL}
+
+    def block(xb: np.ndarray, yb: Any = None) -> np.ndarray:
+        rows, cols = xb.shape[-2:]
+        jobs = resolve(n_jobs)
+        r = correlate(np.ascontiguousarray(xb, dtype=np.float64).reshape(nt, rows * cols),
+                      driver(y if series else np.asarray(yb), jobs), jobs)
+        stack = [np.asarray(r[k], dtype=np.float64).reshape(nl, rows, cols) for k in _PER_LAG]
+        stack += [np.asarray(r[k], dtype=np.float64).reshape(1, rows, cols) for k in _PER_PIXEL]
+        return np.concatenate(stack)
+
+    args = [x, "tij"]
+    if not series:
+        args += [y.rechunk({0: -1, 1: x.chunks[1], 2: x.chunks[2]}), "sij"]
+    out = da.blockwise(block, "kij", *args, new_axes={"k": layers}, dtype=np.float64,
+                       meta=np.empty((0, 0, 0), np.float64), concatenate=True)
+    best_p = np.asarray(out[-1].compute(**dask_options()))
+    q, star, sig = fdr(best_p, alpha_fdr)
+    r = {}
+    for i, k in enumerate(_PER_LAG):
+        r[k] = out[i * nl:(i + 1) * nl].astype(types[k])
+    for i, k in enumerate(_PER_PIXEL):
+        r[k] = out[len(_PER_LAG) * nl + i].astype(types[k])
+    chunks = x.chunks[1:]
+    return r, da.from_array(q, chunks=chunks), star, da.from_array(sig, chunks=chunks)
 
 
 def lagged_correlation(
@@ -194,6 +243,9 @@ def lagged_correlation(
           ``q`` (the false discovery rate adjusted p) and ``significant`` (``q <= alpha_fdr``), each ``(y, x)``;
         - attribute ``p_threshold``: the p-value up to which ``best_p`` is significant.
 
+        Of a lazy cube (or a raster larger than the memory budget) the maps are lazy and computed block by block;
+        the call makes one pass over the data, as the false discovery rate tests all the pixels together.
+
     Examples
     --------
     >>> ndvi = zeit.load_raster("ndvi_16d.tif")
@@ -226,10 +278,10 @@ def lagged_correlation(
     if not 0.0 < float(alpha_fdr) < 1.0:
         raise ValueError(f"alpha_fdr must be in (0, 1), got {alpha_fdr!r}")
     jobs = resolve(n_jobs)
-    cube, _ = _series_cube(x, dates=None, band=band, chunks=False, need_dates=True, nodata=nodata)
+    cube, _ = _series_cube(x, dates=None, band=band, chunks=None, need_dates=True, nodata=nodata)
     cube = sorted_by_time(cube).transpose("time", "y", "x")
     nt, ny, nx = cube.shape
-    xv = np.ascontiguousarray(np.asarray(cube.values, dtype=np.float64)).reshape(nt, ny * nx)
+    lazy = cube.chunks is not None
     xd = days_of(cube.time.values)
     yv, ytime, series = _driver(y, cube, nodata)
     yd = days_of(ytime)
@@ -239,31 +291,44 @@ def lagged_correlation(
     if len(yd) != yv.shape[0]:
         raise ValueError(f"y has {len(yd)} dates for {yv.shape[0]} values")
     an = _ANOMALY[anomaly]
-    y2 = yv.reshape(len(yd), -1)
 
+    # the dates of the pairs, the same for every pixel
     if step == "month":
         mx, my = _month_grid(xd), _month_grid(yd)
         first, last = int(min(mx.min(), my.min())), int(max(mx.max(), my.max()))
         count = last - first + 1
         mid = _mid_month(np.arange(first, last + 1))
-        xs = _anomalies(_monthly(xv, xd, first, count), mid, an, jobs)
-        ys = _anomalies(_monthly(y2, yd, first, count), mid, an, jobs)
         rows = np.arange(count)
         index = np.array([np.where((rows - k >= 0) & (rows - k < count), rows - k, -1) for k in lag_list],
                          dtype=np.int32)
         used = count
     else:
         tol = _days_of_tolerance(tolerance) if match == "nearest" else 0.0
-        xs = _anomalies(xv, xd, an, jobs)
-        ys = _anomalies(np.ascontiguousarray(y2), yd, an, jobs)
         index = _core.correlation.match_index(xd, yd, lag_list, matching=_MATCH[match], tolerance=float(tol),
                                               unit="steps")
         used = nt
-    y_arg = np.ascontiguousarray(ys.reshape(-1)) if series else np.ascontiguousarray(ys)
-    r = _core.correlation.lagged(np.ascontiguousarray(xs), y_arg, np.ascontiguousarray(index), method=method,
-                                 min_pairs=int(min_pairs), effective_n=bool(effective_n), best=best,
-                                 sidak=bool(sidak), n_jobs=jobs)
-    q, star, sig = fdr(r["best_p"], alpha_fdr)
+
+    def prepare(values: np.ndarray, days: np.ndarray, threads: int) -> np.ndarray:
+        if step == "month":
+            return _anomalies(_monthly(values, days, first, count), mid, an, threads)
+        return _anomalies(np.ascontiguousarray(values), days, an, threads)
+
+    def driver(values: np.ndarray, threads: int) -> np.ndarray:
+        ys = prepare(values.reshape(len(yd), -1), yd, threads)
+        return np.ascontiguousarray(ys.reshape(-1)) if series else np.ascontiguousarray(ys)
+
+    def correlate(xv: np.ndarray, y_arg: np.ndarray, threads: int) -> dict:
+        xs = prepare(xv, xd, threads)
+        return _core.correlation.lagged(np.ascontiguousarray(xs), y_arg, np.ascontiguousarray(index), method=method,
+                                        min_pairs=int(min_pairs), effective_n=bool(effective_n), best=best,
+                                        sidak=bool(sidak), n_jobs=threads)
+
+    if not lazy:
+        xv = np.ascontiguousarray(np.asarray(cube.values, dtype=np.float64)).reshape(nt, ny * nx)
+        r = correlate(xv, driver(yv, jobs), jobs)
+        q, star, sig = fdr(r["best_p"], alpha_fdr)
+    else:
+        r, q, star, sig = _lazy_lags(cube.data, yv, series, driver, correlate, len(lag_list), alpha_fdr, n_jobs)
     nl = len(lag_list)
     coords = {c: cube.coords[c] for c in ("y", "x") if c in cube.coords}
     coords["lag"] = np.asarray(lag_list)

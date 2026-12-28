@@ -8,6 +8,7 @@ approximations of Conradsen, Skriver and Nielsen (2024, IEEE JSTARS 17:16359-163
 the Loewner order of the difference of the backscatter (Nielsen, Skriver and Conradsen 2019).
 """
 
+import os
 import warnings
 from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
@@ -335,7 +336,7 @@ def estimate_enl(
     dict
         ``{"enl": {band: median over the dates}, "per_date": {band: [one per date]}, "n_pixels": count}``.
     """
-    cube = ch.to_cube(data, "zeit.estimate_enl", chunks=False)
+    cube = ch.to_cube(data, "zeit.estimate_enl", chunks=None)
     if "time" not in cube.dims:
         cube = cube.expand_dims(time=[0])
     cube = cube.transpose("time", "band", "y", "x")
@@ -351,6 +352,7 @@ def estimate_enl(
         mask = np.asarray(region, dtype=bool)
         if mask.shape != (cube.sizes["y"], cube.sizes["x"]):
             raise ValueError(f"region= mask must be {(cube.sizes['y'], cube.sizes['x'])}, got {mask.shape}")
+    values = _memory.hold(values, "zeit.estimate_enl", 8, loaded=isinstance(data, (str, os.PathLike, list, tuple)))
     sel = np.asarray(values.values, dtype=np.float64)[..., mask]
     names = [str(cube.band.values[i]) for i in pos]
     per: Dict[str, list] = {}

@@ -176,13 +176,15 @@ def aoa(data: Any, train: Any = None, *, model: Any = None, weights: Any = None,
     Returns, for a map, an ``xarray.Dataset`` georeferenced as the data: ``DI (y, x)``; ``AOA (y, x)``, 1 inside,
     0 outside, 255 where a feature is missing; ``LPD (y, x)`` with ``lpd=True``; its ``threshold`` and
     ``mean_distance`` in the attributes. For a table: a DataFrame of ``DI``, ``AOA`` (NaN where missing) and
-    ``LPD``. The DI equals CAST 1.0.4's to 1e-13, with either distance.
+    ``LPD``. The DI equals CAST 1.0.4's to 1e-13, with either distance. The maps of a lazy cube (or of a raster
+    larger than the memory budget) are computed block by block and stay lazy.
     """
     import pandas as pd
 
     td = train if isinstance(train, TrainDI) else train_di(train, model=model, weights=weights, folds=folds,
                                                             distance=distance, n_jobs=n_jobs)
     from ._core import aoa as core
+    from ._memory import margin_blocks
 
     def run(values: np.ndarray):
         d, l = core.di(np.ascontiguousarray(values, dtype=np.float64), td.center, td.scale, td.weight, td.train,
@@ -218,11 +220,21 @@ def aoa(data: Any, train: Any = None, *, model: Any = None, weights: Any = None,
             raise ValueError(f"the data lack features of the training: {missing[:5]}")
         feats = feats.sel(feature=td.features)
     p, ny, nx = feats.shape
-    values = np.asarray(feats.values, dtype=np.float64).reshape(p, -1).T
-    d, l = run(values)
+    if feats.chunks is not None:
+        import dask.array as xp
+
+        def block(b: np.ndarray) -> np.ndarray:
+            d, l = run(np.asarray(b, dtype=np.float64).reshape(p, -1).T)
+            return np.stack([d] + ([l] if lpd else [])).astype(np.float64).reshape((-1,) + b.shape[1:])
+
+        out = margin_blocks(block, feats.data, 0, dtype=np.float64, lead=(2 if lpd else 1,))
+        d, l = out[0], (out[1] if lpd else None)
+    else:
+        xp = np
+        d, l = run(np.asarray(feats.values, dtype=np.float64).reshape(p, -1).T)
     coords = {c: feats.coords[c] for c in ("y", "x", "spatial_ref") if c in feats.coords}
     di_map = d.reshape(ny, nx).astype(np.float32)
-    inside = np.where(np.isnan(d), 255, d <= td.threshold).astype(np.uint8).reshape(ny, nx)
+    inside = xp.where(xp.isnan(d), 255, d <= td.threshold).astype(np.uint8).reshape(ny, nx)
     variables = {
         "DI": xr.DataArray(di_map, dims=("y", "x"), attrs={"long_name": "dissimilarity index"}),
         "AOA": xr.DataArray(inside, dims=("y", "x"),
@@ -230,7 +242,7 @@ def aoa(data: Any, train: Any = None, *, model: Any = None, weights: Any = None,
                                    "flag_meanings": "outside inside"}),
     }
     if l is not None:
-        variables["LPD"] = xr.DataArray(np.where(np.isnan(d), np.nan, l).reshape(ny, nx).astype(np.float32),
+        variables["LPD"] = xr.DataArray(xp.where(xp.isnan(d), np.nan, l).reshape(ny, nx).astype(np.float32),
                                         dims=("y", "x"), attrs={"long_name": "local point density"})
     ds = xr.Dataset(variables, coords=coords, attrs=attrs)
     if feats.rio.crs is not None:

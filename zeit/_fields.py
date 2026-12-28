@@ -7,12 +7,15 @@ that grows those labels. The building blocks (``zeit._fields_core``) are equal v
 scikit-image / scipy; this module only orchestrates them and keeps the georeferencing.
 """
 
+import os
 from typing import Any, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import xarray as xr
 
 from . import _fields_core as _fc
+from . import _stream
+from ._memory import hold, margin_blocks
 
 #: Sobel's smoothing and edge weights, as ``skimage.filters.sobel`` (normalised: weights sum to 1).
 _SOBEL_EDGE = np.array([1.0, 0.0, -1.0])
@@ -35,11 +38,11 @@ _DEFAULTS = dict(
 # --------------------------------------------------------------------------------------
 # Inputs and outputs
 # --------------------------------------------------------------------------------------
-def _as_cube(data: Any) -> xr.DataArray:
+def _as_cube(data: Any, *, lazy: bool = False) -> xr.DataArray:
     """``data`` as a DataArray with ``y`` and ``x`` dims (arrays: 2-D (y, x), 3-D (band, y, x), 4-D
-    (time, band, y, x))."""
+    (time, band, y, x)). ``lazy``: a lazy cube, or a raster larger than the memory budget, stays lazy."""
     if isinstance(data, xr.DataArray):
-        cube = data.compute()
+        cube = data if lazy else data.compute()
     elif isinstance(data, np.ndarray):
         dims = {2: ("y", "x"), 3: ("band", "y", "x"), 4: ("time", "band", "y", "x")}.get(data.ndim)
         if dims is None:
@@ -48,7 +51,7 @@ def _as_cube(data: Any) -> xr.DataArray:
     else:
         from ._load import load_raster
 
-        cube = load_raster(data, chunks=False)
+        cube = load_raster(data, chunks=None if lazy else False)
     if "y" not in cube.dims or "x" not in cube.dims:
         raise ValueError(f"expected y and x dims, got {cube.dims}")
     return cube
@@ -102,8 +105,9 @@ def _spatial_coords(template: Optional[xr.DataArray]) -> dict:
 
 def _wrap(values: np.ndarray, template: Optional[xr.DataArray], name: Optional[str] = None,
           attrs: Optional[dict] = None) -> xr.DataArray:
-    return xr.DataArray(values, dims=("y", "x"), coords=_spatial_coords(template), name=name,
-                        attrs=attrs or {})
+    out = xr.DataArray(values, dims=("y", "x"), coords=_spatial_coords(template), attrs=attrs or {})
+    out.name = name    # xarray would take a dask array's own
+    return out
 
 
 def _template(*candidates: Any) -> Optional[xr.DataArray]:
@@ -114,9 +118,13 @@ def _template(*candidates: Any) -> Optional[xr.DataArray]:
     return None
 
 
-def _array2d(a: Any, what: str, dtype=None) -> np.ndarray:
+_TILED = "use zeit.fields_tiled, which works by tiles"
+
+
+def _array2d(a: Any, what: str, dtype=None, held: int = 1) -> np.ndarray:
+    """``held``: the bytes a value that the function which takes this array needs (``_memory.hold``)."""
     if isinstance(a, xr.DataArray):
-        a = a.compute()
+        a = hold(a, what, held)
         if "y" in a.dims and "x" in a.dims:
             a = a.transpose(..., "y", "x")
         a = a.values
@@ -233,6 +241,35 @@ def _gradient_of(cube: xr.DataArray, method: str, combine: str, stats: Any = Non
     raise ValueError(f"unknown gradient method {method!r}: use 'tophat', 'sobel' or 'multitemporal'")
 
 
+def _lazy_gradient(cube: xr.DataArray, method: str, combine: str) -> Any:
+    """``_gradient_of`` a lazy cube, block by block: the statistics of the whole image first, then each block
+    with the margin its filters reach."""
+    if method in ("tophat", "sobel"):
+        image, features = _layers(cube)
+        if features or image.dtype.kind not in "iuf":
+            _image2d(cube.isel(y=slice(1), x=slice(1)), f"gradient={method!r}")    # its error
+        arr = image.data
+        n, bounds = _stream.percentiles(arr, (2, 98))
+        if n != arr.size:
+            raise ValueError("the image has NaN or infinite values: mask or fill them first")
+        dims, margin = ("y", "x"), 3 if method == "tophat" else 1    # black tophat (2) and dilation; Sobel
+        stats: Any = (bounds[0], bounds[1])
+    elif method == "multitemporal":
+        image, features = _layers(cube)
+        arr = image.data.astype(np.float64).reshape((-1,) + image.shape[-2:])
+        stats, dims, margin = _stream.mean_std(arr), ("layer", "y", "x"), 1
+    else:
+        _gradient_of(cube, method, combine)    # its error
+
+    def run(block: np.ndarray) -> np.ndarray:
+        return _gradient_of(xr.DataArray(block, dims=dims), method, combine, stats)
+
+    probe = np.zeros(arr.shape[:-2] + (3, 3), arr.dtype)
+    if method == "multitemporal":
+        probe = np.zeros((arr.shape[0], 3, 3))
+    return margin_blocks(run, arr, margin, dtype=run(probe).dtype, lead=())
+
+
 def edge_gradient(
     data: Any,
     method: str = "tophat",
@@ -270,7 +307,8 @@ def edge_gradient(
     Returns
     -------
     xarray.DataArray
-        ``(y, x)`` float, with the coordinates and CRS of the input.
+        ``(y, x)`` float, with the coordinates and CRS of the input. Of a lazy cube, computed block by block
+        (after a pass for the whole image's percentiles or statistics) and lazy.
 
     Examples
     --------
@@ -278,8 +316,9 @@ def edge_gradient(
     >>> grad = zeit.edge_gradient(swir)                                       # the notebook's
     >>> grad = zeit.edge_gradient(cube, "multitemporal", combine="max")      # (time, band, y, x)
     """
-    cube = _select(_as_cube(data), band, time)
-    grad = _gradient_of(cube, method, combine)
+    cube = _select(_as_cube(data, lazy=True), band, time)
+    lazy = cube.chunks is not None
+    grad = _lazy_gradient(cube, method, combine) if lazy else _gradient_of(cube, method, combine)
     return _wrap(grad, _template(data if isinstance(data, xr.DataArray) else None, cube), "gradient",
                  {"long_name": f"edge gradient ({method})"})
 
@@ -312,7 +351,7 @@ def watershed(
     xarray.DataArray
         ``(y, x)`` int32 labels, with the coordinates of ``elevation`` (or of ``markers``).
     """
-    el = _array2d(elevation, "elevation")
+    el = _array2d(elevation, "elevation", held=16)
     mk = _array2d(markers, "markers")
     m = None if mask is None else _array2d(mask, "mask").astype(bool)
     out = _fc.watershed(el, mk, connectivity=connectivity, mask=m)
@@ -496,7 +535,7 @@ def stochastic_watershed(
     >>> prob = zeit.stochastic_watershed(grad, realizations=200, markers=1000, random_state=0)
     >>> exact = zeit.stochastic_watershed(grad, method="exact", markers=1000)
     """
-    grad = _array2d(gradient, "gradient", np.float64)
+    grad = _array2d(gradient, "gradient", np.float64, held=16)
     m = None if mask is None else _array2d(mask, "mask").astype(bool)
     if m is not None and m.shape != grad.shape:
         raise ValueError("mask must have the shape of gradient")
@@ -702,7 +741,8 @@ def fields(
     if marker_density is not None and markers is not None:
         raise ValueError("give markers or marker_density, not both")
 
-    cube = _select(_as_cube(data), band, time)
+    cube = _select(_as_cube(data, lazy=True), band, time)
+    cube = hold(cube, "zeit.fields", 8, _TILED, per_pixel=16, loaded=isinstance(data, (str, os.PathLike, list, tuple)))
     cube, features = _layers(cube)
     single = not features
     if final is None:

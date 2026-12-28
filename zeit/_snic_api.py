@@ -1,5 +1,6 @@
 """``zeit.snic``: SNIC superpixels of an image or a cube, georeferenced, one call."""
 
+import os
 from typing import Any, Optional, Tuple, Union
 
 import numpy as np
@@ -71,6 +72,7 @@ def snic(
     """
     from ._load import load_raster
     from ._lt import _missing_values
+    from ._memory import hold
     from .segmentation import run_snic
 
     if isinstance(data, np.ndarray):
@@ -79,9 +81,9 @@ def snic(
             raise ValueError(f"snic takes 2-D to 4-D arrays, got shape {data.shape}")
         cube = xr.DataArray(data, dims=dims)
     elif isinstance(data, xr.DataArray):
-        cube = data.compute()  # SNIC segments the whole image at once; no dates needed
+        cube = hold(data, "zeit.snic", 8)  # SNIC segments the whole image at once; no dates needed
     else:
-        cube = load_raster(data, chunks=False)
+        cube = hold(load_raster(data), "zeit.snic", 8, loaded=True)
     if "y" not in cube.dims or "x" not in cube.dims:
         raise ValueError(f"snic needs y and x dims, got {cube.dims}")
     features = [d for d in cube.dims if d not in ("y", "x")]

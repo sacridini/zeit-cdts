@@ -6575,6 +6575,16 @@ zeit.save_raster(zeit.landtrendr(nbr), "lt")     # calcula e grava bloco a bloco
   - Se o usuário chamar `.compute()` no resultado, o dask usa todos os processadores; o que o Zeit calcula usa as threads do Zeit.
 - **38c, as funções que leem tudo.** Separar as que leem amostra ou resumo das que carregam o cubo; por tiles com margem onde o resultado é o
   mesmo, e um erro claro, com o tamanho e a saída, onde a imagem inteira é mesmo necessária.
+  **Feita** (2026-12-28). As funções principais por pixel já seguravam pouco (`coded` e `twdtw` inclusive: o `coded` lê tudo na chamada, mas segura 7%).
+  - Passaram a blocos, com os mesmos bits: `apply_majority_filter` (de 19 vezes o mapa para 0,6), `buffer_mask`, `smooth_probs`, `edge_gradient`,
+    `texture`, `aoa` e `lagged_correlation`. Percentis e médias do mapa inteiro saem de passadas por blocos (`zeit/_stream.py`).
+  - Precisam da imagem inteira, e agora dizem antes quanto pedem e quanto há livre (`MemoryError`): `snic`, `fields` (indica o `fields_tiled`),
+    `watershed`, `polygonize`, `mmu_sieve` (de 19 para 11 vezes), `apply_mmu_filter` (de 23 para 9), `eof`, `parts`, `fdr`, `emerging_hotspots`... O
+    `emerging_hotspots` iria a faixas se o núcleo em Rust aceitasse a média e o desvio de fora.
+  - Tempo só do cálculo, em memória e em blocos de 1024 (8 threads): maioria 0,76 e 0,47 s; `smooth_probs` 2,1 e 2,0; `edge_gradient` 0,42 e 0,70;
+    `texture` 5,8 e 5,9. Dentro do bloco, `n_jobs` é o de sempre: com 1 thread por bloco todos dividiam o mesmo pool de uma thread (35 s na `texture`).
+  - Do arquivo ao resultado gravado, no cubo da 38a: Mann-Kendall 30 s em memória e 22 s automático com 1 GB; LandTrendr 28 e 24 s.
+  - Um cubo lazy do usuário com uma imagem inteira por data não tem solução do lado do Zeit (o recorte precisa ser parte da leitura): documentado.
 - **38d, não calcular duas vezes.** Um resultado lazy usado em vários produtos (gravar, extrair eventos, plotar) é recalculado a cada uso: guardar em
   disco o que é caro, na pasta de cache, e limpar depois.
 

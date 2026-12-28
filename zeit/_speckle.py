@@ -14,6 +14,7 @@ import rioxarray  # noqa: F401 - registers the .rio accessor
 import xarray as xr
 
 from . import _change as ch
+from ._memory import at_least
 from ._radar import probe_median
 
 METHODS = ("quegan", "lee", "refined_lee")
@@ -30,29 +31,13 @@ def _block(arr: np.ndarray, method: str, window: int, enl: Optional[float], miss
                                           [float(v) for v in missing], int(threads)))
 
 
-def _at_least(chunks: Sequence[int], size: int) -> tuple:
-    """`chunks` with the neighbours joined until each has at least `size` (or there is only one)."""
-    out, acc = [], 0
-    for c in chunks:
-        acc += c
-        if acc >= size:
-            out.append(acc)
-            acc = 0
-    if acc:
-        if out:
-            out[-1] += acc
-        else:
-            out.append(acc)
-    return tuple(out)
-
-
 def _lazy(arr, method: str, window: int, enl: Optional[float], missing: Sequence[float]):
     """``_block`` over a dask ``(time, band, y, x)`` array, each block with a halo of half a window in y and x."""
     import dask.array as da
 
     r = window // 2
     work = arr.rechunk({0: -1}) if method == "quegan" else arr
-    y, x = _at_least(work.chunks[2], r), _at_least(work.chunks[3], r)
+    y, x = at_least(work.chunks[2], r), at_least(work.chunks[3], r)
     if (y, x) != work.chunks[2:]:
         work = work.rechunk({2: y, 3: x})
     fn = functools.partial(_block, method=method, window=window, enl=enl, missing=tuple(missing), threads=1)

@@ -409,7 +409,8 @@ def buffer_mask(
     Boolean, as ``mask``.
     """
     from . import _core
-    from ._threads import resolve
+    from ._memory import margin_blocks
+    from ._threads import dask_options, resolve
 
     if units not in ("m", "px"):
         raise ValueError(f"units must be 'm' or 'px', got {units!r}")
@@ -422,9 +423,21 @@ def buffer_mask(
     else:
         r = int(np.float32(distance) / _resolution_of(mask, resolution))
     is_da = isinstance(mask, xr.DataArray)
-    values = np.asarray(mask.values if is_da else mask)
+    lazy = bool(getattr(mask, "chunks", None))
+    values = (mask.data if is_da else mask) if lazy else np.asarray(mask.values if is_da else mask)
     if values.dtype != bool:
-        if values.dtype.kind not in "iuf" or not np.isin(values[np.isfinite(values)], (0, 1)).all():
+        def binary(v: np.ndarray) -> bool:
+            return bool(np.isin(v[np.isfinite(v)], (0, 1)).all())
+
+        ok = values.dtype.kind in "iuf"
+        if ok and lazy:
+            import dask
+
+            tasks = [dask.delayed(binary)(b) for b in values.to_delayed().ravel()]
+            ok = all(dask.compute(*tasks, **dask_options()))
+        elif ok:
+            ok = binary(values)
+        if not ok:
             raise ValueError("mask must be boolean (or 0/1)")
         values = values != 0
     if values.ndim not in (2, 3):
@@ -433,11 +446,16 @@ def buffer_mask(
         raise ValueError("mask has an unexpected shape")
     if is_da and mask.dims[-2:] != ("y", "x"):
         raise ValueError(f"a DataArray mask needs the dimensions (..., y, x), got {mask.dims}")
-    threads = resolve(n_jobs)
-    if values.ndim == 3:
-        out = _core.parallax.buffer_cube(np.ascontiguousarray(values), r, bool(force), threads)
+    kernel = _core.parallax.buffer_cube if values.ndim == 3 else _core.parallax.buffer_batch
+
+    def run(block: np.ndarray) -> np.ndarray:
+        return kernel(np.ascontiguousarray(block), r, bool(force), resolve(n_jobs))
+
+    if lazy:
+        # with FORCE's borders a pixel is drawn only if it is r from the edge, its disc reaches r further
+        out = margin_blocks(run, values, r * (2 if force else 1), dtype=bool)
     else:
-        out = _core.parallax.buffer_batch(np.ascontiguousarray(values), r, bool(force), threads)
+        out = run(values)
     if not is_da:
         return out
     result = mask.copy(data=out)

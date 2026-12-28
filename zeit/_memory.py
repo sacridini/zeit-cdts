@@ -11,12 +11,17 @@ container (cgroup v2 and v1) or of the Slurm job (``SLURM_MEM_PER_NODE``, ``SLUR
 A block holds every date and band of a square of pixels, because the algorithms need the
 whole series. Its side is chosen so that the blocks dask runs at once fit in the budget, and
 so that it lines up with the blocks of the file.
+
+Functions of a window work on blocks with a margin of their neighbours (``margin_blocks``); those which need
+the whole image load a lazy cube after ``need`` says it fits the free memory (``hold``).
 """
 import math
 import os
 import re
 from pathlib import Path
-from typing import Any, NamedTuple, Optional, Tuple
+from typing import Any, Callable, NamedTuple, Optional, Sequence, Tuple
+
+import numpy as np
 
 # What `variable` is when `zeit config memory` gave the budget.
 CONFIG = "zeit config memory"
@@ -230,11 +235,12 @@ def _pieces(chunks: Tuple[int, ...], size: int) -> Tuple[int, ...]:
     return tuple(n for c in chunks for n in [size] * (c // size) + ([c % size] if c % size else []))
 
 
-def whole_series(arr: Any, dims: Any = (0,)) -> Any:
+def whole_series(arr: Any, dims: Any = (0,), per_pixel: int = 0) -> Any:
     """A lazy ``(..., y, x)`` cube with ``dims`` in one chunk each, and its blocks in ``y`` and ``x`` cut
     only when one, with all those values, does not fit the budget (a cube with a chunk per date of the
     whole image would become one block of everything). ``arr``: a dask array, with ``dims`` the axes,
-    or a DataArray, with ``dims`` their names."""
+    or a DataArray, with ``dims`` their names. ``per_pixel``: the values a block holds for each pixel, when the
+    function makes more of them than it reads."""
     named = hasattr(arr, "dims")
     dims = (dims,) if isinstance(dims, (str, int)) else tuple(dims)
     names = list(arr.dims) if named else list(range(arr.ndim))
@@ -243,9 +249,90 @@ def whole_series(arr: Any, dims: Any = (0,)) -> Any:
     new = {d: -1 for d in dims}
     if all(d in chunks for d in spatial):
         ys, xs = chunks[spatial[0]], chunks[spatial[1]]
-        values = math.prod(sum(c) if d in dims else max(c) for d, c in chunks.items() if d not in spatial)
+        values = max(per_pixel, math.prod(sum(c) if d in dims else max(c) for d, c in chunks.items() if d not in spatial))
         pixels = budget().bytes // (_workers() * max(1, values) * _BYTES_PER_VALUE)
         if max(ys) * max(xs) > max(pixels, _MIN_SIDE ** 2):
             rows, cols = block_shape((sum(ys), sum(xs)), values)
             new[spatial[0]], new[spatial[1]] = _pieces(ys, rows), _pieces(xs, cols)
     return arr.chunk(new) if named else arr.rechunk(new)
+
+
+def at_least(chunks: Sequence[int], size: int) -> Tuple[int, ...]:
+    """`chunks` with the neighbours joined until each has at least `size` (or there is only one)."""
+    out, acc = [], 0
+    for c in chunks:
+        acc += c
+        if acc >= size:
+            out.append(acc)
+            acc = 0
+    if acc:
+        if out:
+            out[-1] += acc
+        else:
+            out.append(acc)
+    return tuple(out)
+
+
+def margin_blocks(func: Callable, arr: Any, margin: int, *, dtype: Any, lead: Optional[Tuple[int, ...]] = None,
+                  per_pixel: int = 0) -> Any:
+    """``func`` over a lazy ``(..., y, x)`` array, block by block, each with ``margin`` pixels of its neighbours
+    in y and x (none beyond the image, where ``func`` treats the edge as it does in memory), which are cut off
+    its result. A pixel then sees what it sees in memory. ``func`` takes a numpy block and returns
+    ``(*lead, y, x)``; ``lead``: the leading dims of the result (default: those of ``arr``). It runs on
+    ``resolve(n_jobs)`` threads, as in memory: the core has one pool for each thread count, so blocks at once on 1
+    thread each would all share one."""
+    import dask.array as da
+
+    arr = whole_series(arr, tuple(range(arr.ndim - 2)), per_pixel)
+    if margin:
+        arr = arr.rechunk({arr.ndim - 2: at_least(arr.chunks[-2], margin), arr.ndim - 1: at_least(arr.chunks[-1], margin)})
+    ys, xs = arr.chunks[-2], arr.chunks[-1]
+    my, mx = (margin if len(ys) > 1 else 0), (margin if len(xs) > 1 else 0)
+    if my or mx:
+        depth = {d: 0 for d in range(arr.ndim - 2)}
+        depth.update({arr.ndim - 2: my, arr.ndim - 1: mx})
+        padded = da.overlap.overlap(arr, depth=depth, boundary="none")
+    else:
+        padded = arr
+    lead = arr.shape[:-2] if lead is None else tuple(lead)
+    extra = len(lead) - (arr.ndim - 2)
+
+    def block(b: Any, block_info: Any = None) -> Any:
+        iy, ix = block_info[0]["chunk-location"][-2:]
+        out = func(b)
+        top, left = my if iy else 0, mx if ix else 0
+        return out[..., top:top + ys[iy], left:left + xs[ix]]
+
+    return da.map_blocks(block, padded, dtype=dtype, chunks=tuple((n,) for n in lead) + (ys, xs),
+                         new_axis=list(range(extra)) if extra > 0 else None,
+                         drop_axis=list(range(-extra)) if extra < 0 else [],
+                         meta=np.empty((0,) * (len(lead) + 2), dtype))
+
+
+def need(what: str, size: int, hint: Optional[str] = None) -> None:
+    """Raise ``MemoryError`` when ``what`` takes about ``size`` bytes and less than that is free."""
+    free = available()
+    if size > free:
+        raise MemoryError(f"{what} needs the whole image in memory, about {_gb(size)}, and {_gb(free)} is free: "
+                          + (hint or "give it a smaller area (zeit.load_raster(..., clip=)), a coarser grid "
+                                     "(res=), or work tile by tile"))
+
+
+def hold(data: Any, what: str, per_value: int, hint: Optional[str] = None, *, loaded: bool = False,
+         per_pixel: int = 0) -> Any:
+    """A lazy DataArray or dask array in memory, once ``need`` says that ``what``, which takes about
+    ``per_value`` bytes for each of its values and ``per_pixel`` for each pixel of its last two dims (measured,
+    on the low side), fits. Anything else is returned as it is: ``loaded`` says it was just read from a file, so
+    that what is left to allocate is checked."""
+    lazy = bool(getattr(data, "chunks", None))
+    if not (lazy or loaded):
+        return data
+    size = data.size * per_value + (math.prod(data.shape[-2:]) * per_pixel if per_pixel else 0)
+    if lazy:
+        need(what, size, hint)
+        from ._threads import dask_options
+
+        return data.compute(**dask_options())
+    need(what, size - data.nbytes, hint)
+    return data
+
