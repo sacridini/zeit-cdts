@@ -6453,8 +6453,29 @@ vê o corte (27 e 41% na 34h).
   melhor dos dois em cada lugar, parar.
 - **Como somar:** dois candidatos, com os resíduos de cada sensor em desvios do próprio pixel. O bayesiano, na linha de Reiche et al. (2015, 2018) e
   do Fusion Near Real-Time (Tang et al.), ou um CUSUM comum aos dois. O teste abaixo favorece começar pelo CUSUM.
+- **Requisito do usuário (2026-12-28):** somar os dois sensores é opcional. O monitoramento só com óptico (e só com radar) continua disponível.
+  Proposta: uma função à parte, e o `zeit.monitor` fica como está, com um cubo de um sensor só. Os dois sensores têm datas, grades e modelos
+  próprios, e como opção do `monitor` vários parâmetros dele mudariam de sentido. A saída tem os mesmos mapas, para o `AlertLog` servir aos dois.
 - **A decidir:** a grade (30 m do HLS ou 50 m do radar), o peso de cada sensor e o que fazer quando um diz corte e o outro não.
 - Depende da 35 só para a saída.
+
+**36a, medição** — **Feita** (2026-12-28), `benchmarks/vs_references/s1_hls_fusion.py`: **a fase para aqui, pela regra acima.** HLS de 2020 (treino) e
+2021 nas 12 áreas, células de 50 m, um CUSUM por sensor. "Soma": um CUSUM com as datas dos dois. "Qualquer um": o primeiro que passa do seu
+limite. Ajuste escolhido nas outras áreas da região, com até 1% de falsos nelas; achado / falso na área deixada de fora:
+
+| | Amazônia (8 áreas) | Chaco seco (4 áreas) |
+|---|---|---|
+| Só radar | 75,9 / 0,38% | 71,3 / 2,25% |
+| Só óptico (NDVI) | 87,0 / 1,07% | 78,9 / 1,51% |
+| Soma, radar + NDVI | 91,0 / 1,32% | 82,3 / 2,20% |
+| Qualquer um, radar ou NDVI | 90,1 / 1,22% | 79,0 / 2,43% |
+
+- O ganho da média na Amazônia vem de uma área só, a `new5`, com 7 observações limpas em 2021: óptico 4%, soma 37%, e o radar sozinho 56%. Nas outras
+  sete, óptico e soma empatam (98,7%). No Chaco a soma acha mais com mais falsos, e na `dry3` o radar sozinho ganha dela (76 contra 66%).
+- A soma não adianta o alerta na Amazônia (dia médio 210 nos dois, com 365 para o que não foi achado); no Chaco, 10 dias.
+- O que decide é o número de observações limpas: óptico onde há bastantes, radar onde faltam. Um limite para isso não dá para tirar de uma área só.
+- **Limites da medição:** um ano de treino no óptico (o HLS do Planetary Computer começa em 2020), 12 áreas de 5 km, e a referência é a perda do
+  Hansen, que é óptica e pode favorecer o óptico.
 
 **Teste do CUSUM** (Page 1954) — **Feito** (2026-12-28), protótipo em `benchmarks/vs_references/s1_monitor.py`. Soma os desvios de perda que
 passam de 1 desvio padrão e alerta quando a soma passa de 8. Limites dos dois métodos escolhidos nas duas áreas do tutorial, com falsos de até
