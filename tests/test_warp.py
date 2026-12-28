@@ -379,6 +379,15 @@ def test_crs_puts_a_folder_on_a_grid_that_covers_every_file(tmp_path):
     assert fixed.chunks is not None and fixed.rio.resolution() == (30.0, -30.0)
 
 
+def test_get_georef_and_like_of_a_coarsened_cube():
+    cube = xr.DataArray(np.ones((20, 20)), dims=("y", "x"), coords={"y": 5000 - 10 * (np.arange(20) + 0.5), "x": 10 * (np.arange(20) + 0.5)})
+    cube = cube.rio.write_crs("EPSG:32720")
+    cells = cube.rio.write_transform(cube.rio.transform(recalc=True)).coarsen(y=5, x=5).mean()
+    assert cells.rio.transform().a == 10          # what rioxarray still has
+    assert zeit.get_georef(cells)["transform"].a == 50
+    assert zeit.load_raster(np.zeros((4, 4)), like=cells).rio.transform().a == 50
+
+
 def test_errors():
     da = cube(cloudy())
     with pytest.raises(ValueError, match="not both"):

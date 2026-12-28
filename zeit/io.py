@@ -22,7 +22,8 @@ def get_georef(reference_cube: Any) -> Dict[str, Any]:
     try:
         if hasattr(reference_cube, 'rio') and reference_cube.rio.crs is not None:
             crs = reference_cube.rio.crs
-            transform = reference_cube.rio.transform()
+            from ._warp import transform_of
+            transform = transform_of(reference_cube)
         elif hasattr(reference_cube, 'transform'):
             transform = reference_cube.transform
             if hasattr(reference_cube, 'crs'):

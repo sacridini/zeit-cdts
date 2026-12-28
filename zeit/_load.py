@@ -944,7 +944,8 @@ def _from_array(array: Any, like: Any) -> xr.DataArray:
         da = da.assign_coords(y=ref.y.values, x=ref.x.values)
         if ref.rio.crs is not None:
             da = da.rio.write_crs(ref.rio.crs)
-        da = da.rio.write_transform(ref.rio.transform())
+        from ._warp import transform_of
+        da = da.rio.write_transform(transform_of(ref))
     return da
 
 

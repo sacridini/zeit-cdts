@@ -294,7 +294,8 @@ def _run(method: str, fine: Any, coarse: Any, *, dates, start, end, include_fine
     tg = [(day, cmap[cj], [(fmap[a], cmap[b]) for a, b in prs], None if obs is None else fmap[obs], bool(extra))
           for day, cj, prs, obs, extra in targets]
 
-    ft, ct = f.rio.transform(), c.rio.transform()
+    from ._warp import transform_of
+    ft, ct = transform_of(f), transform_of(c)
     fcrs, ccrs = f.rio.crs, c.rio.crs
     ny, nx = f.sizes["y"], f.sizes["x"]
     res = _pixel(ft)

@@ -18,6 +18,7 @@ from ._monitor import _check_grid, _Grid, _grid_of, _mask_of
 from ._save import _georef_of
 from ._series_api import _series_cube
 from ._threads import resolve
+from ._warp import transform_of
 
 METHODS = ("difference", "ratio", "zscore")
 MIN_PIXELS = 25     # the fewest clear reference pixels that give a reference (the core's MIN_PIXELS)
@@ -78,7 +79,7 @@ def _default_window(cube: xr.DataArray) -> Optional[int]:
     crs = cube.rio.crs
     if crs is None or not crs.is_projected:
         return None
-    pixels = WINDOW_METRES / (abs(cube.rio.transform().a) * crs.linear_units_factor[1])
+    pixels = WINDOW_METRES / (abs(transform_of(cube).a) * crs.linear_units_factor[1])
     return max(9, round(pixels) | 1)
 
 

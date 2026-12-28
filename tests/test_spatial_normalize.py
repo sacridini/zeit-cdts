@@ -267,6 +267,16 @@ def test_default_window_is_3_km(metres, crs, window):
         zeit.spatial_normalize(cube.rio.write_crs("EPSG:4326"))
 
 
+def test_default_window_of_a_coarsened_cube():
+    """rioxarray keeps the transform of the cube before the coarsen: 10 m, and a window five times too large."""
+    cube = xr.DataArray(np.random.default_rng(1).random((1, 150, 150)), dims=("time", "y", "x"),
+                        coords={"time": pd.date_range("2024", periods=1), "y": -10.0 * (np.arange(150) + 0.5),
+                                "x": 10.0 * (np.arange(150) + 0.5)}).rio.write_crs("EPSG:32720")
+    cells = cube.rio.write_transform(cube.rio.transform(recalc=True)).coarsen(y=5, x=5).mean()
+    assert cells.rio.transform().a == 10
+    assert json.loads(zeit.spatial_normalize(cells).attrs["spatial_normalize"])["window"] == 61
+
+
 def test_monitor_refuses_another_normalization(tmp_path):
     rng = np.random.default_rng(5)
     dates = pd.date_range("2020-01-05", "2022-06-30", freq="16D")

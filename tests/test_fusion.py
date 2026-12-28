@@ -117,6 +117,14 @@ def test_another_crs_with_the_same_sampling_equals_the_affine_case():
     assert float(np.nanmax(np.abs(a.values - b.values))) < 1e-4
 
 
+def test_a_coarsened_input_has_the_grid_of_its_coordinates():
+    fine, coarse, _ = _homogeneous()
+    small = fine.rio.write_transform(fine.rio.transform(recalc=True)).coarsen(y=2, x=2).mean()
+    assert small.rio.transform().a == RES
+    fresh = small.rio.write_transform(small.rio.transform(recalc=True))
+    np.testing.assert_array_equal(zeit.fuse_starfm(small, coarse), zeit.fuse_starfm(fresh, coarse))
+
+
 def test_refusals():
     fine, coarse, _ = _homogeneous()
     with pytest.raises(ValueError, match="no CRS"):
