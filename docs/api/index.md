@@ -165,6 +165,7 @@
 | [`Monitor`](change-detection.md#monitor-class) | The saved state: `update`, `save`, `alerts` |
 | [`start_monitors`](change-detection.md#start_monitors) | One monitor per tile, over a folder of tiles (experimental) |
 | [`update_monitors`](change-detection.md#update_monitors) | The new images of many tiles given to their monitors, catching up what was missed (experimental) |
+| [`AlertLog`](change-detection.md#alertlog), [`alert_events`](change-detection.md#alert_events) | The alerts of a monitor as events: polygons with a lasting id, that grow from one update to the next (experimental) |
 | [`confirm_alerts`](change-detection.md#confirm_alerts) | S-CCD on the alerted pixels alone, a second opinion on the alerts of a cheaper monitor (experimental) |
 | [`spatial_normalize`](change-detection.md#spatial_normalize) | Each date compared with the forest around each pixel, to run before a detector: a common drought or season disappears, a clearing stays |
 | [`beast`](change-detection.md#beast) | Bayesian changepoints, season and trend (BEAST): their probabilities and credible intervals |

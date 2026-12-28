@@ -123,6 +123,28 @@ zeit.save_raster(alerts, "alerts/2026-12-21")          # one GeoTIFF per variabl
 
 In this run, the block is confirmed: every pixel of its core, with a median first observation on 1 August. The block used to say so was drawn from the NDVI itself (forest whose October to December median fell by more than 0.3 from 2025 to 2026, without small patches), so it is **not an independent validation**.
 
+### 6. From pixels to events
+
+A clearing is many pixels, alerted on several dates. [`AlertLog`](../api/change-detection.md#alertlog) records the new losses of each update and joins those that touch and are near in time into events, with an area, dates and an `id` that stays while the event grows:
+
+```python
+log = zeit.AlertLog("state/chaco.parquet")
+log.add(alerts)                                        # after every update
+events = log.events(days=120, min_area_ha=1)           # a GeoDataFrame
+events.to_file("events.gpkg")
+```
+
+`days` and `min_area_ha` can be changed at any time: the log keeps every pixel. A minimum area takes out most of the false alerts. In the Sentinel-1 series of [the section below](#sentinel-1-radar-through-the-clouds), the mean of the areas:
+
+| Smallest event | Humid Amazon (8 areas): found / false | Dry Chaco (4 areas): found / false |
+| :--- | ---: | ---: |
+| none | 73.3% / 0.21% | 92.3% / 2.91% |
+| 0.5 ha | 72.3% / 0.03% | 91.6% / 2.49% |
+| 1 ha | 71.8% / 0.00% | 91.3% / 2.32% |
+| 5 ha | 69.8% / 0.00% | 89.5% / 1.97% |
+
+Update with one or a few images at a time. There, one by one and five by five gave the same events, but 73 images in a single update changed the outline by up to 11%: of several losses of a pixel in one update, only the latest is recorded.
+
 ## From the command line
 
 The same three steps are [`zeit monitor start`, `update` and `status`](../cli.md#27-continuous-monitoring-zeit-monitor), for a scheduler. The inputs are rasters with one band per image and the dates in the band names, as `save_raster` writes them:

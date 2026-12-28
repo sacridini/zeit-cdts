@@ -6408,7 +6408,7 @@ sem se recuperar) nas duas janelas do Chaco, com NDVI, NBR e NDFI (`zeit.unmix`)
 S-CCD com a 34e. A 34c já dá uma função completa para um índice só, e a 34f a leva a muitos tiles antes do S-CCD, que é o
 mais caro. A 34d vale por si, mesmo que a 34e não venha.
 
-## Fase 35: os alertas como eventos (pedido de 2026-12-28)
+## Fase 35: os alertas como eventos (pedido de 2026-12-28) — **Feito**, menos a CLI
 
 Objetivo: o mapa de alertas vira uma lista de polígonos que continua de uma atualização para a outra. Um evento tem número, área, primeira e
 última data e crescimento. É o que se leva a campo, e tira do caminho os pixels soltos e as bordas dos cortes.
@@ -6420,6 +6420,13 @@ Objetivo: o mapa de alertas vira uma lista de polígonos que continua de uma atu
 - **35c: gravar.** Um GeoPackage por monitor, com a situação de cada evento. Usa o `new` de cada atualização, e não só o último mapa: no radar o
   alerta some depois de meses (34h).
 - **35d: muitos tiles.** Um corte na divisa de dois tiles é um evento só. A decidir: juntar no fim, sobre os arquivos dos tiles.
+- **Desenho final (2026-12-28), no lugar da 35b a 35d:** guarda-se só o registro das perdas confirmadas (pixel, data do alerta e da confirmação,
+  em Parquet), e os eventos são calculados dele. O número vem do primeiro pixel confirmado, então não há contador nem estado, `days` e a área
+  mínima podem mudar depois, e os registros de vários tiles juntos dão um evento só na divisa.
+- **FEITA:** `zeit.AlertLog` e `zeit.alert_events` (`zeit/_alert_events.py`), testes, API e tutorial. Nos 12 cubos, uma imagem por vez e de 5 em 5 dão
+  os mesmos eventos; as 73 de uma vez mudam o contorno em até 11%, porque só a última perda de cada pixel na atualização é registrada. Com 1 ha:
+  Amazônia 71,8% / 0,00%, Chaco 91,3% / 2,32% (achado / falso). 1 milhão de perdas em ~20 mil eventos: 23 s, quase tudo nos polígonos.
+- **Falta:** a CLI, e apagar do registro as perdas de uma geração abandonada por `open_monitor(at=)`.
 - **Aceite:** o mesmo resultado para qualquer divisão das datas em atualizações; nos 12 cubos de `s1_monitor.py`, quanto caem os falsos e o que se
   perde de corte real, por área mínima.
 

@@ -900,6 +900,58 @@ res.failed                                                                # {til
 
 The tiles share no state: several machines can work on one `root` on a common disk, each with its `shard`, and only one process writes a tile at a time. From the command line, [`zeit monitor ... --tiles`](../cli.md#27-continuous-monitoring-zeit-monitor).
 
+### `AlertLog` { .api #alertlog }
+
+<!-- sig: zeit.AlertLog -->
+```python
+zeit.AlertLog(path=None)
+```
+
+The confirmed losses of a monitor, one row per pixel and loss, from which its events are computed. **Experimental.** `path` is a Parquet file that keeps the log from one run to the next; `None` keeps it in memory.
+
+| Method | What it does |
+| :--- | :--- |
+| `add(alerts)` | Records the pixels of `alerts.new` and returns how many rows were added. Adding an update twice changes nothing. Alerts of another CRS, pixel size or alignment are an error; other tiles of the same grid are not. |
+| `events(days=120, min_area_ha=1.0)` | The polygons: [`alert_events`](#alert_events) of this log. |
+
+Give it the alerts of **every** update, because `new` is True in that update alone. Of two losses of a pixel confirmed in one update only the latest is recorded, so update with a few images at a time.
+
+```python
+mon = zeit.open_monitor("state/20LKP")
+log = zeit.AlertLog("state/20LKP.parquet")
+log.add(mon.update(new_images))
+log.events().to_file("events.gpkg")
+```
+
+### `alert_events` { .api #alert_events }
+
+<!-- sig: zeit.alert_events -->
+```python
+zeit.alert_events(logs, *, days=120, min_area_ha=1.0)
+```
+
+The events of one or several logs, as polygons. **Experimental.** Two losses are of one event when their pixels touch, corners included, and their `alert_date` differ by at most `days`.
+
+<div class="params" markdown>
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `logs` | `AlertLog`, path or a sequence of them | required | With the logs of several tiles of one grid, a clearing on the border of two tiles is one event. |
+| `days` | `float` | `120` | The most days between the alerts of two neighbours of one event. |
+| `min_area_ha` | `float` | `1.0` | Smaller events are left out of the result, not out of the logs. |
+
+</div>
+
+**Returns** a `GeoDataFrame` in the CRS of the logs, sorted by `confirmed`:
+
+| Column | Meaning |
+| :--- | :--- |
+| `id` | The confirmation date and the pixel of the first confirmed loss. It stays while the event grows, and when two events meet that of the older one stays. A tile added later with older dates can change it. |
+| `first_date`, `last_date` | The first and last `alert_date` of its pixels. |
+| `confirmed`, `updated` | The first and last confirmation. |
+| `pixels`, `area_ha` | Its size. |
+| `geometry` | The squares of its pixels, joined. |
+
 ### `confirm_alerts` { .api #confirm_alerts }
 
 <!-- sig: zeit.confirm_alerts -->

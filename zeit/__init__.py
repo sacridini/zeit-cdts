@@ -25,6 +25,7 @@ from ._ewmacd import ewmacd
 from ._monitor import monitor, open_monitor, Monitor
 from ._monitor_tiles import start_monitors, update_monitors
 from ._confirm import confirm_alerts
+from ._alert_events import AlertLog, alert_events
 from ._beast import beast
 from .metrics import extract_events, agreement
 from ._accuracy import sampling_design, stratified_sample, accuracy, transitions
@@ -154,7 +155,7 @@ __all__ = [
     "temporal_metrics", "standardize", "interpolate", "linear_trend", "cat",
     "clear_observations", "polar_metrics", "polar_coordinates", "screen_noise",
     "ar_trend", "parts", "recovery_metrics", "ewmacd", "monitor", "open_monitor", "Monitor",
-    "start_monitors", "update_monitors", "confirm_alerts", "beast",
+    "start_monitors", "update_monitors", "confirm_alerts", "AlertLog", "alert_events", "beast",
     "twdtw", "smooth", "tmask", "snic", "texture", "som", "clean_samples", "unmix", "coded",
     "extract_events", "agreement", "predict_synthetic_image",
     "sampling_design", "stratified_sample", "accuracy", "transitions",
