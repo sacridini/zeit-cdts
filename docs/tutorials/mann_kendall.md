@@ -94,8 +94,8 @@ Pixels with fewer than `min_valid` (default 4) non-NaN values are all `NaN`.
 `zeit.mann_kendall` reads what it is given ([all inputs](../api/time-series.md#mann_kendall)):
 
 ```python
-# A GeoTIFF with one band per year, larger than memory: read and computed block by block
-mk = zeit.mann_kendall("LT_Stack_NDVI_Rondonia.tif", chunks="auto")
+# A GeoTIFF with one band per year; one larger than memory is computed block by block
+mk = zeit.mann_kendall("LT_Stack_NDVI_Rondonia.tif")
 zeit.save_raster(mk, "results/mk")
 
 # A numpy (time, y, x) array: no dates needed

@@ -86,7 +86,7 @@ To see why a pixel got its class, plot the cube with the result: clicking a pixe
 zeit.plot(ndvi, fit=classes)
 ```
 
-A raster larger than memory stays lazy with `zeit.twdtw("ndvi.tif", patterns, chunks="auto")`, computed block by block while `save_raster` writes it.
+A raster [larger than memory](../api/parallel.md#memory) is the same call, `zeit.twdtw("ndvi.tif", patterns)`: it is computed block by block while `save_raster` writes it.
 
 ### Several bands at once
 

@@ -164,8 +164,8 @@ The drop of 2013 is what both answers share, at 0.95 and 0.96; the steps of 2006
 The same function takes a raster on disk, a numpy array, one pixel as a `pandas.Series`, or values with numeric `times`; a dask cube stays lazy and is computed block by block ([all inputs](../api/change-detection.md#beast)):
 
 ```python
-# a GeoTIFF of 16-day composites larger than memory, block by block
-res = zeit.beast("ndvi_16d.tif", deltat=1 / 23, chunks="auto", samples=2000, chains=2)
+# a GeoTIFF of 16-day composites, of any size
+res = zeit.beast("ndvi_16d.tif", deltat=1 / 23, samples=2000, chains=2)
 
 # one pixel as a pandas Series with dates (irregular: averaged onto a monthly grid)
 res = zeit.beast(series, deltat=1 / 12)

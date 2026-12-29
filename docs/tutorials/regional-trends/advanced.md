@@ -109,7 +109,7 @@ To use a polygon, rasterise it on the cube's grid first (`rasterio.features.geom
 
 - **Aggregate first.** A trend over decades rarely needs 30 m pixels to be tested regionally. The worked example reads a whole Landsat scene (55 million pixels) at 300 m with `resampling="average"`, about half a million pixels. It reads in under a minute and tests in about 10 seconds per question.
 - **Or subsample.** `npart` partitions of `partsize` pixels only ever use `npart × partsize` pixels (150,000 with 100 partitions of 1500). Testing a regular subsample (`cube[:, ::k, ::k]`) gives nearly the same answer for less work. On the real window, the full grid gave p = 0.367 (range 23.0 km), one pixel in 2 × 2 gave 0.361 (23.5 km), and one in 3 × 3 gave 0.352 (23.3 km). Janus reads at most 500,000 pixels, one in `k × k` beyond that.
-- **Fit the trends lazily.** `zeit.ar_trend(path, chunks="auto")` computes block by block for cubes larger than memory, and the per-pixel maps can then be saved with `zeit.save_raster`. The regional test then runs on a coarser or sampled cube with `trend=` from the same grid.
+- **Fit the trends from the file.** `zeit.ar_trend(path)` computes cubes [larger than memory](../../api/parallel.md#memory) block by block, and the per-pixel maps can then be saved with `zeit.save_raster`. The regional test then runs on a coarser or sampled cube with `trend=` from the same grid.
 
 ## Time and memory
 

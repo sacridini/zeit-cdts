@@ -198,8 +198,8 @@ S-CCD is faster, and more so as the series grows. On these 61 dates the differen
 The same function takes CCDC's inputs: a raster on disk, a numpy array, one pixel as a `pandas.DataFrame`, and a dask cube, read and computed block by block ([all inputs](../api/change-detection.md#sccd)):
 
 ```python
-# a stack whose bands are date_band, with a band of Fmask codes, block by block
-seg = zeit.sccd("landsat_dense_stack.tif", qa="fmask", chunks="auto")
+# a stack whose bands are date_band, with a band of Fmask codes, of any size
+seg = zeit.sccd("landsat_dense_stack.tif", qa="fmask")
 zeit.save_raster(seg[["n_breaks", "nrt_mode", "n_anomalies", "anomaly_start"]], "results/sccd")
 
 # one pixel: a DataFrame indexed by date, one column per band

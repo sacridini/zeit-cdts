@@ -90,8 +90,8 @@ zeit.save_raster(result, "results/bfm")        # breakpoint.tif, magnitude.tif, 
 The same function takes a raster on disk, a numpy array or a single pixel ([all inputs](../api/change-detection.md#bfast_monitor)):
 
 ```python
-# A GeoTIFF larger than memory, with its dates in the band names: read and computed block by block
-bfm = zeit.bfast_monitor("ndvi_16d.tif", "2022-01-01", chunks="auto")
+# A GeoTIFF with its dates in the band names; one larger than memory is computed block by block
+bfm = zeit.bfast_monitor("ndvi_16d.tif", "2022-01-01")
 zeit.save_raster(bfm, "results/bfm")
 
 # A numpy (time, y, x) array or one pixel's series without dates: give the time axis

@@ -4,11 +4,37 @@
 
 <div class="glance" markdown>
 <div><span class="k">Level 1</span><span class="v">Threads of the compiled core inside one process: <code>n_jobs</code></span></div>
+<div><span class="k">Large files</span><span class="v">Larger than memory: nothing to set, Zeit works by blocks</span></div>
 <div><span class="k">Many tiles</span><span class="v">A folder of tiles here and on helpers: <code>--helpers</code>, <code>zeit worker</code></span></div>
 <div><span class="k">Level 2</span><span class="v">Dask chunks across processes and machines: the <code>.zeit</code> accessor</span></div>
 <div><span class="k">Storage</span><span class="v">Zarr for parallel writes, GeoTIFF for final products</span></div>
 <div><span class="k">Rule</span><span class="v">Chunk in space, never in time</span></div>
 </div>
+
+## Data larger than memory, on one machine
+
+Nothing to configure. Pass the file, as with a small one:
+
+```python
+import zeit
+
+lt = zeit.landtrendr("nbr_1985_2024.tif")                  # larger than memory: read and computed by blocks
+zeit.save_raster(lt, "lt")
+loss = zeit.extract_events(lt, event_type="loss")          # does not segment again
+zeit.save_raster(loss, "loss")
+```
+
+Zeit compares the file with the free memory. What fits is read at once; what does not is read, computed and written block by block, with the same result. LandTrendr on 40 years of 4096 × 4096 pixels, from file to file with 8 threads, took 16.5 GB of memory read at once (28 s) and 0.74 GB by blocks with a limit of 1 GB (24 s).
+
+To choose the limit, or the disk where results are kept while they are used:
+
+```bash
+zeit config memory 16GB        # or 40%, or auto (half of the free memory)
+zeit config keep D:/zeit       # or off, or auto
+zeit doctor                    # what is in use, and where it comes from
+```
+
+A few functions, such as `snic` and `polygonize`, need the whole image: they say how much memory is missing instead of filling it. See [Memory](../api/parallel.md#memory) for the list and the details.
 
 ## Levels of parallelism
 
@@ -16,7 +42,7 @@
 
 **Tiles across machines.** When the data already comes in tiles, each tile is a job of its own: `zeit landtrendr tiles/ out/ --helpers` runs them here and on the computers of the local network running `zeit worker`. See [Many tiles on several computers](#many-tiles-on-several-computers): it is the simplest way to use more machines.
 
-**Chunks across processes or machines.** For a single cube larger than memory, or one area split over more machines, wrap the data in a Dask-backed xarray cube and pass it to the algorithm (`zeit.landtrendr(cube)`, `zeit.mann_kendall(cube)`, …) or to its `.zeit` accessor form. Zeit maps the compiled code over spatial chunks, and Dask schedules those chunks on its workers.
+**Chunks across processes or machines.** For one area split over several processes or machines, wrap the data in a Dask-backed xarray cube and pass it to the algorithm (`zeit.landtrendr(cube)`, `zeit.mann_kendall(cube)`, …) or to its `.zeit` accessor form. Zeit maps the compiled code over spatial chunks, and Dask schedules those chunks on its workers.
 
 ```python
 import xarray as xr

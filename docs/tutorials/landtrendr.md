@@ -191,11 +191,11 @@ The defaults follow the original LandTrendr and work well for 25–40 years of L
 
 ## Processing large areas
 
-**Rasters larger than memory.** Pass the file with `chunks="auto"`: nothing is read until the results are written, and then the raster is read, segmented and written block by block:
+**Rasters larger than memory.** Pass the file. When it does not fit in memory, Zeit reads, segments and writes it block by block, with the same result, and other maps made from `lt` do not segment it again ([Memory](../api/parallel.md#memory)):
 
 ```python
-lt = zeit.landtrendr("LT_Stack_NDVI_Rondonia.tif", chunks="auto")   # lazy
-loss = zeit.extract_events(lt, min_magnitude=2000)                    # still lazy
+lt = zeit.landtrendr("LT_Stack_NDVI_Rondonia.tif")
+loss = zeit.extract_events(lt, min_magnitude=2000)
 zeit.save_raster(loss, "results/")
 # results/yod.tif, magnitude.tif, duration.tif, ...
 ```

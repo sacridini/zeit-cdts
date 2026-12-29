@@ -44,7 +44,7 @@ To turn a break index into a date, for a series without gaps:
 first_break_time = result.attrs["start_time"] + first_break / result.attrs["frequency"]   # fractional year
 ```
 
-The same function takes a GeoTIFF larger than memory (`zeit.bfast_lite("ndvi_16d.tif", chunks="auto")`), a numpy array or a single pixel ([all inputs](../api/change-detection.md#bfast_lite)), and runs from the shell as [`zeit bfast-lite`](../cli.md#4-bfast-lite-bfast-lite). `zeit.save_raster(result, "results/bfl")` writes one georeferenced GeoTIFF per metric.
+The same function takes a GeoTIFF, also one [larger than memory](../api/parallel.md#memory) (`zeit.bfast_lite("ndvi_16d.tif")`), a numpy array or a single pixel ([all inputs](../api/change-detection.md#bfast_lite)), and runs from the shell as [`zeit bfast-lite`](../cli.md#4-bfast-lite-bfast-lite). `zeit.save_raster(result, "results/bfl")` writes one georeferenced GeoTIFF per metric.
 
 ## Reading the output
 

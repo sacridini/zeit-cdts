@@ -86,7 +86,7 @@ sos = pheno["TRS5.sos"].sel(year=2010)   # day of year; names with dots need bra
 zeit.save_raster(pheno, "pheno_out")
 ```
 
-For a raster larger than memory, pass `chunks="auto"`: the result is lazy and is computed block by block while `save_raster` writes it. The accessor form, `evi.zeit.phenology(curve="beck", ...)`, is the same function.
+A raster [larger than memory](../api/parallel.md#memory) is the same call, `zeit.phenology("evi.tif")`: it is computed block by block while `save_raster` writes it. The accessor form, `evi.zeit.phenology(curve="beck", ...)`, is the same function.
 
 ## Worked example: late planting in soybean fields
 

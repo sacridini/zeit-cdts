@@ -109,8 +109,8 @@ float(px.break_time), int(px.severity), int(px.state)     # (2010.13, -10, 1)
 The same function takes a raster on disk, a numpy array or a single pixel ([all inputs](../api/change-detection.md#ewmacd)):
 
 ```python
-# many GeoTIFFs, read and computed block by block
-res = zeit.ewmacd("landsat_ndvi/*.tif", train_end=2017, chunks="auto")
+# many GeoTIFFs; more than fits in memory is computed block by block
+res = zeit.ewmacd("landsat_ndvi/*.tif", train_end=2017)
 zeit.save_raster(res[["break_time", "severity", "state"]], "results/ewmacd")
 
 # one pixel's series: a pandas Series indexed by date, or values with dates=

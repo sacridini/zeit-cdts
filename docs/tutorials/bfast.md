@@ -52,7 +52,7 @@ jump = result.magnitude                  # largest trend jump, 0 if none
 when = result.break_time                 # fractional year of that jump
 ```
 
-The same function takes a GeoTIFF larger than memory (`zeit.bfast("ndvi_16d.tif", chunks="auto")`), a numpy array or a single pixel ([all inputs](../api/change-detection.md#bfast)), and runs from the shell as [`zeit bfast`](../cli.md#5-classic-bfast-bfast). `zeit.save_raster(result, "results/bfast")` writes one georeferenced GeoTIFF per metric.
+The same function takes a GeoTIFF, also one [larger than memory](../api/parallel.md#memory) (`zeit.bfast("ndvi_16d.tif")`), a numpy array or a single pixel ([all inputs](../api/change-detection.md#bfast)), and runs from the shell as [`zeit bfast`](../cli.md#5-classic-bfast-bfast). `zeit.save_raster(result, "results/bfast")` writes one georeferenced GeoTIFF per metric.
 
 ## Reading the output
 

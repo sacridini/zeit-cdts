@@ -22,6 +22,7 @@ Built on a compiled core written in Rust (parallel across all cores, outside the
 ## Key Capabilities
 
 - **ARD Data Cube Ingestion:** Fetch cloud-native STAC catalogs (via MGRS/WRS tiles or Bounding Boxes) or parse local TIFF directories into lazy Dask-backed `xarray` Datacubes.
+- **Data larger than memory:** pass the file and nothing else. What fits in memory is read at once; what does not is computed block by block, with the same result, and is not computed twice. `zeit config memory` and `zeit config keep` are there for those who want to set the limit. See [Memory](https://sacridini.github.io/zeit-cdts/api/parallel/#memory).
 - **Semantic Cloud Masking:** Automated extraction and translation of Quality Assessment (QA) bands for Landsat, Sentinel-2 (SCL / Cloud Score+), and HLS (`Fmask`) directly inside the query pipeline, with optional mask buffering (`buffer=`) and FORCE's iterative noise filter (`noise=`), plus a temporal **Tmask** harmonic baseline model to catch clouds/shadows missed by the native QA mask.
 - **Earth Engine Multi-Sensor Composites:** `download_gee_timeseries`, `download_gee_timeseries_drive`, `compute_stm`, and `gee_tiles` support Landsat 5/7/8/9, Sentinel-2 L2A (Cloud Score+/SCL), and HLS v2.0 with server-side `buffer=` and local `noise=` on dense stacks (and Sentinel-1, except `gee_tiles`).
 - **Landsat and Sentinel-2 in one series:** `build_time_series` reads NASA's HLS (Harmonized Landsat Sentinel-2) products as reflectance, both in one call with the bands named by role and the Fmask cloud mask; for Sentinel-2 L2A and Landsat Collection 2 cubes, `bandpass_adjust` applies HLS's bandpass step (each Sentinel-2 unit's lines, and optionally Roy et al. 2016 for Landsat 5/7).
@@ -40,7 +41,7 @@ Built on a compiled core written in Rust (parallel across all cores, outside the
   - **BFAST, BFAST Monitor & BFAST Lite**: Classic iterative trend+season break detection, near-real-time monitoring, and single-pass multiple-breakpoint detection (ported from R's `bfast`/`strucchangeRcpp`).
   - **BEAST**: `beast`, the Bayesian estimator of abrupt change, seasonal change and trend (Zhao et al. 2019), a port of Rbeast's C code: the trend and season of each series averaged over the models of a reversible-jump MCMC, with the probability of a changepoint at each date, of each number of changepoints, and credible intervals; from the same seed, the same float32 results as Rbeast's `beast()`, and 1.5 to 1.9 times faster than its `beast123()` on a cube.
   - **EWMACD**: monitoring of every observation, irregular and cloudy dates welcome, with EWMA control charts on the residuals of a harmonic model (Brooks et al. 2014): disturbances, gains, their severity and recoveries, the same flags as Brooks' script.
-  - **Continuous monitoring (experimental)**: `monitor` trains EWMACD once, keeps each pixel's state (in memory or in a folder) and gives the map of alerts from each new image alone, with the same results as running all the dates at once; `zeit monitor start`, `update` and `status` on the command line.
+  - **Continuous monitoring (experimental)**: `monitor` trains EWMACD once, keeps each pixel's state (in memory or in a folder) and gives the map of alerts from each new image alone, with the same results as running all the dates at once; `method="sccd"` and `method="cusum"` (Page 1954, for small losses that last) are the alternatives, and `AlertLog` and `alert_events` turn the alerts into dated polygons; `zeit monitor start`, `update`, `events` and `status` on the command line.
   - **One map of events for every algorithm**: `extract_events` turns the result of LandTrendr, CCDC or any BFAST into the same maps (year, date, magnitude, DSNR of the change per pixel), and `agreement` shows where and when the algorithms agree.
   - **Phenology Extraction**: 19 simultaneous phenological metrics from optimized curve-fitting models (Beck, Elmore, Gu, Zhang, Asymmetric Gaussian, Double Logistic), with QA-based per-observation weighting.
   - **Spectral unmixing**: `unmix` gives the fraction of each endmember (your own, or Souza et al. 2005's) in every pixel and date, fully constrained, non-negative or free, with the RMSE of the rebuilt spectrum.
@@ -166,7 +167,7 @@ ndvi = zeit.load_raster("LT_Stack_NDVI_Rondonia.tif")   # georeferenced (time, y
 #    (NDVI/NBR vegetation loss); use direction="gain" for indices that rise (e.g. SWIR).
 lt = zeit.landtrendr(ndvi, max_segments=6)
 # xarray.Dataset: vertex_year, vertex_value (vertex, y, x), n_vertices, rmse (y, x)
-# Dask cubes stay lazy; zeit.landtrendr("big.tif", chunks="auto") works block by block.
+# zeit.landtrendr("big.tif") works block by block when the file does not fit in memory.
 
 # 3. Analyze disturbances (e.g., finding the biggest drop in NDVI)
 loss = zeit.extract_events(
@@ -196,7 +197,7 @@ cube = zeit.load_raster("landsat_sr.tif")   # (time, band, y, x); dates from ban
 segments = zeit.ccdc(cube, qa="fmask", max_segments=6)
 # xarray.Dataset: t_start, t_end, t_break (segment, y, x), n_segments (y, x),
 # rmse (segment, band, y, x), coefs (segment, band, coef, y, x)
-# Dask cubes stay lazy; zeit.ccdc("big.tif", qa="fmask", chunks="auto") works block by block.
+# zeit.ccdc("big.tif", qa="fmask") works block by block when the file does not fit in memory.
 
 first_break = segments.t_break.isel(segment=0)   # date of the first change (NaT = none)
 zeit.save_raster(segments, "ccdc_out")           # one GeoTIFF per variable, dates as decimal years

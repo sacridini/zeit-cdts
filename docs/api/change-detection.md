@@ -78,8 +78,8 @@ lt = zeit.landtrendr(ndvi)                                # looks for NDVI drops
 loss = zeit.extract_events(lt, min_magnitude=1500)        # greatest loss per pixel
 zeit.save_raster(loss, "lt_rondonia")                     # one GeoTIFF per metric
 
-# A raster larger than memory: lazy, computed block by block while it is written
-lt = zeit.landtrendr("nbr_1985_2024.tif", chunks="auto")
+# A raster larger than memory is the same call: zeit reads and computes it block by block
+lt = zeit.landtrendr("nbr_1985_2024.tif")
 zeit.save_raster(zeit.extract_events(lt, min_magnitude=2000), "lt_nbr")
 
 # One pixel's series
@@ -374,8 +374,8 @@ first_break = segments.t_break.isel(segment=0)     # NaT where nothing changed
 july = zeit.predict_synthetic_image(segments, "2020-07-01")   # (band, y, x)
 zeit.save_raster(segments, "ccdc_out")             # t_start.tif, ..., coefs.tif
 
-# A raster larger than memory: lazy, computed block by block while it is written
-segments = zeit.ccdc("landsat_sr.tif", qa="fmask", chunks="auto")
+# A raster larger than memory is the same call: zeit reads and computes it block by block
+segments = zeit.ccdc("landsat_sr.tif", qa="fmask")
 zeit.save_raster(segments, "ccdc_out")
 
 # A stack interleaved by date without band names
@@ -1143,8 +1143,8 @@ bfm = zeit.bfast_monitor(ndvi, "2022-01-01")  # start_time 2010.0 and frequency 
 alerts = (bfm.has_break == 1) & (bfm.magnitude < -0.1)
 zeit.save_raster(bfm, "bfm_out")              # breakpoint.tif, ..., valid.tif
 
-# A raster larger than memory: lazy, computed block by block while it is written
-bfm = zeit.bfast_monitor("ndvi_16d.tif", 2022.0, chunks="auto")
+# A raster larger than memory is the same call: zeit reads and computes it block by block
+bfm = zeit.bfast_monitor("ndvi_16d.tif", 2022.0)
 zeit.save_raster(bfm, "bfm_out")
 
 # One pixel's series without dates: give the time axis

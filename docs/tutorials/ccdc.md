@@ -178,10 +178,10 @@ A model is only started once there are at least 12 clear observations spanning a
 
 ## Processing large areas
 
-**GeoTIFFs larger than memory.** With `chunks="auto"`, `zeit.ccdc` reads the file lazily and the result is computed block by block while it is written:
+**GeoTIFFs larger than memory.** Pass the file. When it does not fit in memory, `zeit.ccdc` reads and computes it block by block, with the same result ([Memory](../api/parallel.md#memory)):
 
 ```python
-segments = zeit.ccdc("landsat_dense_stack.tif", qa="fmask", chunks="auto")
+segments = zeit.ccdc("landsat_dense_stack.tif", qa="fmask")
 zeit.save_raster(segments, "results/ccdc")
 ```
 
@@ -189,7 +189,7 @@ The QA band must already hold Fmask codes (step 2), here a band named `fmask`. A
 
 ```python
 dates = open("dates.txt").read().split()          # one date per acquisition, e.g. 2008-01-05
-segments = zeit.ccdc("landsat_dense_stack.tif", dates=dates, qa="fmask", chunks="auto",
+segments = zeit.ccdc("landsat_dense_stack.tif", dates=dates, qa="fmask",
                      bands=["blue", "green", "red", "nir", "swir1", "swir2", "fmask"])
 ```
 

@@ -278,10 +278,10 @@ download_gee_timeseries(
 # -> ./lt_rj/annual/landsat_medoid_1985.tif ... landsat_medoid_2025.tif
 
 # 2. The yearly files as one (time, y, x) cube: the years come from the file names,
-#    masked pixels (-inf) become NaN, and chunks= keeps it lazy (the tile is ~10 GB)
-nbr = zeit.load_raster("./lt_rj/annual", chunks="auto")
+#    masked pixels (-inf) become NaN. The tile is ~10 GB: what does not fit in memory is read block by block
+nbr = zeit.load_raster("./lt_rj/annual")
 
-# 3. LandTrendr and the event maps, computed block by block while they are written
+# 3. LandTrendr and the event maps
 lt = zeit.landtrendr(nbr, direction="loss", max_segments=6)   # an NBR drop is a disturbance
 loss = zeit.extract_events(lt)
 zeit.save_raster(loss, "./lt_rj/results")                     # yod.tif, magnitude.tif, ...
